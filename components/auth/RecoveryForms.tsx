@@ -1,5 +1,7 @@
 "use client";
 
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -123,11 +125,11 @@ export function ForgotPasswordForm() {
   };
 
   return (
-    <form onSubmit={onSubmit} className="mt-6 space-y-4" data-flow="forgot-password">
+    <form method="post" onSubmit={onSubmit} className="mt-6 space-y-4" data-flow="forgot-password">
       <FormMessage phase={phase} message={message} />
 
       <label className="block">
-        <span className="mb-1.5 block text-[13px] font-medium text-mist">Email</span>
+        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Email"} /></span>
         <input
           type="email"
           name="email"
@@ -144,9 +146,9 @@ export function ForgotPasswordForm() {
       <SubmitButton phase={phase} label="Send reset link" busy="Sending…" />
 
       <p className="pt-1 text-center text-sm text-mist">
-        Remembered it?{" "}
+        <PersianText text={"Remembered it?"} />{" "}
         <Link href="/login" className="font-semibold text-accent hover:underline">
-          Back to sign in
+          <PersianText text={"Back to sign in"} />
         </Link>
       </p>
     </form>
@@ -154,6 +156,8 @@ export function ForgotPasswordForm() {
 }
 
 export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const router = useRouter();
   // Token stays in state, and is cleared once it has been spent — see the note
   // at the top of the file.
@@ -199,24 +203,24 @@ export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
     return (
       <div className="mt-6 space-y-4" data-flow="reset-password-invalid">
         <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
-          This reset link is not valid — it has already been used, or it expired. Request a new one.
+          <PersianText text={"This reset link is not valid — it has already been used, or it expired. Request a new one."} />
         </div>
         <Link
           href="/forgot-password"
           className="block w-full rounded-xl bg-panel-2 py-3 text-center text-[15px] font-semibold text-accent"
         >
-          Request a new link
+          <PersianText text={"Request a new link"} />
         </Link>
       </div>
     );
   }
 
   return (
-    <form onSubmit={onSubmit} className="mt-6 space-y-4" data-flow="reset-password">
+    <form method="post" onSubmit={onSubmit} className="mt-6 space-y-4" data-flow="reset-password">
       <FormMessage phase={phase} message={message} />
 
       <label className="block">
-        <span className="mb-1.5 block text-[13px] font-medium text-mist">New password</span>
+        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"New password"} /></span>
         <input
           type="password"
           value={password}
@@ -225,12 +229,12 @@ export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
           minLength={PASSWORD_MIN_LENGTH}
           autoComplete="new-password"
           className="mc-input"
-          placeholder="At least 8 characters"
+          placeholder={translateStaticLabel("At least 8 characters")}
         />
       </label>
 
       <label className="block">
-        <span className="mb-1.5 block text-[13px] font-medium text-mist">Repeat it</span>
+        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Repeat it"} /></span>
         <input
           type="password"
           value={confirm}
@@ -243,7 +247,7 @@ export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
 
       {(tooShort || mismatch) && (
         <p className="text-[13px] text-danger">
-          {tooShort ? `Use at least ${PASSWORD_MIN_LENGTH} characters.` : "Those two do not match yet."}
+          {tooShort ? `Use at least ${PASSWORD_MIN_LENGTH} characters.` : localizedUi("Those two do not match yet.")}
         </p>
       )}
 
@@ -280,6 +284,7 @@ function changeEmailTargetOf(token: string): string | null {
  * away from, so it would send the wrong link to the wrong inbox.
  */
 export function VerifyEmailPanel({ token }: { token: string }) {
+  const localizedUi = useUiText();
   const changeTarget = token ? changeEmailTargetOf(token) : null;
   const [phase, setPhase] = useState<Phase>(token ? "busy" : "failed");
   const [message, setMessage] = useState(
@@ -324,7 +329,7 @@ export function VerifyEmailPanel({ token }: { token: string }) {
       <FormMessage phase={phase === "busy" ? "idle" : phase} message={phase === "busy" ? "" : message} />
       {phase === "busy" && (
         <p className="text-sm text-mist">
-          {changeTarget ? "Moving your login to the new address…" : "Confirming your address…"}
+          {changeTarget ? localizedUi("Moving your login to the new address…") : localizedUi("Confirming your address…")}
         </p>
       )}
       {phase === "done" ? (
@@ -332,15 +337,14 @@ export function VerifyEmailPanel({ token }: { token: string }) {
           href="/"
           className="block w-full rounded-xl bg-accent py-3 text-center text-[15px] font-semibold text-white glow-accent-lg"
         >
-          Open MatChat
+          <PersianText text={"Open MatChat"} />
         </Link>
       ) : (
         !changeTarget && <ResendVerificationButton />
       )}
       {phase !== "done" && phase !== "busy" && changeTarget && !errorCode && (
         <p className="text-[13px] leading-snug text-mist">
-          This link is spent or expired. Request a fresh one from Settings → Privacy &amp; security →
-          Login email.
+          <PersianText text={"This link is spent or expired. Request a fresh one from Settings → Privacy & security → Login email."} />
         </p>
       )}
     </div>
@@ -364,6 +368,7 @@ export function VerifyEmailPanel({ token }: { token: string }) {
  * the banner requires the session this asks for).
  */
 export function ResendVerificationButton({ compact = false }: { compact?: boolean }) {
+  const localizedUi = useUiText();
   const [state, setState] = useState<"idle" | "busy" | "sent" | "failed">("idle");
   const [message, setMessage] = useState("");
   const [needsSignIn, setNeedsSignIn] = useState(false);
@@ -404,7 +409,7 @@ export function ResendVerificationButton({ compact = false }: { compact?: boolea
             : "w-full rounded-xl bg-panel-2 py-2.5 text-[14px] font-semibold text-accent disabled:opacity-60"
         }
       >
-        {state === "busy" ? "Sending…" : "Resend verification email"}
+        {state === "busy" ? localizedUi("Sending…") : localizedUi("Resend verification email")}
       </button>
       {message && (
         <span className={`text-[12px] ${state === "failed" ? "text-danger" : "text-mist"}`}>{message}</span>
@@ -414,7 +419,7 @@ export function ResendVerificationButton({ compact = false }: { compact?: boolea
           href="/login"
           className={`font-semibold text-accent hover:underline ${compact ? "text-[12px]" : "block text-[14px]"}`}
         >
-          Sign in
+          <PersianText text={"Sign in"} />
         </Link>
       )}
     </div>

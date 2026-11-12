@@ -24,10 +24,11 @@
  *     the OLD inbox also gets the completion notice (the takeover signal
  *     that outlives the tripwire's advice);
  *   • afterwards the new address signs in and the old one stops working;
- *   • a spent link answers USER_NOT_FOUND — the code the landing page turns
- *     into "already used, or a newer request replaced it", and specifically
- *     NOT the success-shaped copy the generic mapper once produced from the
- *     words "not found";
+ *   • a spent link is REFUSED — with INVALID_TOKEN since Better Auth 1.7
+ *     (USER_NOT_FOUND before it), a code the landing page turns into
+ *     "already used, or a newer one replaced it", and specifically NOT the
+ *     success-shaped copy the generic mapper once produced from the words
+ *     "not found";
  *   • the race is answered, not crashed: when a third account registers the
  *     destination while the link sits in an inbox, redemption is refused with
  *     CHANGE_TARGET_TAKEN (409, real body, deterministic on re-click) instead
@@ -293,9 +294,14 @@ async function main() {
 
   // ── a spent link says so, in the code the landing page can translate ──
   const spent = await authCall(`/verify-email?token=${encodeURIComponent(changeToken!)}`, { method: "GET" });
+  // Better Auth 1.7 binds a change link to the account id and refuses it with
+  // INVALID_TOKEN once the address it was issued for is no longer that
+  // account's login (1.6 looked the account up BY that address and answered
+  // USER_NOT_FOUND). Either way the two things that matter are the same: it
+  // is a refusal, and it is not mistaken for the race.
   check(
-    spent.status === 401 && (spent.json as { code?: string } | null)?.code === "USER_NOT_FOUND",
-    "a spent change link is refused with USER_NOT_FOUND (not a false success, not the race 409)",
+    spent.status === 401 && (spent.json as { code?: string } | null)?.code === "INVALID_TOKEN",
+    "a spent change link is refused with INVALID_TOKEN (not a false success, not the race 409)",
     `status=${spent.status} body=${JSON.stringify(spent.json)?.slice(0, 120)}`
   );
 
@@ -444,6 +450,13 @@ async function main() {
   check(
     !/if that address has an account/i.test(notFoundCopy),
     "copy: USER_NOT_FOUND never renders the forgot-password success line (the false-success regression)"
+  );
+  // The spent-link refusal arrives as INVALID_TOKEN (see above), so that
+  // sentence has to cover "already used" — otherwise a person whose change
+  // went through is told their link was damaged.
+  check(
+    /already been used/i.test(describeVerifyEmailError({ code: "INVALID_TOKEN" }) ?? ""),
+    "copy: INVALID_TOKEN says the link may already have been used (what a spent change link now answers)"
   );
   check(
     /signed in as a different account/i.test(describeVerifyEmailError({ code: "INVALID_USER" }) ?? ""),

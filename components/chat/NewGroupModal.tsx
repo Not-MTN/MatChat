@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { toast } from "sonner";
 import { useCreateGroup, useSearchUsers } from "@/lib/chat-queries";
@@ -45,6 +46,7 @@ function Body({
   onClose: () => void;
   onCreated: (chatId: string) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const [name, setName] = useState("");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Map<string, Pickable>>(new Map());
@@ -96,19 +98,19 @@ function Body({
         <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent/15 text-accent">
           <GroupGlyph />
         </span>
-        <h2 className="flex-1 text-[16px] font-bold text-ink">New group</h2>
-        <button onClick={onClose} aria-label="Close" className="rounded-full p-1.5 text-fog transition-colors hover:bg-hover-2 hover:text-ink">
+        <h2 className="flex-1 text-[16px] font-bold text-ink"><PersianText text={"New group"} /></h2>
+        <button onClick={onClose} aria-label={translateStaticLabel("Close")} className="rounded-full p-1.5 text-fog transition-colors hover:bg-hover-2 hover:text-ink">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
         </button>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4">
         <label className="mb-4 block">
-          <span className="mb-1.5 block text-xs font-medium text-mist">Group name</span>
+          <span className="mb-1.5 block text-xs font-medium text-mist"><PersianText text={"Group name"} /></span>
           <input dir="auto" 
             value={name}
             onChange={(e) => setName(e.target.value.slice(0, MAX_GROUP_NAME))}
-            placeholder="e.g. Weekend hiking crew"
+            placeholder={translateStaticLabel("e.g. Weekend hiking crew")}
             autoFocus
             className="mc-input"
           />
@@ -146,7 +148,7 @@ function Body({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Add people by name or @username"
+            placeholder={translateStaticLabel("Add people by name or @username")}
             className="w-full bg-transparent text-[15px] text-ink placeholder:text-fog"
           />
           {query && (
@@ -158,15 +160,15 @@ function Body({
 
         <div>
           {tooShort ? (
-            <p className="px-1 py-3 text-sm text-fog">Keep typing — {MIN_SEARCH_QUERY}+ characters…</p>
+            <p className="px-1 py-3 text-sm text-fog"><PersianText text={"Keep typing —"} /> {MIN_SEARCH_QUERY}<PersianText text={"+ characters…"} /></p>
           ) : search.isError ? (
             <p className="px-1 py-3 text-sm text-danger">{(search.error as Error)?.message ?? "Search failed"}</p>
           ) : query.trim().length === 0 ? (
-            <p className="px-1 py-3 text-sm text-fog">Search for people to add, then name your group.</p>
+            <p className="px-1 py-3 text-sm text-fog"><PersianText text={"Search for people to add, then name your group."} /></p>
           ) : results.length === 0 && !search.isFetching ? (
-            <p className="px-1 py-3 text-sm text-fog">Nobody found for “{query.trim()}”.</p>
+            <p className="px-1 py-3 text-sm text-fog"><PersianText text={"Nobody found for “"} />{query.trim()}”.</p>
           ) : results.length === 0 ? (
-            <p className="px-1 py-3 text-sm text-fog">Searching…</p>
+            <p className="px-1 py-3 text-sm text-fog"><PersianText text={"Searching…"} /></p>
           ) : (
             <ul>
               {results.map((u) => {
@@ -219,12 +221,10 @@ function Body({
           />
           <span className="min-w-0">
             <span className="block text-[13px] font-semibold text-ink">
-              End-to-end encrypted
+              <PersianText text={"End-to-end encrypted"} />
             </span>
             <span className="block text-[11px] leading-snug text-mist">
-              Nobody outside the group can read it — not the server either. It cannot be
-              searched, notifications show no preview, and anyone added later cannot read
-              what was sent before they joined.
+              <PersianText text={"Nobody outside the group can read it — not the server either. It cannot be searched, notifications show no preview, and anyone added later cannot read what was sent before they joined."} />
             </span>
           </span>
         </label>

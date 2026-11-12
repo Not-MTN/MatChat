@@ -1,4 +1,5 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
 import React from "react";
 import type { ChatSummary } from "@/lib/chat-format";
 import { chatTitle } from "@/lib/chat-format";
@@ -14,6 +15,7 @@ import { BookmarkIcon } from "@/components/chat/icons";
  * a DM shows the counterpart's @username and bio.
  */
 export function ChatEmptyState({ chat }: { chat: ChatSummary | null }) {
+  const localizedUi = useUiText();
   const title = chat ? chatTitle(chat) : "Chat";
   const saved = chat?.type === "saved";
 
@@ -45,7 +47,7 @@ export function ChatEmptyState({ chat }: { chat: ChatSummary | null }) {
           </p>
         ) : chat?.type === "group" ? (
           <p className="mt-1 text-sm text-mist">
-            {chat?.memberCount ?? 0} {chat?.memberCount === 1 ? "member" : "members"}
+            {chat?.memberCount ?? 0} {chat?.memberCount === 1 ? localizedUi("member") : localizedUi("members")}
           </p>
         ) : (
           <>
@@ -66,12 +68,12 @@ export function ChatEmptyState({ chat }: { chat: ChatSummary | null }) {
       >
         <ChatBubbleSmallIcon />
         {saved
-          ? "Save notes, links and media here — they stay with you"
+          ? localizedUi("Save notes, links and media here — they stay with you")
           : chat?.type === "channel"
-            ? "No posts yet"
+            ? localizedUi("No posts yet")
             : chat?.type === "group"
-              ? "No messages yet — this is where the conversation starts"
-              : "No messages here yet — say hello 👋"}
+              ? localizedUi("No messages yet — this is where the conversation starts")
+              : localizedUi("No messages here yet — say hello 👋")}
       </span>
     </div>
   );

@@ -458,6 +458,8 @@ export interface MessageReplyPreview {
   type?: string | null;
   /** Verified "Title — Artist" when the quoted message is a music share. */
   musicLabel?: string | null;
+  /** The quoted message is a secret envelope this device could not open. */
+  secretLocked?: boolean;
 }
 
 /**
@@ -526,6 +528,13 @@ export interface MessageRow {
    * Never set by the server — the server cannot tell, because it cannot read it.
    */
   secretKeyMessage?: boolean;
+  /**
+   * Set client-side when this row is a secret-chat envelope this device could
+   * not open — sealed for another device, or for a key pair this device no longer
+   * holds. `content` is null whenever this is set, so nothing prints the envelope;
+   * the bubble shows a locked line instead (see MessageList).
+   */
+  secretLocked?: boolean;
   /** text | photo | video | audio | voice | video_message | document */
   type: string;
   replyToId: string | null;

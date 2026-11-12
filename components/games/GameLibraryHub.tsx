@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ArrowBack } from "@/components/chat/icons";
@@ -54,6 +55,7 @@ export function GameLibraryHub({
   onBack: () => void;
   initialGameId?: string | null;
 }) {
+  const translateStaticLabel = usePersianText();
   const topbarRef = useTopbarHeight();
   const [openGameId, setOpenGameId] = useState<string | null>(initialGameId);
   const [newGameKind, setNewGameKind] = useState<string | null>(null);
@@ -134,7 +136,7 @@ export function GameLibraryHub({
           <button
             type="button"
             onClick={onBack}
-            aria-label="Back"
+            aria-label={translateStaticLabel("Back")}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5 text-white/70 transition-all hover:bg-white/10 hover:text-white active:scale-95"
           >
             <ArrowBack />
@@ -143,11 +145,11 @@ export function GameLibraryHub({
             <h1 className="flex items-center gap-2 text-[22px] font-black leading-tight tracking-tight">
               <span>🎮</span>
               <span className="bg-gradient-to-br from-white via-white to-white/60 bg-clip-text text-transparent">
-                Games
+                <PersianText text={"Games"} />
               </span>
             </h1>
             <p className="text-[12px] text-white/50">
-              Play with friends — one move at a time.
+              <PersianText text={"Play with friends — one move at a time."} />
             </p>
           </div>
         </div>
@@ -187,19 +189,19 @@ export function GameLibraryHub({
           </div>
         ) : mine.isError ? (
           <div className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-5 text-center">
-            <p className="text-[14px] text-white/80">Couldn&apos;t load your games.</p>
+            <p className="text-[14px] text-white/80"><PersianText text={"Couldn't load your games."} /></p>
             <button
               type="button"
               onClick={() => void mine.refetch()}
               className="mt-2 rounded-lg bg-accent px-4 py-1.5 text-[13px] font-semibold text-white hover:bg-accent-strong"
             >
-              Try again
+              <PersianText text={"Try again"} />
             </button>
           </div>
         ) : (
           <>
             {/* Game library */}
-            <Section title="Library" subtitle="Pick a game to start a new match">
+            <Section title={translateStaticLabel("Library")} subtitle="Pick a game to start a new match">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {/* Board-less kinds (uiPlayable: false) stay off the shelf — the
                  *  menu speaks for games a tap can actually render. */}
@@ -269,11 +271,11 @@ export function GameLibraryHub({
                             )}
                           </>
                         ) : (
-                          <span className="text-[11px] text-white/40">No matches yet</span>
+                          <span className="text-[11px] text-white/40"><PersianText text={"No matches yet"} /></span>
                         )}
                       </div>
                       <div className="mt-3 flex items-center gap-2 text-[12px] font-semibold text-accent">
-                        New game
+                        <PersianText text={"New game"} />
                         <span className="transition-transform group-hover:translate-x-0.5">
                           →
                         </span>
@@ -286,7 +288,7 @@ export function GameLibraryHub({
 
             {/* Your turn */}
             {yourTurn.length > 0 && (
-              <Section title="Your turn" badge={<LivePulse />} delay={80}>
+              <Section title={translateStaticLabel("Your turn")} badge={<LivePulse />} delay={80}>
                 <div className="space-y-2">
                   {yourTurn.map((g) => (
                     <HotRow key={g.id} game={g} onOpen={() => setOpenGameId(g.id)} />
@@ -297,7 +299,7 @@ export function GameLibraryHub({
 
             {/* Invites */}
             {invites.length > 0 && (
-              <Section title="Invitations" delay={160}>
+              <Section title={translateStaticLabel("Invitations")} delay={160}>
                 <div className="space-y-2">
                   {invites.map((g) => (
                     <InviteRow key={g.id} game={g} onOpen={() => setOpenGameId(g.id)} />
@@ -308,7 +310,7 @@ export function GameLibraryHub({
 
             {/* Waiting */}
             {waiting.length > 0 && (
-              <Section title="In progress" subtitle="Waiting on opponent" delay={240}>
+              <Section title={translateStaticLabel("In progress")} subtitle="Waiting on opponent" delay={240}>
                 <div className="space-y-2">
                   {waiting.map((g) => (
                     <Row key={g.id} game={g} onOpen={() => setOpenGameId(g.id)} />
@@ -319,7 +321,7 @@ export function GameLibraryHub({
 
             {/* Recent */}
             {recent.length > 0 && (
-              <Section title="Recently finished" delay={320}>
+              <Section title={translateStaticLabel("Recently finished")} delay={320}>
                 <div className="space-y-2">
                   {recent.map((g) => (
                     <Row key={g.id} game={g} onOpen={() => setOpenGameId(g.id)} />
@@ -335,10 +337,9 @@ export function GameLibraryHub({
             recent.length === 0 ? (
               <div className="mt-8 flex flex-col items-center text-center">
                 <div className="float text-[48px]">🎱</div>
-                <p className="mt-2 text-[15px] font-bold text-white">No games yet</p>
+                <p className="mt-2 text-[15px] font-bold text-white"><PersianText text={"No games yet"} /></p>
                 <p className="mt-1 max-w-[260px] text-[12.5px] text-white/60">
-                  Pick a game from the library above and challenge someone to the
-                  first match.
+                  <PersianText text={"Pick a game from the library above and challenge someone to the first match."} />
                 </p>
               </div>
             ) : null}
@@ -488,7 +489,7 @@ function HotRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
-          <span className="truncate text-[14px] font-bold text-white">Your turn</span>
+          <span className="truncate text-[14px] font-bold text-white"><PersianText text={"Your turn"} /></span>
           <LivePulse />
         </span>
         <span className="block truncate text-[12px] text-white/70">
@@ -496,7 +497,7 @@ function HotRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
         </span>
       </span>
       <span className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white group-hover:bg-white/20">
-        Play →
+        <PersianText text={"Play →"} />
       </span>
     </button>
   );
@@ -567,7 +568,7 @@ function InviteRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) 
         </span>
         {fromThem && (
           <span className="shrink-0 rounded-full bg-amber-300 px-2.5 py-1 text-[11px] font-black text-black">
-            Answer
+            <PersianText text={"Answer"} />
           </span>
         )}
       </button>
@@ -666,6 +667,7 @@ export function NewGameBody({
   onClose: () => void;
   onStarted: (gameId: string) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const chatsQuery = useChats();
   const challenge = useGameChallenge();
   const [peerQuery, setPeerQuery] = useState("");
@@ -797,7 +799,7 @@ export function NewGameBody({
       <div className="flex items-center gap-3 px-1 pb-1">
         <span className="text-[28px]">{kindIcon(kind)}</span>
         <div className="min-w-0">
-          <h2 className="text-[16px] font-bold text-ink">New {kindLabel(kind)} match</h2>
+          <h2 className="text-[16px] font-bold text-ink"><PersianText text={"New"} /> {kindLabel(kind)} match</h2>
           <p className="truncate text-[12px] text-mist" data-testid="hub-new-sub">
             {party
               ? exactTable
@@ -811,7 +813,7 @@ export function NewGameBody({
       {hasBot(kind) && (
         <div className="rounded-xl border border-line bg-inset/60 p-3" data-testid="hub-bot-section">
           <p className="text-[11px] font-bold uppercase tracking-wider text-mist">
-            ⚡ Play with the computer — starts instantly
+            <PersianText text={"⚡ Play with the computer — starts instantly"} />
           </p>
           <div className="mt-2 grid grid-cols-2 gap-2">
             {BOT_MODES.map((mode) => (
@@ -839,10 +841,10 @@ export function NewGameBody({
       {configFields.length > 0 && (
         <div className="rounded-xl border border-line bg-inset/60 px-3 py-2.5" data-testid="hub-config-section">
           <p className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-mist">
-            <span aria-hidden>⚙</span> Table settings
+            <span aria-hidden>⚙</span> <PersianText text={"Table settings"} />
             {configDirty && (
               <span className="rounded-full bg-accent/15 px-1.5 py-px text-[9.5px] font-bold text-accent">
-                customized
+                <PersianText text={"customized"} />
               </span>
             )}
             <button
@@ -852,7 +854,7 @@ export function NewGameBody({
               className="ms-auto rounded-md px-1.5 py-0.5 text-[10px] font-bold text-accent disabled:opacity-0"
               onClick={() => setConfig({})}
             >
-              Reset
+              <PersianText text={"Reset"} />
             </button>
           </p>
           <div className="mt-2.5">
@@ -868,7 +870,7 @@ export function NewGameBody({
 
       {party && (
         <p className="text-center text-xs font-semibold text-accent" data-testid="hub-seat-count">
-          {selected.length}/{exactTable ? maxOpponents : `${minOpponents}–${maxOpponents}`} selected
+          {selected.length}/{exactTable ? maxOpponents : `${minOpponents}–${maxOpponents}`} <PersianText text={"selected"} />
         </p>
       )}
 
@@ -876,7 +878,7 @@ export function NewGameBody({
         type="text"
         value={peerQuery}
         onChange={(e) => setPeerQuery(e.target.value)}
-        placeholder="Search…"
+        placeholder={translateStaticLabel("Search…")}
         className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-[13px] text-ink outline-none focus:border-accent"
       />
 
@@ -887,7 +889,7 @@ export function NewGameBody({
           </div>
         ) : opponents.length === 0 ? (
           <p className="py-6 text-center text-[13px] text-mist">
-            Start a chat with someone first.
+            <PersianText text={"Start a chat with someone first."} />
           </p>
         ) : (
           <div className="flex flex-col">
@@ -957,7 +959,7 @@ export function NewGameBody({
                           : "Add"}
                     </span>
                   ) : (
-                    <span className="shrink-0 text-[12px] font-bold text-accent">Challenge →</span>
+                    <span className="shrink-0 text-[12px] font-bold text-accent"><PersianText text={"Challenge →"} /></span>
                   )}
                 </button>
               );
@@ -993,7 +995,7 @@ export function NewGameBody({
         onClick={onClose}
         className="mt-1 rounded-lg border border-line px-3 py-2 text-[13px] font-semibold text-mist hover:bg-hover"
       >
-        Cancel
+        <PersianText text={"Cancel"} />
       </button>
     </div>
   );

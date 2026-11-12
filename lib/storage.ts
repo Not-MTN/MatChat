@@ -437,9 +437,9 @@ type ObjectWrite = {
 
 function readForcedBackend(): StorageBackend | null {
   const forced = (process.env.STORAGE_BACKEND || "").trim().toLowerCase();
-  return forced === "s3" || forced === "blob" || forced === "local" || forced === "db"
-    ? forced
-    : null;
+  if (!forced) return null;
+  if (forced === "s3" || forced === "blob" || forced === "local" || forced === "db") return forced;
+  throw new Error("Invalid STORAGE_BACKEND; expected s3, blob, local, or db.");
 }
 
 /**

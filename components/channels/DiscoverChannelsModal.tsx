@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { toast } from "sonner";
 import { useDiscoverChannels, useJoinChannel } from "@/lib/chat-queries";
@@ -18,6 +20,8 @@ export function DiscoverChannelsModal({
   onClose: () => void;
   onJoined: (chatId: string) => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const [query, setQuery] = useState("");
   const discover = useDiscoverChannels(query);
   const join = useJoinChannel();
@@ -39,12 +43,12 @@ export function DiscoverChannelsModal({
       <div className="flex max-h-[84vh] flex-col overflow-hidden rounded-2xl">
         <div className="flex items-center justify-between border-b border-line/60 px-4 py-3">
           <div>
-            <h2 className="text-[16px] font-bold text-ink">Discover channels</h2>
-            <p className="text-xs text-fog">Public broadcasts you can follow</p>
+            <h2 className="text-[16px] font-bold text-ink"><PersianText text={"Discover channels"} /></h2>
+            <p className="text-xs text-fog"><PersianText text={"Public broadcasts you can follow"} /></p>
           </div>
           <button
             onClick={onClose}
-            aria-label="Close"
+            aria-label={translateStaticLabel("Close")}
             className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
           >
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
@@ -55,26 +59,26 @@ export function DiscoverChannelsModal({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            dir="auto" placeholder="Search channels"
-            aria-label="Search channels"
+            dir="auto" placeholder={translateStaticLabel("Search channels")}
+            aria-label={translateStaticLabel("Search channels")}
             className="mc-input w-full"
           />
         </div>
 
         <div className="flex-1 overflow-y-auto p-2">
           {discover.isLoading ? (
-            <p className="px-3 py-10 text-center text-sm text-fog">Loading channels…</p>
+            <p className="px-3 py-10 text-center text-sm text-fog"><PersianText text={"Loading channels…"} /></p>
           ) : discover.isError ? (
-            <p className="px-3 py-10 text-center text-sm text-danger">Couldn&apos;t load channels.</p>
+            <p className="px-3 py-10 text-center text-sm text-danger"><PersianText text={"Couldn't load channels."} /></p>
           ) : channels.length === 0 ? (
             <div className="px-6 py-12 text-center">
               <p className="text-[15px] font-medium text-ink">
-                {query.trim() ? "No channels match that search" : "No channels to discover yet"}
+                {query.trim() ? localizedUi("No channels match that search") : localizedUi("No channels to discover yet")}
               </p>
               <p className="mt-1 text-sm text-fog">
                 {query.trim()
-                  ? "Try a different name or keyword."
-                  : "Public channels created by other people will show up here."}
+                  ? localizedUi("Try a different name or keyword.")
+                  : localizedUi("Public channels created by other people will show up here.")}
               </p>
             </div>
           ) : (
@@ -85,7 +89,7 @@ export function DiscoverChannelsModal({
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[15px] font-semibold text-ink">{c.name}</div>
                     <div className="truncate text-xs text-mist">
-                      {c.memberCount} subscriber{c.memberCount === 1 ? "" : "s"}
+                      {c.memberCount} {translateStaticLabel(c.memberCount === 1 ? "subscriber" : "subscribers")}
                       {c.ownerUsername ? ` · by @${c.ownerUsername}` : ""}
                     </div>
                     {c.description ? (
@@ -97,7 +101,7 @@ export function DiscoverChannelsModal({
                     disabled={join.isPending}
                     className="mc-press shrink-0 rounded-full bg-gradient-to-r from-accent to-accent-strong px-4 py-1.5 text-sm font-semibold text-white shadow-md hover:shadow-lg disabled:opacity-50"
                   >
-                    Join
+                    <PersianText text={"Join"} />
                   </button>
                 </li>
               ))}

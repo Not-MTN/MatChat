@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { useCallback, useState } from "react";
 import { useSecretIdentity } from "@/lib/chat-queries";
 import { LockIcon, ShieldAlertIcon, ShieldCheckIcon, XMini } from "./icons";
@@ -77,6 +78,7 @@ export function SecretChatBanner({
   /** Whether the counterpart's key has arrived (the chat can send/read). */
   ready: boolean;
 }) {
+  const translateStaticLabel = usePersianText();
   const [verifyOpen, setVerifyOpen] = useState(false);
   const { data } = useSecretIdentity(chatId);
   const changed = !!data?.changed;
@@ -117,7 +119,7 @@ export function SecretChatBanner({
           <LockIcon size={14} />
         </span>
         <span className="min-w-0 flex-1 text-[12px] text-ink">
-          <span className="font-semibold">End-to-end encrypted</span>
+          <span className="font-semibold"><PersianText text={"End-to-end encrypted"} /></span>
           <span className="text-mist">
             {ready
               ? " — only you and this device can read these messages"
@@ -151,11 +153,9 @@ export function SecretChatBanner({
             <ShieldAlertIcon size={14} />
           </span>
           <p className="min-w-0 flex-1 text-[12px] leading-snug text-ink">
-            <span className="font-semibold text-danger">{peerName} used a new device</span>{" "}
+            <span className="font-semibold text-danger">{peerName} <PersianText text={"used a new device"} /></span>{" "}
             <span className="text-mist">
-              — or someone is standing between you. Messages you read now may not be
-              from the person you verified. Compare the new safety number before you
-              trust them.
+              <PersianText text={"— or someone is standing between you. Messages you read now may not be from the person you verified. Compare the new safety number before you trust them."} />
             </span>
           </p>
           <button
@@ -163,12 +163,12 @@ export function SecretChatBanner({
             onClick={() => setVerifyOpen(true)}
             className="shrink-0 rounded-full border border-danger/50 bg-danger/15 px-2.5 py-1 text-[11px] font-semibold text-danger transition hover:brightness-110"
           >
-            Verify now
+            <PersianText text={"Verify now"} />
           </button>
           <button
             type="button"
             onClick={dismissNotice}
-            aria-label="Dismiss this notice"
+            aria-label={translateStaticLabel("Dismiss this notice")}
             className="mt-0.5 shrink-0 text-mist transition-colors hover:text-ink"
           >
             <XMini />

@@ -7,6 +7,7 @@ import {
   fileObjects,
   jobRuns,
   linkPreviews,
+  listeningSessions,
   loginEvents,
   rateLimits,
   sessions,
@@ -303,7 +304,8 @@ export async function sweepStaleRateBuckets(db: Db): Promise<Record<string, numb
 export async function sweepChatEvents(db: Db): Promise<Record<string, number>> {
   const { pruneChatEventsBatch } = await import("./events");
   const pruned = await pruneChatEventsBatch(db);
-  return { "events.typing-pruned": pruned.typing, "events.content-pruned": pruned.other };
+  const listening = await deleteInBatches(db, listeningSessions, "id", lt(listeningSessions.expiresAt, new Date()), { batchSize: 2000, maxBatches: 10 });
+  return { "events.typing-pruned": pruned.typing, "events.content-pruned": pruned.other, "listening.expired": listening };
 }
 
 /**

@@ -1,6 +1,6 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { subscribeRealtime } from "@/lib/realtime-client";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { isRealtimeLive, onRealtimeStatusChange, subscribeRealtime } from "@/lib/realtime-client";
 import { TYPING_PING_MS, TYPING_POLL_MS, TYPING_TTL_MS } from "@/lib/constants";
 import { useCurrentUserId } from "@/lib/current-user";
 
@@ -25,21 +25,221 @@ export type ActivityPerson = {
 /** Kept for compatibility with existing UI/tests. */
 export type TypingPerson = ActivityPerson;
 
+type StoredActivity = ActivityPerson & { expiresAt: number };
+type ActivityMap = ReadonlyMap<string, ActivityPerson[]>;
+
+/*
+ * ONE store for the tab, not one per hook.
+ *
+ * The chat list and the open thread both show who is typing, so this used to
+ * run twice: two stream subscriptions, two one-second sweeps and — the part
+ * that cost money — two copies of the reconcile poll below, each asking
+ * GET /api/typing every TYPING_POLL_MS for as long as the tab was visible.
+ * That was about a hundred requests a minute from an idle tab with one chat
+ * open, and nine in ten of everything the app sent to the server, to refresh
+ * a hint that is on screen for a few seconds a day.
+ *
+ * Two things were wrong, and both are fixed here rather than tuned:
+ *
+ *   1. The poll ran even while the stream was delivering. The stream already
+ *      carries every typing frame — the in-process fan-out AND the durable
+ *      cross-instance row — so with a live stream the poll could only ever
+ *      repeat what had just arrived. It is the fallback for a stream that is
+ *      NOT delivering (a proxy that buffers text/event-stream), so that is
+ *      now the only time it runs.
+ *   2. Every component that asked had its own copy. The state lives at module
+ *      level and components read it through useSyncExternalStore, so there is
+ *      one subscription, at most one poll and at most one sweep however many
+ *      of them are mounted.
+ */
+const EMPTY_ACTIVITY: ActivityMap = new Map();
+
+/** chatId → actorId → {name, kind, expiresAt}. */
+const entries = new Map<string, Map<string, StoredActivity>>();
+/** What components render. Replaced only when the visible set changes. */
+let snapshot: ActivityMap = EMPTY_ACTIVITY;
+const activityListeners = new Set<() => void>();
+let stopActivityStore: (() => void) | null = null;
+let sweepTimer: ReturnType<typeof setInterval> | null = null;
+
+function sameActivity(a: ActivityMap, b: ActivityMap): boolean {
+  if (a.size !== b.size) return false;
+  for (const [chatId, people] of b) {
+    const before = a.get(chatId);
+    if (!before || before.length !== people.length) return false;
+    for (let i = 0; i < people.length; i++) {
+      if (people[i].id !== before[i].id || people[i].kind !== before[i].kind) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Drop what has expired, and tell components if the visible set changed.
+ *
+ * Entries expire on a timer rather than only on the next event, otherwise the
+ * last person to type would appear stuck typing forever. The timer only exists
+ * while somebody IS typing: an idle tab has nothing to sweep.
+ */
+function publishActivity() {
+  const now = Date.now();
+  const next = new Map<string, ActivityPerson[]>();
+  for (const [chatId, people] of entries) {
+    const live: ActivityPerson[] = [];
+    for (const [actorId, person] of people) {
+      if (person.expiresAt > now) live.push({ id: person.id, name: person.name, kind: person.kind });
+      else people.delete(actorId);
+    }
+    if (live.length > 0) next.set(chatId, live);
+    else entries.delete(chatId);
+  }
+
+  if (entries.size === 0) {
+    if (sweepTimer !== null) {
+      clearInterval(sweepTimer);
+      sweepTimer = null;
+    }
+  } else if (sweepTimer === null) {
+    sweepTimer = setInterval(publishActivity, 1_000);
+  }
+
+  // Same content — avoid a pointless render on every sweep.
+  if (sameActivity(snapshot, next)) return;
+  snapshot = next.size === 0 ? EMPTY_ACTIVITY : next;
+  for (const listener of activityListeners) listener();
+}
+
+function remember(chatId: string, person: ActivityPerson) {
+  let people = entries.get(chatId);
+  if (!people) {
+    people = new Map<string, StoredActivity>();
+    entries.set(chatId, people);
+  }
+  people.set(person.id, { ...person, expiresAt: Date.now() + TYPING_TTL_MS });
+}
+
+/**
+ * Reconcile against the server's in-process store.
+ *
+ * The fallback for a stream that is not delivering. It only ADDS/refreshes —
+ * removals still come from an explicit stop or the TTL sweep, so a slightly
+ * stale answer cannot wipe a signal the stream delivered a moment ago.
+ */
+function pullActivity() {
+  if (typeof fetch !== "function") return;
+  if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+  void fetch("/api/typing", { cache: "no-store" })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((body: { chats?: Record<string, ActivityPerson[]> } | null) => {
+      // The last component may have unmounted while this was in flight.
+      if (!body?.chats || stopActivityStore === null) return;
+      let changed = false;
+      for (const [chatId, people] of Object.entries(body.chats)) {
+        if (!Array.isArray(people)) continue;
+        for (const person of people) {
+          if (!person?.id) continue;
+          remember(chatId, {
+            id: person.id,
+            name: person.name || "Someone",
+            kind: person.kind === "recording" ? "recording" : "typing",
+          });
+          changed = true;
+        }
+      }
+      if (changed) publishActivity();
+    })
+    .catch(() => {});
+}
+
+function startActivityStore(): () => void {
+  const offFrames = subscribeRealtime((frame) => {
+    if (frame.type !== "typing" || !frame.chatId || !frame.actorId) return;
+    if (frame.active) {
+      remember(frame.chatId, {
+        id: frame.actorId,
+        name: frame.actorName || "Someone",
+        kind: frame.kind ?? "typing",
+      });
+    } else {
+      entries.get(frame.chatId)?.delete(frame.actorId);
+    }
+    publishActivity();
+  });
+
+  // The poll exists exactly while the stream is NOT delivering. Starting it
+  // without an immediate request is deliberate: a routine reconnect (the server
+  // ends every stream after a few minutes) is live again before the first tick,
+  // so it costs nothing.
+  let poll: ReturnType<typeof setInterval> | null = null;
+  const followStream = () => {
+    if (isRealtimeLive()) {
+      if (poll !== null) {
+        clearInterval(poll);
+        poll = null;
+      }
+    } else if (poll === null) {
+      poll = setInterval(pullActivity, TYPING_POLL_MS);
+    }
+  };
+  const offStatus = onRealtimeStatusChange(followStream);
+  followStream();
+  // One read on the way in, so somebody already mid-sentence shows at once
+  // instead of on their next ping.
+  pullActivity();
+
+  return () => {
+    offFrames();
+    offStatus();
+    if (poll !== null) clearInterval(poll);
+    if (sweepTimer !== null) {
+      clearInterval(sweepTimer);
+      sweepTimer = null;
+    }
+    entries.clear();
+    snapshot = EMPTY_ACTIVITY;
+  };
+}
+
+function subscribeActivity(listener: () => void): () => void {
+  activityListeners.add(listener);
+  if (stopActivityStore === null) stopActivityStore = startActivityStore();
+  return () => {
+    activityListeners.delete(listener);
+    if (activityListeners.size === 0 && stopActivityStore !== null) {
+      const stop = stopActivityStore;
+      stopActivityStore = null;
+      stop();
+    }
+  };
+}
+
+const readActivity = () => snapshot;
+const readServerActivity = () => EMPTY_ACTIVITY;
+
+/** The map with one person removed from every chat; the same map if they are in none. */
+function withoutPerson(all: ActivityMap, personId: string | null): ActivityMap {
+  if (!personId) return all;
+  let filtered: Map<string, ActivityPerson[]> | null = null;
+  for (const [chatId, people] of all) {
+    if (!people.some((p) => p.id === personId)) continue;
+    filtered ??= new Map(all);
+    const others = people.filter((p) => p.id !== personId);
+    if (others.length > 0) filtered.set(chatId, others);
+    else filtered.delete(chatId);
+  }
+  return filtered ?? all;
+}
+
 /**
  * A tab-wide map of every chat's current activity, so the chat list can show
- * "typing…"/"recording…" while the thread itself is closed. Multiple hooks may
- * read the same map; each uses one SSE subscription.
+ * "typing…"/"recording…" while the thread itself is closed. Any number of
+ * components may call this; they all read the one store above.
  */
-type StoredActivity = ActivityPerson & { expiresAt: number };
-
 export function useChatActivityMap(): ReadonlyMap<string, ActivityPerson[]> {
-  const [activities, setActivities] = useState<ReadonlyMap<string, ActivityPerson[]>>(new Map());
-  // chatId → actorId → {name, kind, expiresAt}. A ref so incoming pings don't
-  // re-render unless the visible set actually changes.
-  const active = useRef(new Map<string, Map<string, StoredActivity>>());
+  const all = useSyncExternalStore(subscribeActivity, readActivity, readServerActivity);
 
   /**
-   * Our own id, so our own signal can be dropped on the way in.
+   * Our own id, so our own signal can be dropped on the way out.
    *
    * Typing reaches the browser by two routes, and only one of them used to
    * exclude the sender. The live fan-out builds an `audience` that leaves the
@@ -51,134 +251,15 @@ export function useChatActivityMap(): ReadonlyMap<string, ActivityPerson[]> {
    * appeared to be watching somebody type while they were offline and had not
    * opened the app at all. In a group it showed your own name typing.
    *
-   * Filtering here — the one place both routes converge — makes the indicator
-   * correct regardless of what any server path does.
+   * Filtering here — the one place every route converges, the stream and the
+   * poll alike — makes the indicator correct regardless of what any server
+   * path does.
    */
   const myId = useCurrentUserId();
-  const myIdRef = useRef<string | null>(myId);
-  useEffect(() => {
-    myIdRef.current = myId;
-  }, [myId]);
-
-  useEffect(() => {
-    const entries = active.current;
-    entries.clear();
-
-    const sync = () => {
-      const now = Date.now();
-      const next = new Map<string, ActivityPerson[]>();
-      for (const [chatId, people] of entries) {
-        const live: ActivityPerson[] = [];
-        for (const person of people.values()) {
-          if (person.expiresAt > now) live.push({ id: person.id, name: person.name, kind: person.kind });
-        }
-        if (live.length > 0) next.set(chatId, live);
-        else entries.delete(chatId);
-      }
-      setActivities((prev) => {
-        // Same content — avoid a pointless render on every 1s heartbeat.
-        if (
-          prev.size === next.size &&
-          [...next.entries()].every(([chatId, people]) => {
-            const prevPeople = prev.get(chatId);
-            return (
-              prevPeople?.length === people.length &&
-              people.every((p, i) => p.id === prevPeople[i].id && p.kind === prevPeople[i].kind)
-            );
-          })
-        ) {
-          return prev;
-        }
-        return next;
-      });
-    };
-
-    const off = subscribeRealtime((frame) => {
-      if (frame.type !== "typing" || !frame.chatId || !frame.actorId) return;
-      // Our own signal, arriving back through the durable-row path. Dropping it
-      // is the whole fix — see myIdRef above.
-      if (frame.actorId === myIdRef.current) return;
-      let people = entries.get(frame.chatId);
-      if (!people) {
-        people = new Map<string, StoredActivity>();
-        entries.set(frame.chatId, people);
-      }
-      if (frame.active) {
-        people.set(frame.actorId, {
-          id: frame.actorId,
-          name: frame.actorName || "Someone",
-          kind: frame.kind ?? "typing",
-          expiresAt: Date.now() + TYPING_TTL_MS,
-        });
-      } else {
-        people.delete(frame.actorId);
-      }
-      if (people.size === 0) entries.delete(frame.chatId);
-      sync();
-    });
-
-    // SSE is the instant path. A proxy that buffers text/event-stream would
-    // otherwise hide the indicator entirely, so we also reconcile against the
-    // in-process store. Poll only ADDS/refreshes — removals still come from an
-    // explicit stop or the TTL sweep, so a slightly stale poll cannot wipe a
-    // typing signal the stream just delivered.
-    const pull = () => {
-      if (typeof fetch !== "function") return;
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      void fetch("/api/typing", { cache: "no-store" })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((body: { chats?: Record<string, ActivityPerson[]> } | null) => {
-          if (!body?.chats) return;
-          const now = Date.now();
-          let changed = false;
-          for (const [chatId, people] of Object.entries(body.chats)) {
-            if (!Array.isArray(people) || people.length === 0) continue;
-            let map = entries.get(chatId);
-            if (!map) {
-              map = new Map<string, StoredActivity>();
-              entries.set(chatId, map);
-            }
-            for (const person of people) {
-              if (!person?.id) continue;
-              // Belt and braces: /api/typing already filters on the stored
-              // audience, which excludes the typist — but this is the same
-              // guarantee, and it must not depend on remembering that.
-              if (person.id === myIdRef.current) continue;
-              map.set(person.id, {
-                id: person.id,
-                name: person.name || "Someone",
-                kind: person.kind === "recording" ? "recording" : "typing",
-                expiresAt: now + TYPING_TTL_MS,
-              });
-              changed = true;
-            }
-          }
-          if (changed) sync();
-        })
-        .catch(() => {});
-    };
-
-    pull();
-    const poll = setInterval(pull, TYPING_POLL_MS);
-    // Sweep expired entries even when no further events arrive.
-    const timer = setInterval(sync, 1_000);
-    return () => {
-      off();
-      clearInterval(timer);
-      clearInterval(poll);
-      entries.clear();
-    };
-  }, []);
-
-  return activities;
+  return useMemo(() => withoutPerson(all, myId), [all, myId]);
 }
 
-/**
- * Who is currently typing/recording in this chat.
- *
- * Entries expire on a timer rather than only on the next event, otherwise the
- * last person to type would appear stuck typing forever.
- */
+/** Who is currently typing/recording in this chat. */
 export function useTypingIndicator(chatId: string | null): ActivityPerson[] {
   const activities = useChatActivityMap();
   return chatId ? (activities.get(chatId) ?? []) : [];

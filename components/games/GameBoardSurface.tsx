@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useEffect, useState } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { ArrowBack, Spinner } from "@/components/chat/icons";
@@ -37,6 +39,8 @@ export function GameBoardSurface({
    */
   variant?: "dark" | "light";
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const query = useGame(gameId);
   const view = query.data;
   const actions = useGameActions(view);
@@ -125,7 +129,7 @@ export function GameBoardSurface({
           <button
             type="button"
             onClick={onBack}
-            aria-label="Back"
+            aria-label={translateStaticLabel("Back")}
             className={t.back}
           >
             <ArrowBack />
@@ -160,7 +164,7 @@ export function GameBoardSurface({
           </div>
           {view && (
             <button type="button" onClick={openChat} className={t.openChat}>
-              Open chat
+              <PersianText text={"Open chat"} />
             </button>
           )}
         </div>
@@ -172,7 +176,7 @@ export function GameBoardSurface({
             {engineFor(view.kind) ? (
               <GameBoard view={view} actions={actions} size="full" />
             ) : (
-              <p className="p-4 text-[13px] text-white/60">No board to draw for this game.</p>
+              <p className="p-4 text-[13px] text-white/60"><PersianText text={"No board to draw for this game."} /></p>
             )}
           </div>
           {view.status === "active" && !actions.isInvitee && !actions.isInviter && (
@@ -181,7 +185,7 @@ export function GameBoardSurface({
             </div>
           )}
           {view.status === "finished" && view.rematchId ? (
-            <p className="shrink-0 py-2 text-center text-[13px] font-medium text-white/60">Rematch proposed</p>
+            <p className="shrink-0 py-2 text-center text-[13px] font-medium text-white/60"><PersianText text={"Rematch proposed"} /></p>
           ) : view.status === "finished" ? (
             <div className="flex shrink-0 justify-center pb-1">
               <button
@@ -190,7 +194,7 @@ export function GameBoardSurface({
                 disabled={actions.rematch.isPending}
                 className="flex min-h-9 items-center rounded-lg bg-accent px-4 text-[13px] font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50"
               >
-                {actions.rematch.isPending ? "Sending…" : "Play again"}
+                {actions.rematch.isPending ? localizedUi("Sending…") : "Play again"}
               </button>
             </div>
           ) : null}
@@ -199,13 +203,13 @@ export function GameBoardSurface({
         <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-3 py-3 sm:px-4 sm:py-6">
         {query.isError ? (
           <div className={t.errorBox}>
-            <p className={t.errorText}>This game isn&apos;t available anymore.</p>
+            <p className={t.errorText}><PersianText text={"This game isn't available anymore."} /></p>
             <button
               type="button"
               onClick={() => void query.refetch()}
               className="mt-1 text-[13px] font-semibold text-accent hover:underline"
             >
-              Try again
+              <PersianText text={"Try again"} />
             </button>
           </div>
         ) : !view ? (
@@ -219,7 +223,7 @@ export function GameBoardSurface({
                 <GameBoard view={view} actions={actions} size="full" />
               </div>
             ) : (
-              <p className={t.noBoard}>No board to draw for this game.</p>
+              <p className={t.noBoard}><PersianText text={"No board to draw for this game."} /></p>
             )}
 
             <p className={t.status} data-game-status="" aria-live="polite">
@@ -246,7 +250,7 @@ export function GameBoardSurface({
                   disabled={actions.respond.isPending}
                   className={t.decline}
                 >
-                  Decline
+                  <PersianText text={"Decline"} />
                 </button>
               </div>
             )}
@@ -272,7 +276,7 @@ export function GameBoardSurface({
 
             {view.status === "finished" &&
               (view.rematchId ? (
-                <p className={t.rematchNote}>Rematch proposed</p>
+                <p className={t.rematchNote}><PersianText text={"Rematch proposed"} /></p>
               ) : (
                 <button
                   type="button"
@@ -280,7 +284,7 @@ export function GameBoardSurface({
                   disabled={actions.rematch.isPending}
                   className="mt-3 flex min-h-11 items-center rounded-lg bg-accent px-4 text-[14px] font-semibold text-white transition-colors hover:bg-accent-strong disabled:opacity-50 sm:min-h-0 sm:py-2"
                 >
-                  {actions.rematch.isPending ? "Sending…" : "Play again"}
+                  {actions.rematch.isPending ? localizedUi("Sending…") : "Play again"}
                 </button>
               ))}
           </>
@@ -335,7 +339,7 @@ function ResignButton({
       </button>
       {armed && !pending ? (
         <p className={note}>
-          Resigning ends this game now and counts as a loss.
+          <PersianText text={"Resigning ends this game now and counts as a loss."} />
         </p>
       ) : null}
     </div>

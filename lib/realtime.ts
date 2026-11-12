@@ -25,11 +25,10 @@ import { TYPING_TTL_MS } from "./constants";
  *      milliseconds. This is the fast path, and in a single-instance deployment
  *      (dev, demo, a single container) it is the *only* path needed.
  *
- *   2. A DB ACTIVITY TICK — the SSE route also polls a single cheap aggregate
- *      query on an interval. That covers the case the bus cannot: sender and
- *      recipient being served by two different serverless instances, which share
- *      no memory. It is strictly a safety net, so it may run far slower than the
- *      old client poll and still feel instant, because the bus normally wins.
+ *   2. A DB EVENT TICK — the SSE route polls durable events, plus a slower
+ *      aggregate fingerprint as a fallback. This covers different serverless
+ *      instances, which share no memory. Cross-instance delivery depends on the
+ *      polling cadence, database and network; it is not an instant guarantee.
  *
  * An event always names the chat. New/updated messages MAY also carry the row
  * itself so the recipient can paint it without waiting for a refetch — the
@@ -46,7 +45,7 @@ export type RealtimeEventType =
   | "message-update"
   /** Chat-level metadata changed (membership, title, read state). */
   | "chat"
-  /** Someone started or stopped typing. Ephemeral — never stored. */
+  /** Someone started or stopped typing. Stored briefly for cross-instance delivery. */
   | "typing"
   /**
    * A game this chat anchors changed (move, accept, decline, expiry). The frame
@@ -56,7 +55,9 @@ export type RealtimeEventType =
    * position. Deliberately not a `message-update`: that frame would invalidate
    * the whole transcript on every move, and a move changes no message.
    */
-  | "game";
+  | "game"
+  /** Opt-in listening session changed; clients fetch it through the gated API. */
+  | "music";
 
 /** The ephemeral activity a `typing` frame can describe. */
 export type ActivityKind = "typing" | "recording";
@@ -177,9 +178,14 @@ export function subscriberCount(): number {
  * `audience` is stripped: the client has no use for the recipient list, and
  * sending it would disclose chat membership over the wire.
  */
-export function formatSseFrame(event: RealtimeEvent): string {
+export function formatSseFrame(event: RealtimeEvent, options: { transient?: boolean } = {}): string {
   const { type, chatId, at, actorId, actorName, active, kind, message, id, gameId } = event;
   const data: Record<string, unknown> = { type, chatId, at };
+  // An immediate local-bus hint must not advance the durable replay cursor.
+  // EventSource retains the previous lastEventId on frames without an id, so
+  // explicitly identify hints to prevent the client from deduplicating them
+  // against that inherited id.
+  if (options.transient) data.transient = true;
   if (type === "typing") {
     data.actorId = actorId;
     data.actorName = actorName ?? null;
@@ -195,7 +201,7 @@ export function formatSseFrame(event: RealtimeEvent): string {
   // `id:` first, so EventSource records it and replays `Last-Event-ID` on its
   // own if this connection dies — the resume works in a plain browser with no
   // client-side cursor code at all.
-  const idLine = typeof id === "number" && id > 0 ? `id: ${id}\n` : "";
+  const idLine = !options.transient && typeof id === "number" && id > 0 ? `id: ${id}\n` : "";
   return `${idLine}event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 

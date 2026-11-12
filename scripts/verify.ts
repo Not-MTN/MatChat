@@ -46,6 +46,7 @@ import {
   listSecretChatKeys,
   listSecretChatDeviceKeys,
   secretChatSafetyNumber,
+  secretPeerDeviceIds,
   searchMessages,
   resolveMentions,
   forwardMessage,
@@ -133,7 +134,12 @@ import {
   SECRET_MESSAGE_PREVIEW,
   SYSTEM_MESSAGE_TTL_MS,
 } from "../lib/constants";
-import { isSecretEnvelope, parseSecretEnvelope } from "../lib/secret-envelope";
+import {
+  SECRET_DEVICES_CHANGED,
+  envelopeMissingDevices,
+  isSecretEnvelope,
+  parseSecretEnvelope,
+} from "../lib/secret-envelope";
 import {
   parseSecretAttachmentEnvelope,
   secretAttachmentViolation,
@@ -3813,7 +3819,7 @@ async function main() {
     invalidateSecretSession(chatId);
     const afterReload = env(await encryptSecretText(chatId, "note 4"));
     check(
-      new Set(counters).size === counters.length && afterReload.n === 4,
+      new Set(counters).size === counters.length && afterReload.n === counters[counters.length - 1] + 1,
       "after a reload the chain resumes where it left off instead of restarting at zero",
       `sent ${counters.join(", ")} then ${afterReload.n}`
     );
@@ -4481,11 +4487,18 @@ async function main() {
     }
     check(rejected, "a passphrase too short to protect anything is refused at the door");
 
+    // The original device can keep sending after the snapshot was taken.
+    const sentAfterSnapshot = await encryptSecretText(chatId, "after backup on original");
+    const originalClaim = JSON.parse(sentAfterSnapshot) as { e: string; n: number };
+    check(originalClaim.n === 3, "the original device advances after the backup was taken");
+
     // ── The new phone ────────────────────────────────────────────────────────
     store.clear();
     const restored = await openSecretKeyBackup(blob, passphrase);
     check(!!restored, "the code opens on a device that has nothing on it");
-    importSecretKeyState(restored!);
+    store.set("matchat.secretVerify.v1", JSON.stringify({ [chatId]: { fingerprint: "stale" } }));
+    await importSecretKeyState(restored!);
+    check(!store.has("matchat.secretVerify.v1"), "restoring over an existing profile clears old verification claims");
     // Compare the key material rather than the stored JSON: the snapshot taken
     // for the relay predates the `published` flag being set, so the two strings
     // differ for a reason that has nothing to do with the backup.
@@ -4504,15 +4517,22 @@ async function main() {
 
     device = "alice";
     invalidateSecretSession(chatId);
-    const afterRestore = JSON.parse(await encryptSecretText(chatId, "after restore")) as { n: number };
+    const afterRestore = JSON.parse(await encryptSecretText(chatId, "after restore")) as { e: string; n: number };
+    const beforeEpoch = (JSON.parse(sent[0]) as { e: string }).e;
     check(
-      afterRestore.n === 3,
-      "the restored device continues the chain at the next position instead of restarting at zero",
-      `sent 0,1,2 then ${afterRestore.n}`
+      afterRestore.n === 0 && afterRestore.e !== beforeEpoch && afterRestore.e !== originalClaim.e,
+      "a stale restore starts a new epoch rather than reusing the original device's post-backup key"
     );
+    await importSecretKeyState(restored!);
+    invalidateSecretSession(chatId);
+    const secondRestore = JSON.parse(await encryptSecretText(chatId, "another restore")) as { e: string; n: number };
+    check(secondRestore.n === 0 && secondRestore.e !== afterRestore.e && secondRestore.e !== beforeEpoch,
+      "restoring the same backup twice creates independent send epochs");
 
     // And the peer can still read both halves — the old messages and the new one.
     await as("bob");
+    check((await decryptSecretContent(chatId, sentAfterSnapshot)) === "after backup on original",
+      "the original device's post-backup message remains readable after the restore");
     check(
       (await decryptSecretContent(chatId, sent[0])) === "before 0",
       "the peer still opens a message sent before the backup"
@@ -4969,7 +4989,13 @@ async function main() {
       /flushDueScheduled\(db\)/.test(eventsSrc) && /SCHEDULED_FLUSH_TICK_MS/.test(eventsSrc),
       "an open realtime stream flushes the queue on its own tick — the trigger a scheduler-less Vercel deployment has"
     );
-    const instrumentationSrc = readFileSync(join(process.cwd(), "instrumentation.ts"), "utf8");
+    const instrumentationEntry = readFileSync(join(process.cwd(), "instrumentation.ts"), "utf8");
+    const instrumentationSrc = readFileSync(join(process.cwd(), "lib/instrumentation-node.ts"), "utf8");
+    check(
+      /if \(process\.env\.NEXT_RUNTIME === "nodejs"\)\s*\{\s*const \{ registerNodeInstrumentation \} = await import\("@\/lib\/instrumentation-node"\)/.test(instrumentationEntry) &&
+        !/^import\s/m.test(instrumentationEntry),
+      "Node-only boot dependencies are imported inside the Node runtime guard, not into Edge instrumentation"
+    );
     check(
       /function startScheduledLoop\(/.test(instrumentationSrc) &&
         /MATCHAT_SCHEDULED_LOOP/.test(instrumentationSrc),
@@ -5189,6 +5215,76 @@ async function main() {
     (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
   }
 
+  // ══ 5z9c. WHO A ONE-TO-ONE SECRET MESSAGE HAS TO REACH ═════════════════════
+  // The server cannot read a secret message, but it holds the list of devices
+  // each person has published, and an envelope says in the clear which devices it
+  // carries a copy for. This is the query half of holding one to the other.
+  section("5z9c. Secret chat: the devices a message has to be sealed for");
+  {
+    const mk = async (handle: string) => {
+      const [u] = await db
+        .insert(schema.users)
+        .values({ email: `${handle}@example.com`, username: handle, name: handle } as any)
+        .returning({ id: schema.users.id });
+      return u.id;
+    };
+    const ann = await mk("reachann");
+    const ben = await mk("reachben");
+    const cy = await mk("reachcy");
+    const pub = (c: string) => c.repeat(43) + "=";
+
+    const chat = await createSecretChat(db, ann, ben);
+    check(
+      (await secretPeerDeviceIds(db, chat, ann))?.length === 0,
+      "before the other person has published anything there is nothing to require (and nothing can be sent yet anyway)"
+    );
+    await upsertSecretKey(db, chat, ann, pub("A"), "ann-laptop", "Firefox on macOS");
+    await upsertSecretKey(db, chat, ben, pub("B"), "ben-phone", "Chrome on Android");
+    await upsertSecretKey(db, chat, ben, pub("C"), "ben-tablet", "Safari on iPadOS");
+    const fromAnn = await secretPeerDeviceIds(db, chat, ann);
+    check(
+      fromAnn !== null && fromAnn.length === 2 && fromAnn.includes("ben-phone") && fromAnn.includes("ben-tablet"),
+      "a message from Ann has to reach BOTH of Ben's devices",
+      JSON.stringify(fromAnn)
+    );
+    const fromBen = await secretPeerDeviceIds(db, chat, ben);
+    check(
+      fromBen !== null && fromBen.length === 1 && fromBen[0] === "ann-laptop",
+      "…and one from Ben only Ann's — his own tablet is not a recipient of his own message",
+      JSON.stringify(fromBen)
+    );
+    // A key from before devices existed: published with no device id at all.
+    await upsertSecretKey(db, chat, ben, pub("D"));
+    const withLegacy = await secretPeerDeviceIds(db, chat, ann);
+    check(
+      withLegacy !== null && withLegacy.length === 2 && !withLegacy.includes(""),
+      "a key published before devices existed names no device, so no envelope is held to it",
+      JSON.stringify(withLegacy)
+    );
+    // Republishing from the same device is the same device.
+    await upsertSecretKey(db, chat, ben, pub("E"), "ben-phone", "Chrome on Android");
+    check(
+      (await secretPeerDeviceIds(db, chat, ann))?.length === 2,
+      "a device that re-keys is still one device to reach, not two"
+    );
+
+    const secretGroup = await createGroupChat(db, ann, "Reach group", [ben, cy], "group", null, true);
+    await upsertSecretKey(db, secretGroup, ben, pub("F"), "ben-phone");
+    check(
+      (await isSecretChat(db, secretGroup)) && (await secretPeerDeviceIds(db, secretGroup, ann)) === null,
+      "a secret GROUP is exempt: its messages are sealed under the group key, and the pairwise envelopes that carry that key are each for one member"
+    );
+    const ordinary = await createDirectChat(db, ann, cy);
+    check(
+      (await secretPeerDeviceIds(db, ordinary, ann)) === null,
+      "an ordinary chat has no such list at all"
+    );
+    check(
+      (await secretPeerDeviceIds(db, crypto.randomUUID(), ann)) === null,
+      "…and neither does a chat that does not exist"
+    );
+  }
+
   // ══ 5z10. FAN-OUT: EVERY DEVICE CAN READ ════════════════════════════════════
   // Publishing separate keys is only half of multi-device. The other half is that
   // a message has to reach all of them — and it cannot reach them with one
@@ -5302,6 +5398,30 @@ async function main() {
       "…and an envelope with no copies is refused, not stored as a row nobody could open"
     );
 
+    const nextEnv = JSON.parse(await mod.encryptSecretText(chatId, "another for both")) as typeof env;
+    check(nextEnv.per[phoneId].e === env.per[phoneId].e && nextEnv.per[phoneId].n === env.per[phoneId].n + 1 &&
+      nextEnv.per[laptopId].e === env.per[laptopId].e && nextEnv.per[laptopId].n === env.per[laptopId].n + 1,
+      "alternating peer devices preserves and advances each pair's own send chain");
+
+    const ratchetKey = "matchat.secretRatchet.v1";
+    const savedRatchets = JSON.parse(store.get(ratchetKey) ?? "{}") as Record<string, { peerPub: string }>;
+    const phoneRecordKey = Object.keys(savedRatchets).find((key) => savedRatchets[key].peerPub === phonePub)!;
+    const phoneRecord = savedRatchets[phoneRecordKey];
+    delete savedRatchets[phoneRecordKey];
+    savedRatchets[chatId] = phoneRecord; // Pre-upgrade, chat-keyed format.
+    store.set(ratchetKey, JSON.stringify(savedRatchets));
+    const migrated = JSON.parse(await mod.encryptSecretText(chatId, "after migration")) as typeof env;
+    check(migrated.per[phoneId].e === nextEnv.per[phoneId].e && migrated.per[phoneId].n === nextEnv.per[phoneId].n + 1 &&
+      migrated.per[laptopId].e === nextEnv.per[laptopId].e && migrated.per[laptopId].n === nextEnv.per[laptopId].n + 1,
+      "legacy chat-keyed ratchet state migrates without resetting either device chain");
+    const migratedState = JSON.parse(store.get(ratchetKey) ?? "{}") as Record<string, unknown>;
+    check(!migratedState[chatId] && Object.keys(migratedState).filter((key) => key.startsWith(`${chatId}\u0000`)).length === 2,
+      "migration removes the legacy slot and retains both device-pair records");
+    await mod.invalidateSecretRatchet(chatId);
+    const invalidated = JSON.parse(store.get(ratchetKey) ?? "{}") as Record<string, unknown>;
+    check(!Object.keys(invalidated).some((key) => key === chatId || key.startsWith(`${chatId}\u0000`)),
+      "invalidation removes every ratchet pair belonging to the chat");
+
     // Bob's phone reads its copy.
     const asBob = async (pair: CryptoKeyPair, deviceId: string) => {
       asking = deviceId;
@@ -5380,6 +5500,360 @@ async function main() {
     check(
       fallback.v === 2,
       "a peer with no device roster still gets the single-copy envelope, so nothing breaks mid-upgrade"
+    );
+
+    globalThis.fetch = prevFetch;
+    (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+
+  // ══ 5z10b. READING BACK, A LATE DEVICE LIST, AND ROWS THAT STAY LOCKED ══════
+  // Every check in 5z10 reads the relay by hand before it decrypts, and none of
+  // them asks the device that WROTE a message to read it. A browser does neither
+  // in that order, and in a real one — a production build, two profiles — the
+  // result was a secret chat nobody could read:
+  //
+  //   • the sender's own bubble turned into the raw envelope as soon as the
+  //     server's row replaced the optimistic one, because a message is sealed for
+  //     the other person's devices and the sender had no way back in;
+  //   • the recipient's did the same whenever the page of messages arrived before
+  //     the device list, because "no key known for that device" was a final answer;
+  //   • and a tab that had been open since before the other person moved to a new
+  //     device kept sealing for the old one, with nothing to tell it.
+  //
+  // This section is those three, plus what a row looks like when it truly cannot
+  // be opened: it carries no envelope and says it is locked.
+  section("5z10b. Secret chat: the sender reads back, a late device list is fetched, a locked row says so");
+  {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+    const prevFetch = globalThis.fetch;
+
+    type Copy = { e: string; n: number; iv: string; ct: string };
+    type V3 = { v: number; d: string; per: Record<string, Copy> };
+    type Row = import("../lib/secret-chat").SecretMessageRowLike;
+
+    const chatId = crypto.randomUUID();
+    const legacyChat = crypto.randomUUID();
+    const gen = async () => (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const raw = async (p: CryptoKeyPair) => b64(await crypto.subtle.exportKey("raw", p.publicKey));
+    const ring = async (p: CryptoKeyPair) => {
+      const entry = {
+        priv: b64(await crypto.subtle.exportKey("pkcs8", p.privateKey)),
+        pub: await raw(p),
+        published: true,
+      };
+      return JSON.stringify({ [chatId]: entry, [legacyChat]: entry });
+    };
+
+    const alice = await gen();
+    const bobPhone = await gen();
+    const bobLaptop = await gen();
+    const aliceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa10";
+    const phoneId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb11";
+    const laptopId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb12";
+    const alicePub = await raw(alice);
+    const phonePub = await raw(bobPhone);
+    const laptopPub = await raw(bobLaptop);
+    const device = (deviceId: string, publicKey: string, digit: string) => ({
+      deviceId,
+      deviceLabel: "A device",
+      publicKey,
+      digits: digit.repeat(60),
+      groups: Array.from({ length: 12 }, () => digit.repeat(5)),
+    });
+
+    // The relay. Who is asking decides whose devices come back, Bob's list can
+    // grow while Alice is not looking, and every read is counted.
+    let asking: "alice" | "bob" = "alice";
+    let bobDevices = [device(phoneId, phonePub, "1")];
+    let relayReads = 0;
+    let relayDown = false;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      relayReads += 1;
+      if (relayDown) throw new TypeError("fetch failed");
+      const url = typeof input === "string" ? input : input.toString();
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.includes(legacyChat)) {
+        // A peer from before devices: one key, no roster.
+        return json({ chatId: legacyChat, peerPublicKey: phonePub, fingerprint: null, keysPublished: 2 });
+      }
+      const mine = asking === "alice";
+      const newest = bobDevices[bobDevices.length - 1];
+      return json({
+        chatId,
+        peerPublicKey: mine ? newest.publicKey : alicePub,
+        fingerprint: null,
+        keysPublished: 2,
+        myDeviceId: mine ? aliceId : phoneId,
+        peerDeviceId: mine ? newest.deviceId : aliceId,
+        devices: mine ? bobDevices : [device(aliceId, alicePub, "3")],
+      });
+    }) as unknown as typeof fetch;
+
+    const mod = await import("../lib/secret-chat");
+    const become = async (who: "alice" | "bob", pair: CryptoKeyPair, deviceId: string) => {
+      asking = who;
+      store.set("matchat.secretChatKeys.v1", await ring(pair));
+      store.set("matchat.deviceId.v1", deviceId);
+      mod.invalidateSecretSession(chatId);
+      mod.invalidateSecretSession(legacyChat);
+    };
+
+    // ── The sender reads back ───────────────────────────────────────────────
+    await become("alice", alice, aliceId);
+    const sent: string[] = [];
+    for (const words of ["first", "second", "third"]) sent.push(await mod.encryptSecretText(chatId, words));
+    // `per?.`: sealing before anybody has read the relay used to fall through to
+    // the single-copy envelope, which has no `per` at all. That is a failed check,
+    // not a crashed harness.
+    const copies = sent.map((s) => (JSON.parse(s) as Partial<V3>).per?.[phoneId]);
+    check(
+      copies.every(Boolean) &&
+        copies.map((c) => c?.n).join() === "0,1,2" &&
+        new Set(copies.map((c) => c?.e)).size === 1,
+      "the first send in a chat nobody has opened is still sealed per device — three messages, one chain, positions 0, 1 and 2",
+      sent.map((s) => `v${(JSON.parse(s) as { v: number }).v}`).join(" ")
+    );
+    check(
+      (await mod.decryptSecretContent(chatId, sent[0])) === "first",
+      "the device that WROTE a message reads it back, from nothing but its keyring and the relay — with the chain two positions past it"
+    );
+    check(
+      (await mod.decryptSecretContent(chatId, sent[2])) === "third" &&
+        (await mod.decryptSecretContent(chatId, sent[1])) === "second",
+      "…in any order: a later one, then an earlier one"
+    );
+    const ownRow = await mod.decryptSecretRow<Row>(chatId, { content: sent[1], replyTo: { content: sent[0] } });
+    check(
+      ownRow.content === "second" && ownRow.replyTo?.content === "first" && !ownRow.secretLocked,
+      "…and through the row path every renderer reads from: the bubble and the quote both hold words"
+    );
+    const concurrent = await Promise.all(Array.from({ length: 8 }, (_, i) => mod.encryptSecretText(chatId, `concurrent ${i}`)));
+    const positions = concurrent.map((item) => {
+      const entry = (JSON.parse(item) as V3).per[phoneId];
+      return `${entry.e}:${entry.n}`;
+    });
+    check(new Set(positions).size === positions.length,
+      "concurrent sends never claim the same ratchet position", positions.join(", "));
+    const workingStorage = globalThis.localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      ...workingStorage,
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: () => { throw new Error("storage full"); },
+    };
+    let storageRejected = false;
+    try { await mod.encryptSecretText(chatId, "must not send"); }
+    catch { storageRejected = true; }
+    finally { (globalThis as { localStorage?: unknown }).localStorage = workingStorage; }
+    check(storageRejected, "a failed ratchet persistence prevents sending rather than reusing a key");
+    const resumed = JSON.parse(await mod.encryptSecretText(chatId, "after storage returns")) as V3;
+    check(!positions.includes(`${resumed.per[phoneId].e}:${resumed.per[phoneId].n}`),
+      "sending can resume without reusing a previous position after storage recovers");
+    const navDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    let lockCalls = 0;
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+      locks: { request: async (name: string, task: () => Promise<unknown>) => {
+        if (name === "matchat.secretRatchet.lock.v1") lockCalls += 1;
+        return task();
+      } },
+    } });
+    try {
+      await Promise.all([mod.encryptSecretText(chatId, "lock one"), mod.encryptSecretText(chatId, "lock two")]);
+      check(lockCalls === 2, "send claims acquire the shared browser lock for cross-tab coordination", `${lockCalls} locks`);
+    } finally {
+      if (navDescriptor) Object.defineProperty(globalThis, "navigator", navDescriptor);
+      else Reflect.deleteProperty(globalThis, "navigator");
+    }
+    const legacy = await mod.encryptSecretText(legacyChat, "from before devices");
+    check(
+      (JSON.parse(legacy) as { v: number }).v === 2 &&
+        (await mod.decryptSecretContent(legacyChat, legacy)) === "from before devices",
+      "a single-copy (v2) message does not say who wrote it; its author can read that back too"
+    );
+
+    // ── What does not open, and what it looks like ──────────────────────────
+    const altered = JSON.parse(sent[1]) as V3;
+    altered.per[phoneId].ct = (altered.per[phoneId].ct[0] === "A" ? "B" : "A") + altered.per[phoneId].ct.slice(1);
+    check(
+      (await mod.decryptSecretContent(chatId, JSON.stringify(altered))) === null,
+      "a copy that was altered on the way does not open — reading back is still an authenticated decrypt"
+    );
+    const lockedRow = await mod.decryptSecretRow<Row>(chatId, {
+      content: JSON.stringify(altered),
+      replyTo: { content: JSON.stringify(altered) },
+    });
+    check(
+      lockedRow.content === null && lockedRow.secretLocked === true,
+      "a row that will not open carries NO envelope and says it is locked — nothing is left for a bubble to print"
+    );
+    check(
+      lockedRow.replyTo?.content === null && lockedRow.replyTo?.secretLocked === true,
+      "…and so does a quote of one"
+    );
+    const captionless = await mod.decryptSecretRow<Row>(chatId, { content: null, replyTo: { content: sent[0] } });
+    check(
+      captionless.content === null && captionless.replyTo?.content === "first",
+      "a captionless media reply still opens its encrypted quote"
+    );
+    const plainWithLockedQuote = await mod.decryptSecretRow<Row>(chatId, { content: "plain", replyTo: { content: JSON.stringify(altered) } });
+    check(
+      plainWithLockedQuote.content === "plain" && plainWithLockedQuote.replyTo?.secretLocked === true && plainWithLockedQuote.replyTo?.content === null,
+      "an unreadable quote is hidden even when its parent has ordinary content"
+    );
+    const ordinary = { content: "not a secret", replyTo: null };
+    check(
+      (await mod.decryptSecretRow<Row>(chatId, ordinary)) === ordinary,
+      "an ordinary row passes through untouched: the same object, nothing marked"
+    );
+    await become("alice", await gen(), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa19");
+    check(
+      (await mod.decryptSecretContent(chatId, sent[0])) === null,
+      "her OTHER device did not write it and was sent no copy, so it gets nothing — and does not pretend otherwise"
+    );
+
+    // ── The recipient, with no device list loaded ───────────────────────────
+    // Deliberately no relay read here. What the module holds for this chat is
+    // Alice's view of it (Bob's devices), which is as much use to Bob's phone as
+    // holding nothing: the sender's device is not in it.
+    await become("bob", bobPhone, phoneId);
+    let before = relayReads;
+    const page = await mod.decryptSecretRows<Row>(chatId, sent.map((content) => ({ content })));
+    check(
+      page.map((r) => r.content).join("|") === "first|second|third",
+      "the recipient opens a page of messages although nobody read the relay first — the lookup asks for itself",
+      page.map((r) => r.content ?? "(locked)").join("|")
+    );
+    check(
+      relayReads - before === 1,
+      "…and the whole page cost ONE relay read: the rows and the session share it",
+      `${relayReads - before} reads`
+    );
+    const ghost = JSON.parse(sent[0]) as V3;
+    ghost.d = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    before = relayReads;
+    const ghostOpened = await mod.decryptSecretContent(chatId, JSON.stringify(ghost));
+    const afterFirst = relayReads;
+    await mod.decryptSecretRows<Row>(
+      chatId,
+      Array.from({ length: 5 }, () => ({ content: JSON.stringify(ghost) }))
+    );
+    check(ghostOpened === null, "a message naming a device the relay does not list stays closed");
+    check(
+      afterFirst - before === 1 && relayReads === afterFirst,
+      "…the relay is asked about that device once, and a page full of it costs nothing more for the next few seconds",
+      `${afterFirst - before} read, then ${relayReads - afterFirst}`
+    );
+    ghost.d = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    relayDown = true;
+    let threw = false;
+    const offline = await mod
+      .decryptSecretRow<Row>(chatId, { content: JSON.stringify(ghost) })
+      .catch(() => {
+        threw = true;
+        return null;
+      });
+    relayDown = false;
+    check(
+      !threw && offline?.secretLocked === true && offline.content === null,
+      "a relay that cannot be reached leaves the row locked; it does not throw into the message list"
+    );
+
+    // ── The other person moves to a new device while this tab stays open ────
+    await become("alice", alice, aliceId);
+    await mod.encryptSecretText(chatId, "warming the list"); // Alice's tab now holds: phone only.
+    bobDevices = [device(phoneId, phonePub, "1"), device(laptopId, laptopPub, "2")];
+    const stale = await mod.encryptSecretText(chatId, "sealed from the old list");
+    check(
+      Object.keys((JSON.parse(stale) as V3).per).join() === phoneId,
+      "a tab that has not looked since still seals for the old list — it has no way to know"
+    );
+    check(
+      envelopeMissingDevices(stale, [phoneId, laptopId]).join() === laptopId,
+      "…which the server CAN see: its check names exactly the device that was left out"
+    );
+    check(
+      envelopeMissingDevices(stale, [phoneId]).length === 0 && envelopeMissingDevices(stale, []).length === 0,
+      "an envelope that covers every required device is missing nothing"
+    );
+    check(
+      envelopeMissingDevices(legacy, [phoneId]).length === 0 &&
+        envelopeMissingDevices("just some words", [phoneId]).length === 0 &&
+        envelopeMissingDevices(null, [phoneId]).length === 0,
+      "a single-copy envelope, plain text and nothing at all have no device list to be held to"
+    );
+    check(
+      envelopeMissingDevices(stale, ["constructor", "toString"]).length === 2,
+      "a device id that happens to be a name every object has is not waved through"
+    );
+    const resealed = await mod.resealSecretText(chatId, "sealed from the old list");
+    const fresh = JSON.parse(resealed) as V3;
+    check(
+      !!fresh.per[phoneId] && !!fresh.per[laptopId] && envelopeMissingDevices(resealed, [phoneId, laptopId]).length === 0,
+      "sealing again reads the relay and covers both devices — the client's half of the refusal"
+    );
+    check(
+      (await mod.decryptSecretContent(chatId, resealed)) === "sealed from the old list",
+      "…and its author can read that one back as well, through whichever copy opens"
+    );
+    await become("bob", bobLaptop, laptopId);
+    check(
+      (await mod.decryptSecretContent(chatId, resealed)) === "sealed from the old list" &&
+        (await mod.decryptSecretContent(chatId, stale)) === null,
+      "the new laptop opens the re-sealed message, and — as it should — not the one that was never sealed for it"
+    );
+    relayDown = true;
+    await become("alice", alice, aliceId);
+    let resealError = "";
+    await mod.resealSecretText(chatId, "x").catch((e: Error) => {
+      resealError = e.message;
+    });
+    relayDown = false;
+    check(
+      /devices/i.test(resealError) && !/has not shared a key/i.test(resealError),
+      "if the relay cannot be reached the re-seal fails saying so, not by claiming the other person has no key",
+      resealError
+    );
+
+    // ── The wiring that carries all of this to a screen ─────────────────────
+    const readAt = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    const routeSrc = readAt("app/api/messages/route.ts");
+    check(
+      routeSrc.includes("envelopeMissingDevices(content, required).length > 0") &&
+        routeSrc.includes("code: SECRET_DEVICES_CHANGED") &&
+        /code: SECRET_DEVICES_CHANGED,\s*\},\s*\{ status: 409 \}/.test(routeSrc),
+      "POST /api/messages refuses an envelope that leaves a device out: 409, with the code the client acts on"
+    );
+    const queriesSrc = readAt("lib/chat-queries.ts");
+    check(
+      queriesSrc.includes("body?.code !== SECRET_DEVICES_CHANGED") &&
+        queriesSrc.includes("current = { ...current, content: await resealSecretText(chatId, words) }"),
+      "the send re-seals and resends on that code instead of showing a failed bubble"
+    );
+    check(
+      SECRET_DEVICES_CHANGED === "secret_devices_changed",
+      "the code is the string the HTTP script and deployed clients match on",
+      SECRET_DEVICES_CHANGED
+    );
+    check(
+      queriesSrc.includes("const opened = await decryptSecretRow(chatId, row);") &&
+        queriesSrc.includes("mergeMessages(prev, [opened])"),
+      "starting a self-destruct timer decrypts the server's row before it replaces the words on screen"
+    );
+    check(
+      queriesSrc.includes("const row = await decryptSecretRow(chatId, await postSend(chatId, input));"),
+      "a send into another chat is decrypted too, so that chat's cache never holds an envelope"
     );
 
     globalThis.fetch = prevFetch;
@@ -5969,13 +6443,23 @@ async function main() {
       "…and a v4 marker with no wrapped keys is refused rather than stored as a file nobody can open"
     );
 
+    const ownFile = await mod.decryptSecretFile(chatId, parsed!, seal.ciphertext);
+    check(
+      !!ownFile && new TextDecoder().decode(ownFile) === "a photo for both of your devices",
+      "the device that sent the file can also reopen it from its wrapped recipient copy"
+    );
+    const corruptedOwn = seal.ciphertext.slice();
+    corruptedOwn[0] ^= 1;
+    check((await mod.decryptSecretFile(chatId, parsed!, corruptedOwn)) === null,
+      "the sender's readback still rejects modified file bytes");
+
     // Each of Bob's devices opens the file with its own keyring and device id.
     const asBob = async (pair: CryptoKeyPair, deviceId: string) => {
       asking = deviceId;
       store.set("matchat.secretChatKeys.v1", await keyringFor(pair));
       store.set("matchat.deviceId.v1", deviceId);
       mod.invalidateSecretSession(chatId);
-      await mod.fetchSecretKeyRelay(chatId);
+      // No explicit relay read: file decryption must fetch the sender's device itself.
     };
 
     await asBob(bobPhone, phoneId);
@@ -6430,7 +6914,7 @@ async function main() {
 
     // ── Restore onto a NEW device, which has its own identity ─────────────────
     store.set("matchat.deviceId.v1", newDevice);
-    mod.importSecretKeyState(opened!);
+    await mod.importSecretKeyState(opened!);
 
     const ring = JSON.parse(store.get("matchat.secretChatKeys.v1") ?? "{}") as Record<
       string,
@@ -6719,6 +7203,17 @@ async function main() {
     }).success,
     "…and a negative duration is still rejected"
   );
+
+  // Secret attachment markers must survive the request schema, not just the
+  // crypto helper: the browser writes v3 for groups and v4 for device rosters.
+  const fileNonce = "AAAAAAAAAAAAAAAA";
+  const markerBase = { iv: fileNonce, len: 32 };
+  const groupMarker = { ...markerBase, v: 3, g: 1, gk: { iv: fileNonce, ct: "wrapped" } };
+  const deviceMarker = { ...markerBase, v: 4, d: "sender", k: { recipient: { e: fileNonce, n: 0, iv: fileNonce, ct: "wrapped" } } };
+  const mediaInput = (enc: unknown) => ({ chatId: chatAB, type: "photo", attachments: [{ type: "photo", url: "/api/files/a", size: 32, enc }] });
+  check(sendMessageSchema.safeParse(mediaInput(groupMarker)).success, "the send schema accepts group-wrapped secret attachments");
+  check(sendMessageSchema.safeParse(mediaInput(deviceMarker)).success, "the send schema accepts per-device secret attachments");
+  check(!sendMessageSchema.safeParse(mediaInput({ ...deviceMarker, k: {} })).success, "an attachment with no wrapped device keys is rejected");
 
   const coerced = listMessagesQuerySchema.safeParse({ chatId: chatAB, limit: "25" });
   check(
@@ -11854,7 +12349,12 @@ async function main() {
     const queries = readAt("lib/chat-queries.ts");
     check(queries.includes("keepalive: true"), "…and it goes out over a request the browser is allowed to finish");
     check(
-      queries.includes("JSON.stringify(sendPayload(chatId, input))") && queries.includes("postJson<MessageRow>(\"/api/messages\", sendPayload(chatId, input))"),
+      // The mutation's door is postSend (it can seal a refused secret message
+      // again and resend), so "the same function" is asserted where the body is
+      // actually built — and nothing else is allowed to POST a send around it.
+      queries.includes("JSON.stringify(sendPayload(chatId, input))") &&
+        queries.includes("JSON.stringify(sendPayload(chatId, current))") &&
+        !queries.includes("postJson<MessageRow>(\"/api/messages\""),
       "the flush and the mutation build their body with the same function",
       "two builders is how “sent by closing a tab” ends up stored differently from “sent”"
     );
@@ -11997,7 +12497,7 @@ async function main() {
     // The in-process loop is the documented fallback for hosts with no scheduler,
     // and it must stay refused on Vercel — otherwise the honest answer to "who
     // runs this on Hobby?" becomes "something that is frozen between requests".
-    const instr = readAt("instrumentation.ts");
+    const instr = readAt("lib/instrumentation-node.ts");
     check(
       /if \(process\.env\.VERCEL\)[\s\S]{0,400}jobs_loop_refused/.test(instr),
       "the in-process job loop still refuses to run on Vercel",
@@ -13032,6 +13532,71 @@ async function main() {
       "…counted once per option"
     );
 
+    // Force the second statement to fail after DELETE. The old ballot must
+    // survive: this exercises an actual database rollback, not a mock transaction.
+    await client.exec(`CREATE FUNCTION reject_test_ballot() RETURNS trigger AS $$
+      BEGIN IF NEW.option_index = 1 THEN RAISE EXCEPTION 'injected ballot failure'; END IF; RETURN NEW; END;
+      $$ LANGUAGE plpgsql`);
+    await client.exec(`CREATE TRIGGER reject_test_ballot BEFORE INSERT ON poll_votes
+      FOR EACH ROW EXECUTE FUNCTION reject_test_ballot()`);
+    let ballotFailed = false;
+    try { await setPollVotes(db, multi.pollId, bob.id, [1]); } catch { ballotFailed = true; }
+    await client.exec(`DROP TRIGGER reject_test_ballot ON poll_votes`);
+    await client.exec(`DROP FUNCTION reject_test_ballot()`);
+    const afterFailedBallot = await pollViewForUser(db, multi.pollId, bob.id);
+    check(ballotFailed && JSON.stringify(afterFailedBallot?.myVotes.slice().sort()) === "[0,2]",
+      "a failed replacement rolls back the delete and preserves the previous whole ballot");
+
+    // Exercise the *actual* Neon Drizzle batch builder and its prepared SQL,
+    // while forwarding the fake HTTP transport to this real PGlite database.
+    // This checks the Neon branch and statement order locally; it is not a live
+    // Neon service test.
+    const { drizzle: neonDrizzle } = await import("drizzle-orm/neon-http");
+    const prepared: string[] = [];
+    type FakeStatement = { text: string; params: unknown[] };
+    const fakeNeon = Object.assign(
+      (text: string, params: unknown[]) => ({ text, params }),
+      {
+        query: (text: string, params: unknown[]) => ({ text, params }),
+        transaction: async (statements: FakeStatement[]) => {
+          prepared.push(...statements.map((statement) => statement.text));
+          return client.transaction(async (tx) => {
+            const out = [];
+            for (const statement of statements) out.push(await tx.query(statement.text, statement.params));
+            return out;
+          });
+        },
+      }
+    );
+    const neon = neonDrizzle(fakeNeon as any, { schema });
+    const batchDb = new Proxy(db, {
+      get(target, property, receiver) {
+        if (property === "batch" || property === "delete" || property === "insert" || property === "execute") {
+          const value = Reflect.get(neon, property);
+          return typeof value === "function" ? value.bind(neon) : value;
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const neonPathVote = await setPollVotes(batchDb, multi.pollId, bob.id, [1]);
+    check(neonPathVote.ok && JSON.stringify(neonPathVote.poll.myVotes) === "[1]" && prepared.length === 3 &&
+      /pg_advisory_xact_lock/.test(prepared[0]) && /^delete/i.test(prepared[1]) && /^insert/i.test(prepared[2]),
+      "the Neon driver batches lock, delete and insert in order and updates the real test database");
+
+    await client.exec(`CREATE FUNCTION reject_test_neon_ballot() RETURNS trigger AS $$
+      BEGIN IF NEW.option_index = 2 THEN RAISE EXCEPTION 'injected neon ballot failure'; END IF; RETURN NEW; END;
+      $$ LANGUAGE plpgsql`);
+    await client.exec(`CREATE TRIGGER reject_test_neon_ballot BEFORE INSERT ON poll_votes
+      FOR EACH ROW EXECUTE FUNCTION reject_test_neon_ballot()`);
+    let neonBatchFailed = false;
+    try { await setPollVotes(batchDb, multi.pollId, bob.id, [2]); } catch { neonBatchFailed = true; }
+    await client.exec(`DROP TRIGGER reject_test_neon_ballot ON poll_votes`);
+    await client.exec(`DROP FUNCTION reject_test_neon_ballot()`);
+    const afterFailedNeonBatch = await pollViewForUser(db, multi.pollId, bob.id);
+    check(neonBatchFailed && JSON.stringify(afterFailedNeonBatch?.myVotes) === "[1]",
+      "the Neon-shaped batch rolls back the old ballot when the inserted replacement fails");
+
     // Closing: creator only, idempotent, and read-only afterwards.
     const bobClose = await closePoll(db, multi.pollId, bob.id);
     check(
@@ -13660,6 +14225,20 @@ async function main() {
     check(
       /STALE_SESSION|stale=1/.test(expireSrc),
       "…and it leaves the browser with the session-rejected flag, so a deletion a browser declines cannot restart the bounce"
+    );
+    // Behind a reverse proxy, a container or a tunnelled preview, the request's
+    // own origin in a Route Handler is the address the SERVER listens on. An
+    // absolute Location built from it sent the browser to https://0.0.0.0:3000
+    // at the one moment this route exists for. Comments are stripped first: the
+    // route's own prose names both of the things it must not do.
+    const expireCode = expireSrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    check(
+      !/nextUrl\.origin|request\.url\b/.test(expireCode) && !/NextResponse\.redirect\(/.test(expireCode),
+      "…its redirects carry a RELATIVE Location, never an absolute URL built from the request's own origin"
+    );
+    check(
+      /status: 307/.test(expireCode) && /headers: \{ \.\.\.NO_STORE, location \}/.test(expireCode),
+      "…and stay a 307 with no-store, so the cookie deletion written through cookies() still rides on it"
     );
     check(
       /session\/expire\/route\.ts/.test(read("scripts/audit-routes.ts")),
@@ -15459,9 +16038,17 @@ async function main() {
       "the games tree holds no timer, no poll and no focus-refetch — SSE is the only realtime path"
     );
     check(
-      /EventSource/.test(read("lib/realtime-client.ts")) &&
-        !/(setInterval|setTimeout)/.test(read("lib/realtime-client.ts")),
+      /EventSource/.test(read("lib/realtime-client.ts")) && !/setInterval/.test(read("lib/realtime-client.ts")),
       "…and the stream itself is one EventSource with no fallback tick of its own"
+    );
+    // The one timer the stream module is allowed: the one-shot backoff that
+    // replaces a source the browser has given up on (a refused request is never
+    // retried by EventSource itself). It is not a poll — it fetches no data and
+    // does not exist while the stream is open — and it must stay the only one.
+    check(
+      (read("lib/realtime-client.ts").match(/setTimeout\(/g) ?? []).length === 1 &&
+        /function scheduleReopen\(\)[\s\S]{0,900}setTimeout\(/.test(read("lib/realtime-client.ts")),
+      "…its only timer is the one-shot reopen backoff for a stream the browser refused to retry"
     );
   }
 
@@ -20620,6 +21207,55 @@ async function main() {
             replayed.ok === false ? replayed.reason : firstWasDoubles ? "doubles — correctly allowed" : "REFUSAL EXPECTED"
           );
 
+          /*
+           * The check above rolls real dice, so it can only ever sample the rule.
+           * It used to FAIL about one run in twenty, and the failure was not noise:
+           * a card that merely hands something over (cash from the bank, the
+           * keepable key, a repair bill for an estate with no houses) wrote no
+           * phase, the turn stayed in the "decide" it was cast from, and the
+           * drawer could cast again without doubles. Seven is the likeliest
+           * opening roll and space 7 is a draw space, which is how a rule bug came
+           * to look like a flaky test. So the rule is swept here over fixed seeds,
+           * where the same dice fall every time.
+           */
+          {
+            const { estates: engine } = await import("../lib/games/estates/engine");
+            type Loose = {
+              doubles: number;
+              lastRoll: number[] | null;
+              phase: { t: string };
+              turn: number;
+              log?: Array<{ kind: string; card?: string }>;
+            };
+            let opened = 0;
+            let drewACard = 0;
+            let freeCasts = 0;
+            let afterDoubles = 0;
+            const offenders: string[] = [];
+            for (let seed = 1; seed <= 3000; seed++) {
+              const start = engine.initialState(seed, { seats: 3, config: { mapId: "classic", mode: "classic" } } as never);
+              const first = engine.applyMove(start, { action: "roll" }, 0);
+              if (!first.ok) continue;
+              opened++;
+              const after = first.state as unknown as Loose;
+              const card = [...(after.log ?? [])].reverse().find((e) => e.kind === "card")?.card;
+              if (card) drewACard++;
+              const second = engine.applyMove(first.state, { action: "roll" }, 0);
+              if (!second.ok) continue;
+              if (after.doubles > 0) afterDoubles++;
+              else {
+                freeCasts++;
+                if (offenders.length < 3) offenders.push(`seed ${seed}: ${JSON.stringify(after.lastRoll)} then ${card ?? "no card"}`);
+              }
+            }
+            check(opened === 3000 && drewACard > 100 && afterDoubles > 100, "3,000 fixed opening rolls: plenty land on a card, plenty are doubles", `${drewACard} cards, ${afterDoubles} second casts after doubles`);
+            check(
+              freeCasts === 0,
+              "…and not one of them lets the same seat cast again WITHOUT doubles — a card that only hands something over ends the turn like any other landing",
+              freeCasts === 0 ? "0 free casts" : `${freeCasts} free casts, e.g. ${offenders.join("; ")}`
+            );
+          }
+
           const bResign = await resignGame(db, view.id, bob.id);
           check(
             bResign.ok === true && bResign.view.status === "active" &&
@@ -20959,12 +21595,23 @@ async function main() {
 
       // 3. Easy is a genuine handicap: the bottom of the curve against every
       //    stop above it.
+      //
+      //    SAMPLE SIZE, here and in 4. These readings are proportions near a
+      //    half, so their error is about 1/(2·√duels): ±12 points over the ~70
+      //    duels this used to play, against thresholds three and five points
+      //    from 50%. They passed on the fixed seeds they were tuned on and
+      //    said nothing about any other set — which showed the day an engine
+      //    rule was corrected (a card that only hands something over no longer
+      //    grants a second cast): the same 40 pairs read 49% for a chair that
+      //    reads 42% ± 4 over 300. The claims were true before and after; only
+      //    a sample that can carry them is evidence of it. ~500 duels each
+      //    brings the error to ±4 and costs a few seconds.
       const curve = [0.05, 0.45, 0.75, 1].map((sk) => estatesBotAt(sk));
       const easyBot = curve[0]!;
       let easyWins = 0;
       let easyPlayed = 0;
       for (const higher of curve.slice(1)) {
-        const r = paired(higher, easyBot, 40);
+        const r = paired(higher, easyBot, 100);
         easyWins += Math.round(r.rate * r.played);
         easyPlayed += r.played;
       }
@@ -20978,7 +21625,7 @@ async function main() {
       //    number loosened — what it will pay for a deed.
       const sharp = estatesBotWith(master);
       const loose = estatesBotWith({ ...master, appetite: 1.3, bidCap: 1.4 });
-      const axis = paired(sharp, loose, 40);
+      const axis = paired(sharp, loose, 300);
       check(
         axis.rate < 0.47,
         "…and the axis that actually decides duels is price discipline: loosening one number — 1.3x a deed's worth at a 1.4x bid ceiling, where the master pays 0.9x/1.0x — loses the majority of its duels. Overpaying, not hesitating, is what makes a tier weak",
@@ -21090,7 +21737,7 @@ async function main() {
               (after.result !== null || estates.seatOf(after) === human.seat) &&
               estates.seatOf(after) !== botSeat,
             "the computer answers its whole turn inside the human's request — roll, decide, hand back — exactly as the chess bot does",
-            `moves=${after.moves.length} actor=${estates.seatOf(after)} finished=${after.result !== null}`
+            `moves=${after.moves.length} actor=${estates.seatOf(after)} finished=${after.result !== null}${!after.result && estates.seatOf(after) === botSeat ? ` state=${JSON.stringify(after).slice(0, 10000)}` : ""}`
           );
           check(
             after.result !== null || estatesLegalMoves(after).actions.length > 0,
@@ -21099,6 +21746,40 @@ async function main() {
         }
       }
     }
+  }
+
+  section("Abuse reports: authorized targets, deduplication and bounded disclosure");
+  {
+    const { fileReport, listReports, reportDetail, resolveReport } = await import("../lib/reports");
+    const [reporter, target, outsider] = await db.insert(schema.users).values([
+      { username: "reporter_test", email: "reporter_test@example.com" },
+      { username: "reported_test", email: "reported_test@example.com" },
+      { username: "outsider_test", email: "outsider_test@example.com" },
+    ] as any).returning({ id: schema.users.id });
+    const room = await createDirectChat(db, reporter.id, target.id);
+    const message = await createMessage(db, room, target.id, "only this message is shared");
+    const report = { targetType: "message" as const, targetId: message.id, reason: "harassment" as const, details: "first note" };
+    check(!(await fileReport(db, outsider.id, report)), "a non-member cannot report a private message by guessing its id");
+    check(await fileReport(db, reporter.id, report), "a participant can report a message they can see");
+    check(await fileReport(db, reporter.id, { ...report, details: "updated note" }), "a repeat report refreshes the existing complaint");
+    const queue = await listReports(db, "open", 100);
+    const matching = queue.reports.filter((r) => r.targetId === message.id && r.reporter?.id === reporter.id);
+    check(matching.length === 1 && matching[0].details === "updated note", "a database constraint prevents duplicate open reports");
+    const detail = await reportDetail(db, matching[0].id);
+    check(detail?.target.content === "only this message is shared" && !JSON.stringify(detail.target).includes(room),
+      "the operator snapshot contains the reported message, not the chat history or chat id");
+    const resolved = await Promise.all([resolveReport(db, matching[0].id, reporter.id, "dismissed"), resolveReport(db, matching[0].id, target.id, "actioned")]);
+    check(resolved.filter(Boolean).length === 1, "competing dispositions have exactly one winner");
+    check(await fileReport(db, reporter.id, report), "a resolved report can be reported again");
+    check(!(await fileReport(db, reporter.id, { targetType: "user", targetId: reporter.id, reason: "spam" })), "self-reports are refused");
+    const secret = await createSecretChat(db, reporter.id, target.id);
+    const encrypted = await createMessage(db, secret, target.id, "encrypted payload must never be disclosed");
+    check(await fileReport(db, reporter.id, { ...report, targetId: encrypted.id }), "a participant can report a secret message without sending plaintext");
+    const secretRow = (await listReports(db, "open", 100)).reports.find((r) => r.targetId === encrypted.id);
+    const secretDetail = secretRow && await reportDetail(db, secretRow.id);
+    check(secretDetail?.target.content === "(encrypted message — content unavailable to the server)" &&
+      !JSON.stringify(secretDetail).includes("encrypted payload must never be disclosed"),
+      "secret message snapshots never disclose the ciphertext as message content");
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

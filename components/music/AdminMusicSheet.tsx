@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   useCatalogBrowse,
@@ -62,6 +64,7 @@ function tryParseArtistTitle(name: string): { artist?: string; title?: string } 
 }
 
 export function AdminMusicSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const translateStaticLabel = usePersianText();
   const [tab, setTab] = useState<"add" | "bulk" | "manage">("add");
   const access = useMusicAccess();
 
@@ -82,12 +85,12 @@ export function AdminMusicSheet({ open, onClose }: { open: boolean; onClose: () 
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Manage music"
+        aria-label={translateStaticLabel("Manage music")}
         className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-pop/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(860px,92vh)] sm:-translate-y-1/2 sm:rounded-3xl"
       >
         <div className="flex items-center gap-2 border-b border-line/60 px-4 py-3">
-          <h2 className="min-w-0 flex-1 text-[15px] font-bold text-ink">Manage music</h2>
-          <button type="button" onClick={onClose} className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist transition-colors hover:bg-hover hover:text-ink">Close</button>
+          <h2 className="min-w-0 flex-1 text-[15px] font-bold text-ink"><PersianText text={"Manage music"} /></h2>
+          <button type="button" onClick={onClose} className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist transition-colors hover:bg-hover hover:text-ink"><PersianText text={"Close"} /></button>
         </div>
         <div className="flex gap-1 border-b border-line/60 px-4 py-2">
           {(
@@ -122,6 +125,8 @@ export function AdminMusicSheet({ open, onClose }: { open: boolean; onClose: () 
 type Staged = { file: File; key: string; url: string; mime: string; meta: UploadMeta } | null;
 
 function AddSongForm({ onAdded }: { onAdded: () => void }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   // Remembered metadata (artist/album/genre/year from the previous upload)
   // seeds the empty fields. This form only mounts once the sheet is open —
   // never during SSR — so reading localStorage in the initializers cannot
@@ -260,14 +265,14 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
     <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} data-add-song-form="" onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
       {(audioProg != null || artProg != null) && (
         <div className="space-y-1.5">
-          {audioProg != null && <div><p className="text-[11px] font-semibold text-accent">Audio · {Math.round(audioProg * 100)}% {audioProg > 0.95 ? "— finalizing" : ""}</p><div className="mt-0.5 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${Math.round(audioProg * 100)}%` }} /></div></div>}
-          {artProg != null && <div><p className="text-[11px] font-semibold text-accent">Cover · {Math.round(artProg * 100)}%</p><div className="mt-0.5 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${Math.round(artProg * 100)}%` }} /></div></div>}
+          {audioProg != null && <div><p className="text-[11px] font-semibold text-accent"><PersianText text={"Audio ·"} /> {Math.round(audioProg * 100)}% {audioProg > 0.95 ? "— finalizing" : ""}</p><div className="mt-0.5 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${Math.round(audioProg * 100)}%` }} /></div></div>}
+          {artProg != null && <div><p className="text-[11px] font-semibold text-accent"><PersianText text={"Cover ·"} /> {Math.round(artProg * 100)}%</p><div className="mt-0.5 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${Math.round(artProg * 100)}%` }} /></div></div>}
         </div>
       )}
       <div className="grid grid-cols-2 gap-2.5">
         <button type="button" onClick={() => audioInput.current?.click()} className={`group relative flex min-h-24 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-3 text-center transition-colors ${audio || localAudioFile ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
           <span className="text-lg" aria-hidden="true">🎵</span>
-          <span className="text-[12px] font-semibold text-ink truncate max-w-[110px]">{audio ? audio.file.name.slice(0, 22) : localAudioFile ? localAudioFile.name.slice(0, 22) : "Audio file *"}</span>
+          <span className="text-[12px] font-semibold text-ink truncate max-w-[110px]">{audio ? audio.file.name.slice(0, 22) : localAudioFile ? localAudioFile.name.slice(0, 22) : localizedUi("Audio file *")}</span>
           <span className="text-[10px] text-fog">{audio ? formatBytes(audio.file.size) : localAudioFile ? formatBytes(localAudioFile.size) + " · uploading…" : "MP3, M4A, OGG…"}</span>
           {(audio || localAudioFile) && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearAudio(); }} className="absolute end-1 top-1 rounded-full bg-panel px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
@@ -275,34 +280,34 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
           {art ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={art.url} alt="" className="h-16 w-16 rounded-lg object-cover" />
-          ) : <><span className="text-lg" aria-hidden="true">🖼️</span><span className="text-[12px] font-semibold text-ink">Cover art *</span><span className="text-[10px] text-fog">JPG / PNG (auto-compressed)</span></>}
+          ) : <><span className="text-lg" aria-hidden="true">🖼️</span><span className="text-[12px] font-semibold text-ink"><PersianText text={"Cover art *"} /></span><span className="text-[10px] text-fog"><PersianText text={"JPG / PNG (auto-compressed)"} /></span></>}
           {art && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearArt(); }} className="absolute end-1 top-1 rounded-full bg-panel/90 px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
       </div>
       <input ref={audioInput} type="file" accept="audio/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickAudio(f); }} />
       <input ref={artInput} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickArt(f); }} />
-      <p className="text-[10px] text-fog text-center -mt-1">Drop audio + cover here — uploads in parallel, instant preview</p>
+      <p className="text-[10px] text-fog text-center -mt-1"><PersianText text={"Drop audio + cover here — uploads in parallel, instant preview"} /></p>
 
       {(localAudioFile || audio) && (
         <div className="space-y-2">
-          <p className="text-[11px] font-semibold text-mist">Preview — listen before adding to catalog</p>
+          <p className="text-[11px] font-semibold text-mist"><PersianText text={"Preview — listen before adding to catalog"} /></p>
           <AudioPreviewPlayer file={localAudioFile} url={audio?.url} title={title || localAudioFile?.name || audio?.file.name} />
           <p className="text-[10px] text-fog">
-            {audio ? "✓ Uploaded — preview from server (what listeners will hear)" : "⏳ Uploading… preview from local file"}
+            {audio ? localizedUi("✓ Uploaded — preview from server (what listeners will hear)") : localizedUi("⏳ Uploading… preview from local file")}
             {audio?.url ? ` · ${formatBytes(audio.file.size)}` : ""}
           </p>
         </div>
       )}
 
-      <div><label className={label} htmlFor="song-title">Song name * {title ? "" : <span className="font-normal">(auto from file)</span>}</label><input id="song-title" className={field} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Real name — auto-filled from file" maxLength={200} /></div>
-      <div><label className={label} htmlFor="song-artist">Artist * {artist ? "" : <span className="font-normal">(auto / remembered)</span>}</label><input id="song-artist" className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder="Who performs it" maxLength={200} /></div>
-      <div><label className={label} htmlFor="song-album">Album * {album ? "" : <span className="font-normal">(remembered)</span>}</label><input id="song-album" className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder="Album / single it belongs to" maxLength={200} /></div>
+      <div><label className={label} htmlFor="song-title"><PersianText text={"Song name *"} /> {title ? "" : <span className="font-normal"><PersianText text={"(auto from file)"} /></span>}</label><input id="song-title" className={field} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={translateStaticLabel("Real name — auto-filled from file")} maxLength={200} /></div>
+      <div><label className={label} htmlFor="song-artist"><PersianText text={"Artist *"} /> {artist ? "" : <span className="font-normal"><PersianText text={"(auto / remembered)"} /></span>}</label><input id="song-artist" className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder={translateStaticLabel("Who performs it")} maxLength={200} /></div>
+      <div><label className={label} htmlFor="song-album"><PersianText text={"Album *"} /> {album ? "" : <span className="font-normal"><PersianText text={"(remembered)"} /></span>}</label><input id="song-album" className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder={translateStaticLabel("Album / single it belongs to")} maxLength={200} /></div>
       <div className="grid grid-cols-2 gap-2.5">
-        <div><label className={label} htmlFor="song-genre">Genre <span className="font-normal text-fog">(optional)</span></label><input id="song-genre" className={field} value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="pop, rock…" maxLength={60} /></div>
-        <div><label className={label} htmlFor="song-year">Year <span className="font-normal text-fog">(optional)</span></label><input id="song-year" className={field} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2024" inputMode="numeric" maxLength={4} /></div>
+        <div><label className={label} htmlFor="song-genre"><PersianText text={"Genre"} /> <span className="font-normal text-fog"><PersianText text={"(optional)"} /></span></label><input id="song-genre" className={field} value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="pop, rock…" maxLength={60} /></div>
+        <div><label className={label} htmlFor="song-year"><PersianText text={"Year"} /> <span className="font-normal text-fog"><PersianText text={"(optional)"} /></span></label><input id="song-year" className={field} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2024" inputMode="numeric" maxLength={4} /></div>
       </div>
-      {durationMs ? <p className="text-[11px] text-fog">Length: {formatDuration(durationMs)} {audio ? "· ready to add" : ""}</p> : null}
-      <button type="button" onClick={() => void submit()} disabled={!canSubmit} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md transition-all hover:scale-[1.01] hover:shadow-lg active:scale-[0.99] disabled:opacity-50 sm:min-h-0 sm:py-2.5">{busy ? "Adding…" : "Add to catalog"}</button>
+      {durationMs ? <p className="text-[11px] text-fog"><PersianText text={"Length:"} /> {formatDuration(durationMs)} {audio ? "· ready to add" : ""}</p> : null}
+      <button type="button" onClick={() => void submit()} disabled={!canSubmit} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md transition-all hover:scale-[1.01] hover:shadow-lg active:scale-[0.99] disabled:opacity-50 sm:min-h-0 sm:py-2.5">{busy ? localizedUi("Adding…") : localizedUi("Add to catalog")}</button>
       <p className="text-center text-[11px] leading-snug text-fog">Preview before adding · uploads parallel · cover auto-compresses</p>
     </div>
   );
@@ -311,6 +316,8 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
 /* ── manage songs ─────────────────────────────────────────────────────────── */
 
 function ManageSongs() {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const browse = useCatalogBrowse(true);
   const deleteSong = useDeleteSong();
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -342,8 +349,8 @@ function ManageSongs() {
             dir="auto"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search songs to manage…"
-            aria-label="Search catalog"
+            placeholder={translateStaticLabel("Search songs to manage…")}
+            aria-label={translateStaticLabel("Search catalog")}
             className="w-full bg-transparent text-[13px] text-ink placeholder:text-fog"
           />
           {query && (
@@ -354,7 +361,7 @@ function ManageSongs() {
       {filtered.length !== items.length && (
         <p className="px-1 text-[11px] text-fog">{filtered.length} of {items.length} matched “{query}”</p>
       )}
-      {browse.isLoading ? <p className="py-8 text-center text-[13px] text-mist">Loading catalog…</p> : filtered.length === 0 ? <p className="py-8 text-center text-[13px] text-mist">{items.length === 0 ? "The catalog is empty — add the first song." : `No songs match “${query}”.`}</p> : (
+      {browse.isLoading ? <p className="py-8 text-center text-[13px] text-mist"><PersianText text={"Loading catalog…"} /></p> : filtered.length === 0 ? <p className="py-8 text-center text-[13px] text-mist">{items.length === 0 ? localizedUi("The catalog is empty — add the first song.") : `No songs match “${query}”.`}</p> : (
         <ul className="overflow-hidden rounded-2xl border border-line/60 bg-panel/80">
           {filtered.map((s, i) => (
             <li key={s.id} className={i > 0 ? "border-t border-line" : ""}>
@@ -366,8 +373,8 @@ function ManageSongs() {
                 </div>
                 {confirmId === s.id ? (
                   <span className="flex gap-1.5">
-                    <button type="button" onClick={() => { deleteSong.mutate(s.id, { onSuccess: () => toast("Removed from catalog"), onError: (err) => toast.error((err as Error).message) }); setConfirmId(null); }} className="rounded-full bg-danger/15 px-2.5 py-1 text-[11px] font-bold text-danger">Delete</button>
-                    <button type="button" onClick={() => setConfirmId(null)} className="rounded-full px-2 py-1 text-[11px] font-semibold text-mist">Keep</button>
+                    <button type="button" onClick={() => { deleteSong.mutate(s.id, { onSuccess: () => toast("Removed from catalog"), onError: (err) => toast.error((err as Error).message) }); setConfirmId(null); }} className="rounded-full bg-danger/15 px-2.5 py-1 text-[11px] font-bold text-danger"><PersianText text={"Delete"} /></button>
+                    <button type="button" onClick={() => setConfirmId(null)} className="rounded-full px-2 py-1 text-[11px] font-semibold text-mist"><PersianText text={"Keep"} /></button>
                   </span>
                 ) : (
                   <button type="button" onClick={() => setConfirmId(s.id)} className="flex h-9 w-9 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover hover:text-danger" aria-label={`Delete ${s.title}`}><TrashGlyph /></button>

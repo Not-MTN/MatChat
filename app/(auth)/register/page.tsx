@@ -1,9 +1,11 @@
 "use client";
 
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { describeAuthError, signUp } from "@/lib/auth-client";
+import { leaveAfterAuthChange } from "@/lib/auth-boundary";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
 import { USERNAME_MAX, USERNAME_MIN, normalizeUsername, usernameProblem } from "@/lib/username-rules";
@@ -18,6 +20,8 @@ import { USERNAME_MAX, USERNAME_MIN, normalizeUsername, usernameProblem } from "
 export const dynamic = "force-dynamic";
 
 export default function RegisterPage() {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -25,7 +29,6 @@ export default function RegisterPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const router = useRouter();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,28 +59,33 @@ export default function RegisterPage() {
         },
       });
 
-      if (result.error) {
-        // Same as the login screen: a deployment problem (rejected origin, no
-        // database) is named rather than folded into "Registration failed".
-        setError(describeAuthError(result.error, "Registration failed"));
-      } else {
+      if (!result.error) {
         // Login history is recorded server-side at the auth route, so a
         // sign-in is logged even when it does not come from this page.
-        router.push("/");
+        //
+        // A new document, not an in-page navigation — the same rule as the
+        // login screen (lib/auth-boundary.ts). "Add account" arrives here
+        // straight from another account's session, so this is the path where
+        // it matters most. The form stays disabled: the page is leaving.
+        leaveAfterAuthChange("/");
+        return;
       }
+      // Same as the login screen: a deployment problem (rejected origin, no
+      // database) is named rather than folded into "Registration failed".
+      setError(describeAuthError(result.error, "Registration failed"));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "An error occurred");
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   };
 
   return (
     <AuthShell>
-      <h2 className="text-xl font-bold text-ink">Create your account</h2>
-      <p className="mt-0.5 text-sm text-mist">Just a few details to get you chatting.</p>
+      <h2 className="text-xl font-bold text-ink"><PersianText text={"Create your account"} /></h2>
+      <p className="mt-0.5 text-sm text-mist"><PersianText text={"Just a few details to get you chatting."} /></p>
 
-      <form onSubmit={handleSubmit} aria-busy={loading} className="mt-6 space-y-4">
+      {/* method="post": a submit before hydration must not put the password in the URL — see the login page. */}
+      <form method="post" onSubmit={handleSubmit} aria-busy={loading} className="mt-6 space-y-4">
         {error && (
           <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
             {error}
@@ -91,7 +99,7 @@ export default function RegisterPage() {
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               className="mc-input"
-              placeholder="e.g. Ada Lovelace"
+              placeholder={translateStaticLabel("e.g. Ada Lovelace")}
             />
           )}
         </AuthField>
@@ -117,7 +125,7 @@ export default function RegisterPage() {
                 placeholder="yourname"
               />
               <p id={`${id}-hint`} className="mt-1 text-xs text-mist">
-                {USERNAME_MIN}–{USERNAME_MAX} characters: letters, numbers, dots or underscores.
+                {USERNAME_MIN}–{USERNAME_MAX} <PersianText text={"characters: letters, numbers, dots or underscores."} />
               </p>
             </div>
           )}
@@ -146,7 +154,7 @@ export default function RegisterPage() {
               onChange={(e) => setBio(e.target.value.slice(0, 200))}
               rows={2}
               className="mc-textarea resize-none"
-              placeholder="A little about yourself…"
+              placeholder={translateStaticLabel("A little about yourself…")}
             />
           )}
         </AuthField>
@@ -169,14 +177,14 @@ export default function RegisterPage() {
           disabled={loading}
           className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-all hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
         >
-          {loading ? "Creating account…" : "Get Started"}
+          {loading ? localizedUi("Creating account…") : localizedUi("Get Started")}
         </button>
       </form>
 
       <p className="mt-6 text-center text-sm text-mist">
-        Already have an account?{" "}
+        <PersianText text={"Already have an account?"} />{" "}
         <Link href="/login" className="font-semibold text-accent hover:underline">
-          Sign in
+          <PersianText text={"Sign in"} />
         </Link>
       </p>
     </AuthShell>

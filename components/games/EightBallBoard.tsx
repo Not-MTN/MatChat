@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EBBall } from "./game-ui";
 import { ebFromState } from "./game-ui";
@@ -244,6 +245,7 @@ function nearestPocket(x: number, y: number): { x: number; y: number } {
 /* ── The board ─────────────────────────────────────────────────────────── */
 
 export function EightBallBoard(props: PoolBoardProps) {
+  const translateStaticLabel = usePersianText();
   const {
     state, playable, isMyTurn, myGroup, onShoot, pending, lastFoul,
     ballInHand, bihZone, isBreak, result, yourSeat, players, size = "full",
@@ -967,7 +969,7 @@ export function EightBallBoard(props: PoolBoardProps) {
       value={powerPct}
       disabled={controlsOff}
       onChange={(e) => setPower(Number(e.target.value) / 100)}
-      aria-label="Shot power"
+      aria-label={translateStaticLabel("Shot power")}
       className="pool-range h-8 min-h-8 flex-1 disabled:opacity-40"
     />
   );
@@ -1047,7 +1049,7 @@ export function EightBallBoard(props: PoolBoardProps) {
         setPlaced(null);
         setAim(null);
       }}
-      aria-label="Move the cue ball"
+      aria-label={translateStaticLabel("Move the cue ball")}
       className={`flex items-center justify-center rounded-xl bg-white/[0.07] font-semibold text-white/75 ring-1 ring-white/10 transition active:scale-95 ${
         theatre ? "h-11 w-11 shrink-0 text-[15px]" : "h-11 min-h-11 px-3 text-[12px]"
       }`}
@@ -1061,7 +1063,7 @@ export function EightBallBoard(props: PoolBoardProps) {
       type="button"
       onClick={() => setSpin({ x: 0, y: 0 })}
       disabled={!canPlay || (spin.x === 0 && spin.y === 0)}
-      aria-label="Center cue ball spin"
+      aria-label={translateStaticLabel("Center cue ball spin")}
       className={`flex shrink-0 items-center justify-center rounded-lg bg-white/[0.07] font-bold text-white/70 ring-1 ring-white/10 transition active:scale-95 disabled:opacity-30 ${
         theatre ? "h-10 w-10 text-[15px]" : "ms-auto h-9 min-h-9 px-2 text-[11px]"
       }`}
@@ -1151,7 +1153,7 @@ export function EightBallBoard(props: PoolBoardProps) {
           {/* Power */}
           <div className="flex items-center gap-2">
             <span className="w-11 shrink-0 text-[10px] font-bold uppercase tracking-wider text-white/45">
-              Power
+              <PersianText text={"Power"} />
             </span>
             {powerBar}
             {powerReadout}
@@ -1287,7 +1289,7 @@ export function EightBallBoard(props: PoolBoardProps) {
         <button
           type="button"
           onClick={toggleTheatre}
-          aria-label="Exit full screen"
+          aria-label={translateStaticLabel("Exit full screen")}
           className="absolute end-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-[15px] text-white/80 ring-1 ring-white/15 backdrop-blur transition hover:bg-white/20"
         >
           ⤢
@@ -1302,7 +1304,7 @@ export function EightBallBoard(props: PoolBoardProps) {
       <div
         className="mb-2 grid grid-cols-2 gap-2"
         data-pool-players=""
-        aria-label="Pool players"
+        aria-label={translateStaticLabel("Pool players")}
       >
         {[0, 1].map((seat) => {
           const active = activeSeat === seat && !result;
@@ -1366,7 +1368,7 @@ export function EightBallBoard(props: PoolBoardProps) {
         <span className="ms-auto flex items-center gap-1.5">
           {onEightNow && !result && (
             <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[10.5px] font-extrabold text-amber-200 ring-1 ring-amber-300/40">
-              🎱 Take the 8
+              <PersianText text={"🎱 Take the 8"} />
             </span>
           )}
           {myGroup && !result && (
@@ -1378,7 +1380,7 @@ export function EightBallBoard(props: PoolBoardProps) {
               }`}
             >
               <span className={`inline-block h-2 w-2 rounded-full ${myGroup === "solids" ? "bg-amber-300" : "bg-sky-300"}`} />
-              You: {myGroup}
+              <PersianText text={"You:"} /> {myGroup}
             </span>
           )}
         </span>
@@ -1394,7 +1396,7 @@ export function EightBallBoard(props: PoolBoardProps) {
           className="mb-2 flex min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-sky-400/10 px-3 text-[12.5px] font-semibold text-sky-100 ring-1 ring-sky-300/25 transition active:scale-[0.99]"
           data-pool-cramped-hint=""
         >
-          ⛶ Bigger table — play full screen
+          <PersianText text={"⛶ Bigger table — play full screen"} />
         </button>
       )}
 
@@ -1415,6 +1417,7 @@ function SpinPicker({
   onChange: (next: { x: number; y: number }) => void;
   disabled: boolean;
 }) {
+  const translateStaticLabel = usePersianText();
   const size = 76;
   const radius = 31;
   const setFromPointer = (ev: React.PointerEvent<HTMLDivElement>) => {
@@ -1437,7 +1440,7 @@ function SpinPicker({
   return (
     <div
       role="group"
-      aria-label="Cue ball spin"
+      aria-label={translateStaticLabel("Cue ball spin")}
       data-pool-spin=""
       className={`relative shrink-0 select-none touch-none ${disabled ? "opacity-40" : ""}`}
       style={{ width: size, height: size }}
@@ -1453,8 +1456,8 @@ function SpinPicker({
       onPointerCancel={(ev) => ev.currentTarget.releasePointerCapture?.(ev.pointerId)}
     >
       <div className="absolute inset-1 rounded-full bg-gradient-to-br from-white via-slate-100 to-slate-300 shadow-[inset_-5px_-6px_10px_rgba(15,23,42,0.28),0_5px_12px_rgba(0,0,0,0.22)] ring-1 ring-white/80">
-        <span className="absolute inset-x-0 top-1.5 text-center text-[8px] font-black uppercase tracking-widest text-slate-500/70">follow</span>
-        <span className="absolute inset-x-0 bottom-1.5 text-center text-[8px] font-black uppercase tracking-widest text-slate-500/70">draw</span>
+        <span className="absolute inset-x-0 top-1.5 text-center text-[8px] font-black uppercase tracking-widest text-slate-500/70"><PersianText text={"follow"} /></span>
+        <span className="absolute inset-x-0 bottom-1.5 text-center text-[8px] font-black uppercase tracking-widest text-slate-500/70"><PersianText text={"draw"} /></span>
         <span
           className="absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-rose-500 shadow-[0_2px_5px_rgba(190,24,93,0.55)] ring-2 ring-rose-200/80 transition-[left,top] duration-75"
           style={{ left: `${dotX}px`, top: `${dotY}px` }}
@@ -1552,9 +1555,10 @@ function statusFor(a: {
 /* ── Ball tray ─────────────────────────────────────────────────────────── */
 
 function BallTray({ balls, myGroup }: { balls: PhysBall[]; myGroup: "solids" | "stripes" | null }) {
+  const translateStaticLabel = usePersianText();
   const sunk = new Set<number>(balls.filter((b) => b.pocketed).map((b) => b.id));
   return (
-    <div className="mt-2 flex items-center justify-center gap-2.5" aria-label="Balls pocketed">
+    <div className="mt-2 flex items-center justify-center gap-2.5" aria-label={translateStaticLabel("Balls pocketed")}>
       <GroupTray ids={SOLID_IDS} sunk={sunk} active={myGroup === "solids"} label="Solids" />
       <MiniBall id={8} sunk={sunk.has(8)} active={false} />
       <GroupTray ids={STRIPE_IDS} sunk={sunk} active={myGroup === "stripes"} label="Stripes" />
@@ -1704,7 +1708,7 @@ function Rules() {
         className="flex min-h-10 w-full items-center gap-2 px-3 py-2 text-start text-[12px] font-semibold text-white/60 transition hover:text-white/85"
       >
         <span aria-hidden>📖</span>
-        Rules this table plays by
+        <PersianText text={"Rules this table plays by"} />
         <span aria-hidden className="ms-auto text-white/40">
           {open ? "▴" : "▾"}
         </span>
@@ -1712,37 +1716,26 @@ function Rules() {
       {open && (
         <ul className="space-y-1.5 px-3 pb-3 text-[12px] leading-relaxed text-white/60">
           <li>
-            <b className="text-white/80">Break.</b> Shot from behind the head
-            string. Legal if a ball is potted or at least four balls reach a
-            rail — anything less is a foul.
+            <b className="text-white/80"><PersianText text={"Break."} /></b> <PersianText text={"Shot from behind the head string. Legal if a ball is potted or at least four balls reach a rail — anything less is a foul."} />
           </li>
           <li>
-            <b className="text-white/80">Open table.</b> Potting on the break
-            assigns nothing. The first ball you pot legally after that decides
-            your group.
+            <b className="text-white/80"><PersianText text={"Open table."} /></b> <PersianText text={"Potting on the break assigns nothing. The first ball you pot legally after that decides your group."} />
           </li>
           <li>
-            <b className="text-white/80">Ball in hand comes in two sizes.</b>{" "}
-            After a foul in play you get the <em>whole table</em> — that is the
-            standard rule, not a giveaway. After a foul <em>on the break</em>{" "}
-            you get only the <em>kitchen</em>, behind the head string, and you
+            <b className="text-white/80"><PersianText text={"Ball in hand comes in two sizes."} /></b>{" "}
+            After a foul in play you get the <em><PersianText text={"whole table"} /></em> — that is the
+            standard rule, not a giveaway. After a foul <em><PersianText text={"on the break"} /></em>{" "}
+            you get only the <em><PersianText text={"kitchen"} /></em>, behind the head string, and you
             may not strike a kitchen ball first.
           </li>
           <li>
-            <b className="text-white/80">Fouls.</b> Scratching, hitting nothing,
-            hitting the wrong group first, and potting nothing while no ball
-            reaches a rail.
+            <b className="text-white/80"><PersianText text={"Fouls."} /></b> <PersianText text={"Scratching, hitting nothing, hitting the wrong group first, and potting nothing while no ball reaches a rail."} />
           </li>
           <li>
-            <b className="text-white/80">The 8.</b> Potted on the break it is
-            spotted and play goes on — nobody wins or loses. Later, it wins
-            only after your group is clear, and potting it early or on a foul
-            loses the game on the spot.
+            <b className="text-white/80"><PersianText text={"The 8."} /></b> <PersianText text={"Potted on the break it is spotted and play goes on — nobody wins or loses. Later, it wins only after your group is clear, and potting it early or on a foul loses the game on the spot."} />
           </li>
           <li className="text-white/40">
-            Not played here: push-outs and three-foul loss. English is available
-            in the cue-ball picker below; it bends cushion rebounds and changes
-            the cue ball&apos;s post-contact path.
+            <PersianText text={"Not played here: push-outs and three-foul loss. English is available in the cue-ball picker below; it bends cushion rebounds and changes the cue ball's post-contact path."} />
           </li>
         </ul>
       )}

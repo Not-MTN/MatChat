@@ -17,15 +17,16 @@ import { logger } from "@/lib/log";
  * *what* it missed, so a reconnect refetched everything and a dropped event was
  * indistinguishable from one that never happened.
  *
- * Writing the event down first, with a monotonic id, fixes all three problems at
- * once:
+ * Persisting events lets another instance poll and replay notifications after a
+ * disconnect. A local bus hint is intentionally not a cursor advance, so a
+ * higher-id local event cannot hide a lower-id event from another instance. The
+ * durable poll can repeat a hint and clients must tolerate duplicates.
  *
- *   • **Cross-instance delivery** — any instance can read the rows and replay
- *     them to its own subscribers.
- *   • **Replay after a disconnect** — the client resumes from `lastKnownEventId`
- *     and receives exactly the events it missed, in order.
- *   • **Dedupe** — a live in-process delivery and the same row arriving via the
- *     poll are the same id, so the stream drops one of them.
+ * Sequence allocation is not commit order: an unusually delayed transaction can
+ * become visible after a higher id was read. Retention is also finite and the
+ * event write is separate from the underlying mutation. This is best-effort
+ * notification, not an exactly-once log; normal reads and fallback refreshes
+ * remain necessary.
  *
  * ── THE COST, STATED HONESTLY ───────────────────────────────────────────────
  * One INSERT per notification, on the write path of sending a message. It is a
@@ -49,7 +50,7 @@ import { logger } from "@/lib/log";
  * through the type-only edge). A deletion is a `message-update`, not its own
  * kind: the client re-reads the row either way.
  */
-export type DurableEventKind = "message" | "message-update" | "chat" | "typing" | "game";
+export type DurableEventKind = "message" | "message-update" | "chat" | "typing" | "game" | "music";
 
 /** What a reader gets back: enough to emit a frame verbatim. */
 export type ChatEventRow = {

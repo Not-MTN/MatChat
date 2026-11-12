@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { useSearchUsers, useCreateChat } from "@/lib/chat-queries";
 import { MIN_SEARCH_QUERY } from "@/lib/constants";
@@ -19,6 +20,7 @@ export function NewChatModal({
   onClose: () => void;
   onChatCreated: (chatId: string) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const [query, setQuery] = useState("");
   const term = query.trim();
   const tooShort = term.length > 0 && term.length < MIN_SEARCH_QUERY;
@@ -50,19 +52,19 @@ export function NewChatModal({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            dir="auto" placeholder="Search people by name or @username"
+            dir="auto" placeholder={translateStaticLabel("Search people by name or @username")}
             autoFocus
-            aria-label="Search people"
+            aria-label={translateStaticLabel("Search people")}
             className="w-full bg-transparent text-[15px] text-ink placeholder:text-fog"
           />
-          <button onClick={onClose} aria-label="Close" className="text-fog transition-colors hover:text-ink">
+          <button onClick={onClose} aria-label={translateStaticLabel("Close")} className="text-fog transition-colors hover:text-ink">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
           </button>
         </div>
 
         <div className="flex min-h-[160px] flex-1 flex-col overflow-y-auto p-2">
           {tooShort && (
-            <p className="px-3 py-4 text-sm text-fog">Keep typing — {MIN_SEARCH_QUERY}+ characters…</p>
+            <p className="px-3 py-4 text-sm text-fog"><PersianText text={"Keep typing —"} /> {MIN_SEARCH_QUERY}<PersianText text={"+ characters…"} /></p>
           )}
 
           {search.isError && (
@@ -76,14 +78,14 @@ export function NewChatModal({
               {results.length === 0 ? (
                 term.length >= MIN_SEARCH_QUERY && !search.isFetching ? (
                   <div className="px-3 py-10 text-center text-sm text-fog">
-                    Nobody found for “{term}”.
+                    <PersianText text={"Nobody found for “"} />{term}”.
                   </div>
                 ) : term.length === 0 ? (
                   <div className="px-3 py-8 text-center text-sm text-fog">
-                    Search for someone to start chatting. You can use their name or @username.
+                    <PersianText text={"Search for someone to start chatting. You can use their name or @username."} />
                   </div>
                 ) : (
-                  <div className="px-3 py-4 text-sm text-fog">Searching…</div>
+                  <div className="px-3 py-4 text-sm text-fog"><PersianText text={"Searching…"} /></div>
                 )
               ) : (
                 results.map((u) => (

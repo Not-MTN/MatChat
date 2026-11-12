@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React from "react";
 import { createPortal } from "react-dom";
 import { useReadBy } from "@/lib/chat-queries";
@@ -33,6 +35,8 @@ export function ReadByPanel({
   chatId: string | null;
   messageId: string | null;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const { data, isLoading } = useReadBy(open ? chatId : null, open ? messageId : null);
 
   // Escape closes it. The shared <Modal> would handle this for us, but the
@@ -61,12 +65,12 @@ export function ReadByPanel({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Who has seen this message"
+        aria-label={translateStaticLabel("Who has seen this message")}
         className="mc-modal mx-auto my-auto w-full max-w-sm overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="p-4">
-          <h2 className="text-sm font-semibold text-ink">Seen by</h2>
+          <h2 className="text-sm font-semibold text-ink"><PersianText text={"Seen by"} /></h2>
 
           {isLoading ? (
             <div className="flex items-center justify-center py-8 text-mist">
@@ -76,20 +80,19 @@ export function ReadByPanel({
             /* Mutuality: receipts are a two-way switch, so a viewer who turned
                theirs off does not get to read anybody else's. */
             <p className="py-3 text-xs leading-relaxed text-mist">
-              You have read receipts turned off, so you can&apos;t see who has read this. Turn
-              them on in Settings → Privacy to see it — and to be seen.
+              <PersianText text={"You have read receipts turned off, so you can't see who has read this. Turn them on in Settings → Privacy to see it — and to be seen."} />
             </p>
           ) : data ? (
             <div className="mt-3">
               <p className="mb-2 text-[11px] font-medium uppercase tracking-wide text-mist">
                 {total === 0
-                  ? "No one else is in this chat"
+                  ? localizedUi("No one else is in this chat")
                   : `${read.length} of ${total} ${read.length === 1 ? "has" : "have"} seen this`}
               </p>
 
               {read.length === 0 ? (
                 <p className="py-3 text-xs text-mist">
-                  No one has opened this yet.
+                  <PersianText text={"No one has opened this yet."} />
                   {outstanding > 1 ? ` ${outstanding} people are still to see it.` : ""}
                 </p>
               ) : (
@@ -105,7 +108,7 @@ export function ReadByPanel({
                           </span>
                         )}
                       </span>
-                      <span className="shrink-0 text-accent" aria-label="Seen">
+                      <span className="shrink-0 text-accent" aria-label={translateStaticLabel("Seen")}>
                         <CheckIcon />
                       </span>
                     </li>
@@ -114,7 +117,7 @@ export function ReadByPanel({
               )}
             </div>
           ) : (
-            <p className="py-3 text-xs text-mist">Couldn&apos;t load the read list.</p>
+            <p className="py-3 text-xs text-mist"><PersianText text={"Couldn't load the read list."} /></p>
           )}
         </div>
 
@@ -123,7 +126,7 @@ export function ReadByPanel({
           onClick={onClose}
           className="w-full border-t border-line/60 px-4 py-3 text-center text-xs font-medium text-accent transition-colors hover:bg-hover-2"
         >
-          Close
+          <PersianText text={"Close"} />
         </button>
       </div>
     </div>,

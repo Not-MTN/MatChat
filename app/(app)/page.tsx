@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { ChatListSidebar } from "@/components/chat/ChatListSidebar";
@@ -61,6 +63,7 @@ const StaffPanel = dynamic(
 );
 
 export default function ChatApp() {
+  const localizedUi = useUiText();
   // Provided by app/(app)/layout.tsx from the already-validated server session.
   const currentUserId = useCurrentUserId();
 
@@ -181,11 +184,16 @@ export default function ChatApp() {
   // yank the user back.
   const deepLinked = React.useRef(false);
   /**
-   * Bumped when a deep link asks for the composer to take focus — the
+   * Set when a deep link asks for the composer to take focus — the
    * notification "Reply" action. A counter rather than a boolean because the
    * same chat can be asked twice, and an unchanged prop would not re-fire.
+   *
+   * It names the chat it was asked for, the same way `jumpRequest` does. A bare
+   * counter stays non-zero for the rest of the session, so every thread opened
+   * afterwards would be handed an "unanswered" request and take focus — which
+   * on a phone means the keyboard jumping up on every chat you tap.
    */
-  const [focusRequest, setFocusRequest] = React.useState(0);
+  const [focusRequest, setFocusRequest] = React.useState<{ chatId: string; token: number } | null>(null);
   React.useEffect(() => {
     if (deepLinked.current || chats.length === 0) return;
     const params = new URLSearchParams(window.location.search);
@@ -208,7 +216,7 @@ export default function ChatApp() {
     if (chats.some((c) => c.id === wanted)) {
       queueMicrotask(() => {
         setActiveChatId(wanted);
-        if (wantsFocus) setFocusRequest((n) => n + 1);
+        if (wantsFocus) setFocusRequest((prev) => ({ chatId: wanted, token: (prev?.token ?? 0) + 1 }));
       });
     }
   }, [chats]);
@@ -292,9 +300,9 @@ export default function ChatApp() {
           <>
             {isError && !activeChat && (
               <div className="m-4 flex items-center gap-3 rounded-xl bg-danger/10 p-3 text-sm text-danger">
-                <span className="flex-1">{(error as Error)?.message ?? "Couldn't load conversations"}</span>
+                <span className="flex-1">{(error as Error)?.message ?? localizedUi("Couldn't load conversations")}</span>
                 <button onClick={() => refetch()} className="font-semibold underline">
-                  Retry
+                  <PersianText text={"Retry"} />
                 </button>
               </div>
             )}
@@ -303,7 +311,7 @@ export default function ChatApp() {
               <ChatWindow
                 chatId={activeChat.id}
                 chat={activeChat}
-                focusComposerToken={focusRequest}
+                focusComposerToken={focusRequest?.chatId === activeChat.id ? focusRequest.token : 0}
                 jumpRequest={
                   jumpRequest?.chatId === activeChat.id
                     ? { messageId: jumpRequest.messageId, token: jumpRequest.token }
@@ -477,6 +485,8 @@ export default function ChatApp() {
  * meant enabling two-step changed nothing anywhere — the control lied.
  */
 function TwoStepGate({ enabled }: { enabled: boolean }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const [needed, setNeeded] = useState(false);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -502,8 +512,8 @@ function TwoStepGate({ enabled }: { enabled: boolean }) {
   return (
     <div className="fixed inset-0 z-[85] flex items-center justify-center bg-canvas/95 p-6 backdrop-blur-sm">
       <div className="w-full max-w-sm rounded-2xl border border-line bg-panel/90 p-5 shadow-modal backdrop-blur-xl">
-        <h2 className="text-lg font-bold text-ink">Two-step verification</h2>
-        <p className="mt-1 text-sm text-mist">Enter your extra password to unlock MatChat on this device.</p>
+        <h2 className="text-lg font-bold text-ink"><PersianText text={"Two-step verification"} /></h2>
+        <p className="mt-1 text-sm text-mist"><PersianText text={"Enter your extra password to unlock MatChat on this device."} /></p>
         {error && <p className="mt-2 text-sm text-danger">{error}</p>}
         <form
           onSubmit={async (e) => {
@@ -541,7 +551,7 @@ function TwoStepGate({ enabled }: { enabled: boolean }) {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             className="mc-input mt-4"
-            placeholder="Two-step password"
+            placeholder={translateStaticLabel("Two-step password")}
             autoFocus
             disabled={busy}
           />
@@ -550,7 +560,7 @@ function TwoStepGate({ enabled }: { enabled: boolean }) {
             disabled={busy || !password}
             className="mc-press mt-3 w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-2.5 text-sm font-semibold text-white shadow-md hover:shadow-lg disabled:opacity-50"
           >
-            {busy ? "Checking…" : "Unlock"}
+            {busy ? localizedUi("Checking…") : localizedUi("Unlock")}
           </button>
         </form>
         <RecoveryForm onRecovered={() => setNeeded(false)} />
@@ -570,6 +580,8 @@ function TwoStepGate({ enabled }: { enabled: boolean }) {
  * the one that is metered hardest (five tries a window) because it is the door.
  */
 function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
@@ -583,7 +595,7 @@ function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
         onClick={() => setOpen(true)}
         className="mt-3 w-full text-center text-[13px] text-mist underline-offset-2 hover:text-ink hover:underline"
       >
-        Lost your two-step password? Use a recovery code
+        <PersianText text={"Lost your two-step password? Use a recovery code"} />
       </button>
     );
   }
@@ -610,14 +622,13 @@ function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
       className="mt-4 space-y-2 border-t border-line pt-3"
     >
       <p className="text-[12.5px] leading-snug text-mist">
-        Spend one recovery code to choose a new two-step password. Your other devices are signed
-        out, and the reset appears in your security history.
+        <PersianText text={"Spend one recovery code to choose a new two-step password. Your other devices are signed out, and the reset appears in your security history."} />
       </p>
       <input
         value={code}
         onChange={(e) => setCode(e.target.value)}
         className="mc-input"
-        placeholder="Recovery code (e.g. XK4P2-9MNBR-7HTDC)"
+        placeholder={translateStaticLabel("Recovery code (e.g. XK4P2-9MNBR-7HTDC)")}
         autoComplete="one-time-code"
         spellCheck={false}
       />
@@ -626,7 +637,7 @@ function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
         value={password}
         onChange={(e) => setPassword(e.target.value)}
         className="mc-input"
-        placeholder="New two-step password"
+        placeholder={translateStaticLabel("New two-step password")}
         autoComplete="new-password"
       />
       {error && <p className="text-[12.5px] text-danger">{error}</p>}
@@ -635,7 +646,7 @@ function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
         disabled={recover.isPending || code.trim().length < 10 || password.length < 8}
         className="w-full rounded-xl border border-line py-2 text-sm font-semibold text-ink disabled:opacity-50"
       >
-        {recover.isPending ? "Checking code…" : "Reset my two-step password"}
+        {recover.isPending ? localizedUi("Checking code…") : localizedUi("Reset my two-step password")}
       </button>
     </form>
   );
@@ -668,10 +679,10 @@ function EmptyState({ hasError }: { hasError?: boolean }) {
 
       {/* Title */}
       <h2 className="fade-up mt-8 text-3xl font-black tracking-tight text-ink" style={{ animationDelay: "80ms" }}>
-        Welcome to <span className="bg-gradient-to-r from-accent to-[#14B8A6] bg-clip-text text-transparent">MatChat</span>
+        <PersianText text={"Welcome to"} /> <span className="bg-gradient-to-r from-accent to-[#14B8A6] bg-clip-text text-transparent">MatChat</span>
       </h2>
       <p className="fade-up mt-3 max-w-sm text-[15px] leading-relaxed text-mist" style={{ animationDelay: "160ms" }}>
-        Better chats. Closer people. Pick a conversation from the sidebar and start messaging.
+        <PersianText text={"Better chats. Closer people. Pick a conversation from the sidebar and start messaging."} />
       </p>
 
       {/* Feature pills */}
@@ -687,15 +698,15 @@ function EmptyState({ hasError }: { hasError?: boolean }) {
           <div className="flex items-center gap-6 text-[13px] text-fog">
             <span className="flex items-center gap-1.5">
               <ShieldIcon />
-              <span>Encrypted</span>
+              <span><PersianText text={"Encrypted"} /></span>
             </span>
             <span className="flex items-center gap-1.5">
               <ZapIcon />
-              <span>Real-time</span>
+              <span><PersianText text={"Real-time"} /></span>
             </span>
             <span className="flex items-center gap-1.5">
               <GlobeIcon />
-              <span>Multi-device</span>
+              <span><PersianText text={"Multi-device"} /></span>
             </span>
           </div>
         </div>

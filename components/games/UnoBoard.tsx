@@ -1,5 +1,6 @@
 "use client";
 
+import { Trans as PersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import type { GamePlayerInfo } from "@/lib/games/client";
 import {
@@ -381,7 +382,7 @@ export function UnoBoard({
       {!finished && (
         <div className="uno-hand-panel">
           <div className="uno-hand-heading">
-            <b>Your hand</b>
+            <b><PersianText text={"Your hand"} /></b>
             <span className="uno-hand-hint">
               {hand.length} card{hand.length === 1 ? "" : "s"}
               {myTurn && !handPlayable && game.drawn === null ? " · nothing fits — draw" : ""}
@@ -394,7 +395,7 @@ export function UnoBoard({
                 onClick={() => onMove({ action: "draw" })}
                 className="uno-action uno-action-draw"
               >
-                Draw
+                <PersianText text={"Draw"} />
               </button>
               <button
                 type="button"
@@ -403,7 +404,7 @@ export function UnoBoard({
                 onClick={() => onMove({ action: "pass" })}
                 className="uno-action uno-action-pass"
               >
-                Pass
+                <PersianText text={"Pass"} />
               </button>
             </span>
           </div>
@@ -427,7 +428,7 @@ export function UnoBoard({
           </div>
           {game.drawn && (
             <p className="uno-draw-note" data-testid="uno-draw-note">
-              You drew {unoCardName(game.drawn)} — play it or pass.
+              <PersianText text={"You drew"} /> {unoCardName(game.drawn)} <PersianText text={"— play it or pass."} />
             </p>
           )}
         </div>

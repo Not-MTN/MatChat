@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React from "react";
 import { userLabel } from "@/lib/chat-format";
 import {
@@ -213,6 +214,7 @@ export function ChessBoard({
   /** "card" fits inside a bubble; "full" is the hub/board surface size. */
   size?: "card" | "full";
 }) {
+  const translateStaticLabel = usePersianText();
   const px = size === "full" ? 480 : 250;
   /**
    * The viewer's seat tips the board (seat 1 sees rank 1 at the bottom), and
@@ -366,7 +368,7 @@ export function ChessBoard({
         width={px}
         height={px}
         role="grid"
-        aria-label="Chess board"
+        aria-label={translateStaticLabel("Chess board")}
         className="h-auto w-full select-none"
       >
         <defs>
@@ -613,7 +615,7 @@ export function ChessBoard({
           className="chess-pop-in mt-2 flex items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-black/40 p-2"
           data-testid="chess-promotion"
           role="group"
-          aria-label="Choose a promotion piece"
+          aria-label={translateStaticLabel("Choose a promotion piece")}
         >
           {PROMOTIONS.map((option) => (
             <button
@@ -639,7 +641,7 @@ export function ChessBoard({
             onClick={() => setUi((current) => ({ ...current, promotion: null }))}
             className="ms-1 rounded-lg px-2 py-1 text-[11px] font-bold text-white/60 hover:text-white"
           >
-            Cancel
+            <PersianText text={"Cancel"} />
           </button>
         </div>
       )}
@@ -676,7 +678,7 @@ export function ChessBoard({
                     </span>
                   )}
                   {ahead > 0 && (
-                    <span className="text-[10px] font-bold text-accent" aria-label="ahead on material">
+                    <span className="text-[10px] font-bold text-accent" aria-label={translateStaticLabel("ahead on material")}>
                       +{ahead}
                     </span>
                   )}
@@ -696,13 +698,13 @@ export function ChessBoard({
       {size === "full" && (
         <div className="mt-2 flex items-center justify-between px-0.5">
           <h2 className="text-[11px] font-bold uppercase tracking-wider text-mist" aria-hidden>
-            Moves
+            <PersianText text={"Moves"} />
           </h2>
           <button
             type="button"
             onClick={() => setFlipped((f) => !f)}
-            aria-label="Flip board"
-            title="Flip board"
+            aria-label={translateStaticLabel("Flip board")}
+            title={translateStaticLabel("Flip board")}
             className="flex h-7 w-7 items-center justify-center rounded-md text-white/50 transition-colors hover:bg-white/10 hover:text-white"
           >
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -719,7 +721,7 @@ export function ChessBoard({
           ref={movesRef}
           className="chess-moves-scroll mt-1 max-h-28 space-y-0.5 overflow-y-auto rounded-xl border border-white/10 bg-black/30 px-2.5 py-2"
           data-testid="chess-moves"
-          aria-label="Move list"
+          aria-label={translateStaticLabel("Move list")}
         >
           {Array.from({ length: Math.ceil(state.san.length / 2) }, (_, i) => (
             <li key={i} className="grid grid-cols-[2rem_1fr_1fr] items-center gap-x-1 text-[11.5px] leading-relaxed">

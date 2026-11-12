@@ -1,7 +1,10 @@
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { db } from "@/lib/db";
+import { accountIsActive } from "@/lib/moderation";
 import { headers } from "next/headers";
 import { CurrentUserProvider } from "@/lib/current-user";
+import { AppSessionBridge } from "@/components/AppSessionBridge";
 import { EmailVerificationNotice } from "@/components/EmailVerificationNotice";
 import { REQUEST_PATH_HEADER } from "@/lib/auth-proxy";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
@@ -63,6 +66,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   let session: Awaited<ReturnType<typeof auth.api.getSession>> | null = null;
   try {
     session = await auth.api.getSession({ headers: await headers() });
+    if (session && !(await accountIsActive(db, session.user.id))) session = null;
   } catch (err) {
     // Log full error server-side so Vercel → Runtime Logs shows the DB cause.
     // The user only sees a redirect to /login, not an error digest.
@@ -83,6 +87,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   return (
     <CurrentUserProvider userId={session.user.id}>
+      {/* The realtime stream and the account-change guard: signed-in only. */}
+      <AppSessionBridge />
       <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-canvas text-ink">
         {/* Unverified addresses are the reason a lost password stays lost, so the
             nudge lives above the app frame rather than inside a settings pane. */}

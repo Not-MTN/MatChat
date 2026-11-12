@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText } from "@/lib/i18n";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   STICKER_PACKS,
@@ -199,7 +201,7 @@ export function StickerPanel({
             <Empty glyph="🔎" text={`No stickers for “${query}”`} />
           ) : (
             <>
-              <SectionTitle>Results</SectionTitle>
+              <SectionTitle><PersianText text={"Results"} /></SectionTitle>
               <StickerGrid items={results} onPick={pick} />
             </>
           )
@@ -218,7 +220,7 @@ export function StickerPanel({
                     </button>
                   }
                 >
-                  Frequently used
+                  <PersianText text={"Frequently used"} />
                 </SectionTitle>
                 <StickerGrid items={recentStickers} onPick={pick} />
               </section>
@@ -339,6 +341,7 @@ export function GifPanel({
   onPick: (pick: GifPick) => void;
   bodyHeight: string;
 }) {
+  const localizedUi = useUiText();
   const debounced = useDebounced(query.trim(), 350);
   const recent = useRecent("gif");
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
@@ -404,7 +407,7 @@ export function GifPanel({
               </button>
             }
           >
-            Frequently used
+            <PersianText text={"Frequently used"} />
           </SectionTitle>
           <div className="columns-2 gap-1 sm:columns-3">
             {recentGifs.map((g) => (
@@ -415,7 +418,7 @@ export function GifPanel({
       )}
 
       <SectionTitle>
-        {debounced ? "Results" : data?.live ? "Trending" : "Popular"}
+        {debounced ? "Results" : data?.live ? localizedUi("Trending") : localizedUi("Popular")}
       </SectionTitle>
 
       {isLoading && !data ? (
@@ -439,9 +442,9 @@ export function GifPanel({
       {!debounced && (
         <p className="mt-2 px-1 text-center text-[10px] text-fog">
           {data?.provider === "giphy"
-            ? "Powered by GIPHY"
+            ? localizedUi("Powered by GIPHY")
             : data?.provider === "tenor"
-              ? "Powered by Tenor"
+              ? localizedUi("Powered by Tenor")
               : "Famous GIFs · add GIPHY_API_KEY or TENOR_API_KEY for live trending & search"}
         </p>
       )}

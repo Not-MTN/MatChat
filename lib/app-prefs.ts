@@ -25,11 +25,8 @@ export type ThemeMode = "dark" | "day";
 export type MicDevice = "default" | "communications";
 
 /**
- * Interface language. The set is deliberately small: what a language switch
- * actually controls today is text DIRECTION (the chrome mirrors, messages and
- * the composer already adapt per-paragraph via dir="auto"), so only
- * right-to-left languages need a row — Persian first, since the app's
- * Persian-typing fix shipped without a Persian chrome.
+ * Interface language: Persian changes direction and explicitly translated UI
+ * strings; untranslated strings fall back to English. User content is unchanged.
  */
 export type LanguageCode = "en" | "fa";
 

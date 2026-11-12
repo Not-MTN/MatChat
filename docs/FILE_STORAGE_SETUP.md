@@ -45,16 +45,23 @@ of after a slow upload. Force a backend for testing with
 
 ## Recommended on Vercel: Vercel Blob (one click)
 
-1. Vercel dashboard → **Storage** → **Create Database / Blob store** → Blob.
-2. Connect it to this project. Vercel adds `BLOB_READ_WRITE_TOKEN` automatically.
-3. Redeploy. Uploads now go straight to the blob store.
+1. Vercel dashboard → **Storage** → create a Blob store.
+2. Connect it to this project in the intended environment. Configure the
+   supplied read-write token, or store ID with Vercel OIDC as described below.
+3. Set `STORAGE_BACKEND=blob` to require Blob rather than silently falling back
+   to Postgres or another backend, and set `BLOB_ACCESS` to match the store.
+   A forced backend also restricts reads: migrate old files first if they live
+   in Postgres, S3 or local disk.
+4. Redeploy and verify an upload and authorized download. A configured variable
+   is not proof the store is reachable. See `docs/DEPLOYMENT_STORAGE_REALTIME.md`.
 
 ### Public and private stores
 
-Stores can be created with **public** or **private** access, and Vercel defaults
-new stores to private. Uploads work either way with no extra configuration — the
-object is always written with `access: "private"`, which both kinds of store
-accept, so a private store is never a failed upload.
+Stores can be created with **public** or **private** access. Set each store's
+access mode explicitly to match the store. Direct uploads default to private if
+it is unset; a public store therefore needs `BLOB_ACCESS=public`. Proxied writes
+may retry an access-mode mismatch when the mode is not configured, but that is
+not a substitute for configuring direct uploads correctly.
 
 Where the bytes are *read* from is the part that used to be wrong, and it is
 controlled by one variable:
@@ -80,12 +87,10 @@ Set it to `public` on a store that is actually private and every attachment fail
 to open; set it on a store that is actually public and you pay for bandwidth you
 did not need to.
 
-There is no auto-detection. An earlier release guessed `public` on the first
-upload, learned the store refused, and retried as private — so the upload
-succeeded while the *URL it had already handed back* was one the store would
-never serve. That is the "the file sent but will not open" bug, and guessing is
-why it happened: the mode is a property of your store, not something the app can
-discover safely.
+Direct uploads do not auto-detect access; they use the configured mode, or
+private when unset. Proxied writes can retry a mode mismatch, but URL generation
+must not guess that an unknown store is public. The mode is a property of the
+store, so configure it explicitly in each environment.
 
 Private blobs are never handed to the browser directly (their URLs require a
 bearer token), so MatChat serves them through the authenticated
@@ -95,9 +100,8 @@ fetched from Vercel with `BLOB_READ_WRITE_TOKEN` and streamed to the viewer.
 
 > **I created my Blob store as Private and uploads say "Couldn't send your
 > recording"?** That is this exact configuration interacting with an older
-> release of MatChat, which hardcoded public access. Redeploy with this fix —
-> no Vercel settings need to change. If your store was created before private
-> stores existed, leave it public (`BLOB_ACCESS=public` is then just a hint).
+> release of MatChat, which hardcoded public access. Configure `BLOB_ACCESS` to
+> match the store and redeploy. For a public store, set `BLOB_ACCESS=public`.
 
 ---
 

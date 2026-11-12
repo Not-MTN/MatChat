@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { MessageRow } from "@/lib/chat-format";
@@ -31,6 +33,8 @@ export function ForwardModal({
   currentUserId?: string;
   onForwarded?: (chatId: string) => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const { data: chats } = useChats();
   const forward = useForwardMessage();
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -108,27 +112,27 @@ export function ForwardModal({
         <div className="flex max-h-[80vh] flex-col">
           <div className="border-b border-line/60 px-4 py-3">
             <h2 className="text-[17px] font-bold text-ink">
-              Forward {messages.length > 1 ? `${messages.length} messages` : "message"}
+              <PersianText text={"Forward"} /> {messages.length > 1 ? `${messages.length} messages` : localizedUi("message")}
             </h2>
-            <p className="mt-0.5 text-xs text-mist">Choose where to send a copy.</p>
+            <p className="mt-0.5 text-xs text-mist"><PersianText text={"Choose where to send a copy."} /></p>
           </div>
 
           <div className="px-4 pt-3">
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              dir="auto" placeholder="Search chats"
-              aria-label="Search chats to forward to"
+              dir="auto" placeholder={translateStaticLabel("Search chats")}
+              aria-label={translateStaticLabel("Search chats to forward to")}
               className="w-full rounded-xl bg-panel-2 px-3.5 py-2.5 text-[15px] text-ink placeholder:text-fog transition-shadow focus:outline-none focus:ring-2 focus:ring-accent/40 focus:shadow-sm"
             />
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
             {!chats ? (
-              <div className="px-4 py-10 text-center text-sm text-fog">Loading chats…</div>
+              <div className="px-4 py-10 text-center text-sm text-fog"><PersianText text={"Loading chats…"} /></div>
             ) : targets.length === 0 ? (
               <div className="px-4 py-10 text-center text-sm text-fog">
-                {q ? `No chats match “${query}”.` : "No chats you can post in."}
+                {q ? `No chats match “${query}”.` : localizedUi("No chats you can post in.")}
               </div>
             ) : (
               <ul>
@@ -168,7 +172,7 @@ export function ForwardModal({
               onClick={close}
               className="rounded-xl px-3.5 py-2 text-sm font-semibold text-mist transition hover:text-ink"
             >
-              Cancel
+              <PersianText text={"Cancel"} />
             </button>
             <button
               onClick={submit}
@@ -176,7 +180,7 @@ export function ForwardModal({
               className="rounded-xl bg-gradient-to-r from-accent to-accent-strong px-3.5 py-2 text-sm font-semibold text-white shadow-md transition hover:shadow-lg hover:brightness-110 disabled:opacity-50"
             >
               {forward.isPending
-                ? "Sending…"
+                ? localizedUi("Sending…")
                 : `Send${selected.size ? ` (${selected.size})` : ""}`}
             </button>
           </div>

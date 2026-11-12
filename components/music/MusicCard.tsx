@@ -1,5 +1,10 @@
 "use client";
-import React from "react";
+import { useT as useUiText } from "@/lib/i18n";
+import { useT as usePersianText } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
+import React, { useEffect } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { subscribeRealtime } from "@/lib/realtime-client";
 import {
   musicFromMessage,
   type MusicShare,
@@ -25,7 +30,7 @@ export function MusicCard({
   message,
   mine,
 }: {
-  message: { type: string; metadata?: unknown; attachments?: Array<{ id: string; type: string; url: string; filename?: string | null; duration?: number | null }> };
+  message: { type: string; chatId: string; senderId: string; metadata?: unknown; attachments?: Array<{ id: string; type: string; url: string; filename?: string | null; duration?: number | null }> };
   mine: boolean;
 }) {
   const share = musicFromMessage(message);
@@ -45,11 +50,37 @@ export function MusicCard({
   const trackShare = share ?? fileShare;
   if (!trackShare) return null;
 
-  return <MusicCardInner share={trackShare} mine={mine} />;
+  return <MusicCardInner share={trackShare} mine={mine} chatId={message.chatId} senderId={message.senderId} />;
 }
 
-function MusicCardInner({ share, mine }: { share: MusicShare; mine: boolean }) {
+function MusicCardInner({ share, mine, chatId, senderId }: { share: MusicShare; mine: boolean; chatId: string; senderId: string }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
+  const t = useT();
   const player = usePlayerState();
+  const qc = useQueryClient();
+  const liveKey = ["live-listening", chatId, senderId] as const;
+  const live = useQuery({
+    queryKey: liveKey,
+    enabled: !!share.listenInvite && !mine,
+    staleTime: 10_000,
+    queryFn: async () => {
+      const params = new URLSearchParams({ chatId, hostId: senderId });
+      const response = await fetch(`/api/music/listening?${params}`);
+      if (!response.ok) throw new Error("Live listening unavailable");
+      return response.json() as Promise<{ session: { track: MusicTrack; playing: boolean; updatedAt: number } | null; serverNow: number }>;
+    },
+  });
+  useEffect(() => {
+    if (!share.listenInvite || mine) return;
+    return subscribeRealtime((frame) => { if (frame.type === "music" && frame.chatId === chatId) void qc.invalidateQueries({ queryKey: ["live-listening", chatId, senderId] }); });
+  }, [share.listenInvite, mine, chatId, senderId, qc]);
+  useEffect(() => {
+    if (!live.data?.session) return;
+    const delay = Math.max(1000, live.data.session.updatedAt + 46_000 - live.data.serverNow);
+    const timer = window.setTimeout(() => { void qc.invalidateQueries({ queryKey: ["live-listening", chatId, senderId] }); }, delay);
+    return () => window.clearTimeout(timer);
+  }, [live.data, chatId, senderId, qc]);
   const isCurrent =
     player.current?.provider === share.provider && player.current?.trackId === share.trackId;
   const playing = isCurrent && (player.status === "playing" || player.status === "loading");
@@ -107,9 +138,11 @@ function MusicCardInner({ share, mine }: { share: MusicShare; mine: boolean }) {
     >
       {share.listenInvite ? (
         <span className={`text-[10px] font-bold uppercase tracking-wider ${mine ? "text-out-meta" : "text-accent"}`}>
-          Now playing invite · tap to play here
+          {t("Listen together invitation")}
         </span>
       ) : null}
+      {live.data?.session && <span className="text-xs text-mist" dir="auto">{t(live.data.session.playing ? "Now playing" : "Paused")} · {live.data.session.track.title} — {live.data.session.track.artist}</span>}
+      {share.listenInvite && !mine && <button type="button" className="self-start rounded-full bg-accent px-3 py-1 text-xs font-bold text-white" onPointerDown={() => unlockAudio()} onClick={() => window.dispatchEvent(new CustomEvent("matchat:listen-join", { detail: { chatId, hostId: senderId } }))}>{t("Join live listening")}</button>}
       <div className="flex items-center gap-3">
       <button
         type="button"
@@ -117,7 +150,7 @@ function MusicCardInner({ share, mine }: { share: MusicShare; mine: boolean }) {
         onPointerDown={() => unlockAudio()}
         disabled={noPreview}
         aria-label={
-          playing ? "Pause" : noPreview ? "No preview available" : `Play ${share.title}`
+          playing ? "Pause" : noPreview ? localizedUi("No preview available") : `Play ${share.title}`
         }
         className={`relative h-[56px] w-[56px] shrink-0 overflow-hidden rounded-lg bg-inset touch-manipulation transition-shadow ${
           playing ? "now-playing-ring" : ""
@@ -166,7 +199,7 @@ function MusicCardInner({ share, mine }: { share: MusicShare; mine: boolean }) {
             className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
               mine ? "text-out-meta hover:bg-white/10" : "text-mist hover:bg-black/10"
             }`}
-            title="Add to queue"
+            title={translateStaticLabel("Add to queue")}
             data-add-queue-card=""
           >
             +

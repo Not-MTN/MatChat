@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT } from "@/lib/i18n";
 import React, {
   forwardRef,
   useEffect,
@@ -141,6 +142,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
   ) {
     const isVideo = mode === "video_message";
     const { prefs } = usePrefs();
+    const t = useT();
 
     const videoRef = useRef<HTMLVideoElement>(null);
     const mediaRef = useRef<MediaStream | null>(null);
@@ -535,7 +537,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
           {state === "error" ? (
             <>
               <p className="text-sm font-medium text-danger">{error || "Couldn't start recording"}</p>
-              <p className="mt-0.5 text-xs text-fog">The recording was cancelled.</p>
+              <p className="mt-0.5 text-xs text-fog"><PersianText text={"The recording was cancelled."} /></p>
             </>
           ) : (
             <>
@@ -576,8 +578,8 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
         {live && !locked && (
           <button
             onClick={() => onLock?.()}
-            aria-label="Lock recording (hands free)"
-            title="Lock recording"
+            aria-label={t("Lock recording (hands free)")}
+            title={t("Lock recording")}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist mc-press hover:bg-hover-2 hover:text-ink"
           >
             <LockGlyph />
@@ -588,7 +590,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
           <button
             onClick={flipCamera}
             disabled={flipping}
-            aria-label="Switch camera"
+            aria-label={t("Switch camera")}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist mc-press hover:bg-hover-2 hover:text-ink disabled:opacity-50"
           >
             {flipping ? <FlipSpinner /> : <FlipGlyph />}
@@ -598,7 +600,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
         {state === "error" ? (
           <button
             onClick={onCancel}
-            aria-label="Dismiss recording error"
+            aria-label={t("Dismiss recording error")}
             className="flex h-9 items-center rounded-full bg-accent px-3 text-sm font-semibold text-white transition-transform hover:scale-105 active:scale-95"
           >
             OK
@@ -618,7 +620,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
                   onCancel();
                 }
               }}
-              aria-label="Send recording"
+              aria-label={t("Send recording")}
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white mc-press hover:scale-105 glow-accent"
             >
               <SendGlyph />
@@ -637,7 +639,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
                 }
                 onCancel();
               }}
-              aria-label="Discard recording"
+              aria-label={t("Discard recording")}
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-danger/15 text-danger mc-press hover:bg-danger/25"
             >
               <TrashGlyph />
@@ -658,7 +660,7 @@ export const RecorderBar = forwardRef<RecorderBarHandle, RecorderBarProps>(
               }
               onCancel();
             }}
-            aria-label="Cancel recording"
+            aria-label={t("Cancel recording")}
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full mc-press ${
               armed ? "bg-danger text-white" : "text-mist hover:bg-hover-2 hover:text-ink"
             }`}

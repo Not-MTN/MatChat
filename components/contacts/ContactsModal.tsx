@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -53,6 +55,8 @@ function Body({
   onClose: () => void;
   onOpenChat: (chatId: string) => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const [view, setView] = useState<"list" | "find">("list");
   const [query, setQuery] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -157,12 +161,12 @@ function Body({
       <div className="flex items-center gap-2 border-b border-line px-4 py-3">
         <button
           onClick={onClose}
-          aria-label="Close contacts"
+          aria-label={translateStaticLabel("Close contacts")}
           className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
         >
           <BackGlyph />
         </button>
-        <h2 className="flex-1 text-[16px] font-bold text-ink">Contacts</h2>
+        <h2 className="flex-1 text-[16px] font-bold text-ink"><PersianText text={"Contacts"} /></h2>
 
         {/* Saved / Find toggle */}
         <div className="flex items-center gap-1 rounded-full bg-panel-2 p-1">
@@ -170,7 +174,7 @@ function Body({
             Saved{list.length > 0 ? ` (${list.length})` : ""}
           </TabButton>
           <TabButton active={view === "find"} onClick={() => setView("find")}>
-            Find
+            <PersianText text={"Find"} />
           </TabButton>
         </div>
       </div>
@@ -192,21 +196,21 @@ function Body({
       ) : (
         <div className="flex-1 overflow-y-auto p-2">
           {contacts.isLoading ? (
-            <p className="px-3 py-10 text-center text-sm text-fog">Loading contacts…</p>
+            <p className="px-3 py-10 text-center text-sm text-fog"><PersianText text={"Loading contacts…"} /></p>
           ) : list.length === 0 ? (
             <div className="flex flex-col items-center px-6 py-10 text-center">
               <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-accent/15 to-accent/5 text-accent">
                 <UserPlusGlyph />
               </div>
-              <p className="text-[15px] font-medium text-ink">No saved contacts yet</p>
+              <p className="text-[15px] font-medium text-ink"><PersianText text={"No saved contacts yet"} /></p>
               <p className="mt-1 text-sm text-fog">
-                Find people and add them, or import your address book to match who&apos;s already on MatChat.
+                <PersianText text={"Find people and add them, or import your address book to match who's already on MatChat."} />
               </p>
               <button
                 onClick={() => setView("find")}
                 className="mc-press mt-4 rounded-full bg-gradient-to-r from-accent to-accent-strong px-5 py-2 text-sm font-semibold text-white shadow-md hover:shadow-lg"
               >
-                Add contacts
+                <PersianText text={"Add contacts"} />
               </button>
             </div>
           ) : (
@@ -214,19 +218,19 @@ function Body({
               {editorContact && (
                 <div className="mx-2 mb-2 rounded-2xl border border-accent/40 bg-panel-2 p-3">
                   <div className="mb-2 flex items-center justify-between">
-                    <p className="text-sm font-semibold text-ink">Edit {editorContact.nickname || userLabel(editorContact)}</p>
-                    <button onClick={() => setEditId(null)} className="text-xs text-fog hover:text-ink">Cancel</button>
+                    <p className="text-sm font-semibold text-ink"><PersianText text={"Edit"} /> {editorContact.nickname || userLabel(editorContact)}</p>
+                    <button onClick={() => setEditId(null)} className="text-xs text-fog hover:text-ink"><PersianText text={"Cancel"} /></button>
                   </div>
                   <input
                     value={editNick}
                     onChange={(e) => setEditNick(e.target.value.slice(0, 64))}
-                    placeholder="Nickname (shown instead of their name)"
+                    placeholder={translateStaticLabel("Nickname (shown instead of their name)")}
                     className="mc-input mb-2"
                   />
                   <input
                     value={editNote}
                     onChange={(e) => setEditNote(e.target.value.slice(0, 500))}
-                    placeholder="Private note"
+                    placeholder={translateStaticLabel("Private note")}
                     className="mc-input mb-2"
                   />
                   <button
@@ -234,7 +238,7 @@ function Body({
                     disabled={updateContact.isPending}
                     className="w-full rounded-lg bg-accent py-2 text-sm font-semibold text-white disabled:opacity-50"
                   >
-                    {updateContact.isPending ? "Saving…" : "Save"}
+                    {updateContact.isPending ? localizedUi("Saving…") : "Save"}
                   </button>
                 </div>
               )}
@@ -272,7 +276,7 @@ function Body({
                       <button
                         onClick={() => beginEdit(c)}
                         aria-label={`Edit ${userLabel(c)}`}
-                        title="Edit nickname / note"
+                        title={translateStaticLabel("Edit nickname / note")}
                         className="rounded-lg p-2 text-fog transition-colors hover:bg-hover-2 hover:text-ink"
                       >
                         <PencilGlyph />
@@ -281,7 +285,7 @@ function Body({
                         onClick={() => doMessage(c.userId)}
                         disabled={createChat.isPending}
                         aria-label={`Message ${userLabel(c)}`}
-                        title={c.chatId ? "Open chat" : "Start chat"}
+                        title={c.chatId ? localizedUi("Open chat") : localizedUi("Start chat")}
                         className="rounded-lg p-2 text-accent transition-colors hover:bg-accent/12 disabled:opacity-50"
                       >
                         <MessageGlyph />
@@ -290,7 +294,7 @@ function Body({
                         onClick={() => doRemove(c.userId)}
                         disabled={removeContact.isPending}
                         aria-label={`Remove ${userLabel(c)}`}
-                        title="Remove contact"
+                        title={translateStaticLabel("Remove contact")}
                         className="rounded-lg p-2 text-fog transition-colors hover:bg-danger/12 hover:text-danger disabled:opacity-50"
                       >
                         <TrashGlyph />
@@ -306,7 +310,7 @@ function Body({
       )}
 
       <p className="border-t border-line/60 px-4 py-2 text-center text-[11px] text-fog">
-        Saved contacts are just your bookmarks — they don&apos;t change who can see your last-seen.
+        <PersianText text={"Saved contacts are just your bookmarks — they don't change who can see your last-seen."} />
       </p>
     </div>
   );
@@ -337,6 +341,8 @@ function FindPeople({
   onPickFile: () => void;
   fileRef: React.RefObject<HTMLInputElement | null>;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const term = query.trim();
   return (
     <div className="flex min-h-[260px] flex-1 flex-col p-2">
@@ -346,17 +352,17 @@ function FindPeople({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            dir="auto" placeholder="Search by name or @username"
+            dir="auto" placeholder={translateStaticLabel("Search by name or @username")}
             autoFocus
             className="w-full bg-transparent text-[15px] text-ink placeholder:text-fog"
-            aria-label="Search people to add"
+            aria-label={translateStaticLabel("Search people to add")}
           />
         </label>
       </div>
 
       <div className="max-h-56 flex-1 overflow-y-auto">
         {tooShort ? (
-          <p className="px-3 py-3 text-sm text-fog">Keep typing — {MIN_SEARCH_QUERY}+ characters…</p>
+          <p className="px-3 py-3 text-sm text-fog"><PersianText text={"Keep typing —"} /> {MIN_SEARCH_QUERY}<PersianText text={"+ characters…"} /></p>
         ) : candidates.length > 0 ? (
           <ul>
             {candidates.map((u) => (
@@ -375,7 +381,7 @@ function FindPeople({
                     <span className="block truncate text-xs text-mist">@{u.username}</span>
                   </span>
                   <span className="rounded-full bg-accent px-3 py-1 text-xs font-semibold text-white shadow-sm transition-transform hover:scale-105">
-                    Add
+                    <PersianText text={"Add"} />
                   </span>
                 </button>
               </li>
@@ -383,13 +389,13 @@ function FindPeople({
           </ul>
         ) : term.length >= MIN_SEARCH_QUERY ? (
           searching ? (
-            <p className="px-3 py-3 text-sm text-fog">Searching…</p>
+            <p className="px-3 py-3 text-sm text-fog"><PersianText text={"Searching…"} /></p>
           ) : (
-            <p className="px-3 py-3 text-sm text-fog">No one else found. Everyone on MatChat already saved?</p>
+            <p className="px-3 py-3 text-sm text-fog"><PersianText text={"No one else found. Everyone on MatChat already saved?"} /></p>
           )
         ) : term.length === 0 ? (
           <p className="px-3 py-4 text-center text-sm text-fog">
-            Search for a MatChat account to add, or import your address book below.
+            <PersianText text={"Search for a MatChat account to add, or import your address book below."} />
           </p>
         ) : null}
       </div>
@@ -406,9 +412,9 @@ function FindPeople({
           </span>
           <span className="min-w-0 flex-1">
             <span className="block text-[14px] font-medium text-ink">
-              {importing ? "Importing…" : "Sync address book"}
+              {importing ? localizedUi("Importing…") : localizedUi("Sync address book")}
             </span>
-            <span className="block text-xs text-fog">Import a .vcf or .csv — we match the people on MatChat</span>
+            <span className="block text-xs text-fog"><PersianText text={"Import a .vcf or .csv — we match the people on MatChat"} /></span>
           </span>
         </button>
         <input

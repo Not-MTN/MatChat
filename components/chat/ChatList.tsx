@@ -1,4 +1,6 @@
 "use client";
+import { useT as usePersianText } from "@/lib/i18n";
+import { Trans } from "@/lib/i18n";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Reorder, useDragControls, type DragControls } from "framer-motion";
@@ -6,6 +8,7 @@ import type { ChatSummary } from "@/lib/chat-format";
 import { chatTitle, formatWhen, lastMessagePreview, presenceLabel, unreadBadge } from "@/lib/chat-format";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { Avatar } from "@/components/ui/Avatar";
+import { Modal } from "@/components/ui/Modal";
 import { usePrefs } from "@/components/providers";
 import { useLeaveChatList, useReorderPinnedChats, useUpdateChatFlags } from "@/lib/chat-queries";
 import { useChatActivityMap, activityLabel, type ActivityPerson } from "@/lib/use-typing";
@@ -109,6 +112,8 @@ export function ChatList({
   const reorderPinnedChats = useReorderPinnedChats();
   const leaveChat = useLeaveChatList();
   const [menu, setMenu] = useState<{ chat: ChatSummary; anchor: RectLike } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{ chat: ChatSummary; kind: "delete" | "folder" } | null>(null);
+  const [folderName, setFolderName] = useState("");
   /** The row that opened the menu, so focus can be handed back on close. */
   const menuOpener = useRef<HTMLElement | null>(null);
 
@@ -148,11 +153,7 @@ export function ChatList({
         // left untouched here and on the server.
         patchChat(chat, { muted: !chat.isMuted }, chat.isMuted ? "Unmuted" : "Muted");
       } else if (action === "delete") {
-        if (!confirm("Remove this chat from your list?")) return;
-        leaveChat.mutate(chat.id, {
-          onSuccess: () => toast.success("Chat removed"),
-          onError: (err) => toast.error((err as Error)?.message ?? "Couldn't remove this chat"),
-        });
+        setPendingAction({ chat, kind: "delete" });
       } else if (action === "archive") {
         patchChat(
           chat,
@@ -160,14 +161,11 @@ export function ChatList({
           chat.isArchived ? "Unarchived" : "Archived"
         );
       } else {
-        const current = chat.folder ?? "";
-        const next = window.prompt("Folder name (empty to clear)", current);
-        if (next == null) return;
-        const folder = next.trim() ? next.trim().slice(0, 40) : null;
-        patchChat(chat, { folder }, folder ? `Moved to ${folder}` : "Removed from folder");
+        setFolderName(chat.folder ?? "");
+        setPendingAction({ chat, kind: "folder" });
       }
     },
-    [patchChat, leaveChat]
+    [patchChat]
   );
 
   const commitPinnedOrder = useCallback(
@@ -187,8 +185,8 @@ export function ChatList({
             <path d="M21 11.5a8.38 8.38 0 0 1-9 8.4 9 9 0 0 1-3.6-.7L3 21l1.8-5.1a8.5 8.5 0 0 1-.8-3.7 8.38 8.38 0 0 1 8.4-9 8.38 8.38 0 0 1 8.6 8.3Z" />
           </svg>
         </span>
-        <p className="text-sm font-medium text-ink">No conversations yet</p>
-        <p className="text-[13px] text-fog">Tap the pencil above to message someone.</p>
+        <p className="text-sm font-medium text-ink"><Trans text={"No conversations yet"} /></p>
+        <p className="text-[13px] text-fog"><Trans text={"Tap the pencil above to message someone."} /></p>
       </div>
     );
   }
@@ -281,6 +279,43 @@ export function ChatList({
     </Popover>
   );
 
+  const actionDialog = (
+    <Modal open={!!pendingAction} onClose={() => setPendingAction(null)} size="sm">
+      {pendingAction?.kind === "delete" ? (
+        <div className="space-y-4 p-5">
+          <h2 className="text-lg font-semibold text-ink"><Trans text={"Remove chat?"} /></h2>
+          <p className="text-sm text-fog"><Trans text={"Remove this chat from your list?"} /></p>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="rounded-xl px-4 py-2 text-ink hover:bg-hover-2" onClick={() => setPendingAction(null)}><Trans text={"Cancel"} /></button>
+            <button type="button" className="rounded-xl bg-danger px-4 py-2 text-white" onClick={() => {
+              const id = pendingAction.chat.id;
+              setPendingAction(null);
+              leaveChat.mutate(id, {
+                onSuccess: () => toast.success("Chat removed"),
+                onError: (err) => toast.error((err as Error)?.message ?? "Couldn't remove this chat"),
+              });
+            }}><Trans text={"Remove"} /></button>
+          </div>
+        </div>
+      ) : pendingAction?.kind === "folder" ? (
+        <form className="space-y-4 p-5" onSubmit={(event) => {
+          event.preventDefault();
+          const folder = folderName.trim().slice(0, 40) || null;
+          patchChat(pendingAction.chat, { folder }, folder ? `Moved to ${folder}` : "Removed from folder");
+          setPendingAction(null);
+        }}>
+          <h2 className="text-lg font-semibold text-ink"><Trans text={"Move to folder"} /></h2>
+          <label className="block text-sm text-fog" htmlFor="chat-folder-name"><Trans text={"Folder name (leave empty to clear)"} /></label>
+          <input id="chat-folder-name" className="w-full rounded-xl border border-line bg-elev px-3 py-2 text-ink" maxLength={40} value={folderName} onChange={(event) => setFolderName(event.target.value)} />
+          <div className="flex justify-end gap-2">
+            <button type="button" className="rounded-xl px-4 py-2 text-ink hover:bg-hover-2" onClick={() => setPendingAction(null)}><Trans text={"Cancel"} /></button>
+            <button type="submit" className="rounded-xl bg-accent px-4 py-2 text-white"><Trans text={"Save"} /></button>
+          </div>
+        </form>
+      ) : null}
+    </Modal>
+  );
+
   const windowedRows = (
     <>
       {/*
@@ -311,6 +346,7 @@ export function ChatList({
       <div className="pb-2" ref={hostRef}>
         {windowedRows}
         {actionsMenu}
+        {actionDialog}
       </div>
     );
   }
@@ -335,6 +371,7 @@ export function ChatList({
       <div className="pb-2" ref={hostRef}>
         {windowedRows}
         {actionsMenu}
+        {actionDialog}
       </div>
     </>
   );
@@ -827,8 +864,9 @@ function SwipeRow({
 }
 
 function PinnedGlyph() {
+  const translateStaticLabel = usePersianText();
   return (
-    <span className="flex h-5 items-center" aria-label="Pinned" role="img">
+    <span className="flex h-5 items-center" aria-label={translateStaticLabel("Pinned")} role="img">
       <svg
         className="h-3.5 w-3.5 text-fog"
         viewBox="0 0 24 24"
@@ -846,6 +884,7 @@ function PinnedGlyph() {
 }
 
 function MutedGlyph() {
+  const translateStaticLabel = usePersianText();
   return (
     <svg
       className="h-3.5 w-3.5 shrink-0 text-fog"
@@ -855,7 +894,7 @@ function MutedGlyph() {
       strokeWidth="1.9"
       strokeLinecap="round"
       strokeLinejoin="round"
-      aria-label="Muted"
+      aria-label={translateStaticLabel("Muted")}
       role="img"
     >
       <path d="M3 3l18 18" />
@@ -868,6 +907,7 @@ function MutedGlyph() {
 
 /** Padlock shown beside a secret chat's title, in the same muted style as mute. */
 function LockGlyph() {
+  const translateStaticLabel = usePersianText();
   return (
     <svg
       className="h-3.5 w-3.5 shrink-0 text-fog"
@@ -877,7 +917,7 @@ function LockGlyph() {
       strokeWidth="1.9"
       strokeLinecap="round"
       strokeLinejoin="round"
-      aria-label="Encrypted"
+      aria-label={translateStaticLabel("Encrypted")}
       role="img"
     >
       <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />

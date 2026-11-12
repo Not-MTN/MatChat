@@ -1,5 +1,6 @@
 "use client";
 
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useEffect, useState } from "react";
 import { ResendVerificationButton } from "@/components/auth/RecoveryForms";
 import { useRealtimeStatus } from "@/lib/realtime-client";
@@ -32,6 +33,7 @@ import { useRealtimeStatus } from "@/lib/realtime-client";
  * worse than no promise.
  */
 export function EmailVerificationNotice() {
+  const translateStaticLabel = usePersianText();
   const [state, setState] = useState<{ email: string | null; verified: boolean; canResend: boolean } | null>(
     null
   );
@@ -100,7 +102,7 @@ export function EmailVerificationNotice() {
           <>Add and confirm an email address so this account can be recovered.</>
         )}
         {!state.canResend && (
-          <span className="ms-1 text-mist">(This deployment has no email provider configured.)</span>
+          <span className="ms-1 text-mist"><PersianText text={"(This deployment has no email provider configured.)"} /></span>
         )}
       </span>
       {state.canResend && <ResendVerificationButton compact />}
@@ -108,9 +110,9 @@ export function EmailVerificationNotice() {
         type="button"
         onClick={() => setDismissed(true)}
         className="rounded-lg px-2 py-1 text-mist hover:bg-panel-2 hover:text-ink"
-        aria-label="Dismiss for now"
+        aria-label={translateStaticLabel("Dismiss for now")}
       >
-        Later
+        <PersianText text={"Later"} />
       </button>
     </div>
   );

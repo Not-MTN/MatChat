@@ -4,6 +4,7 @@ import { nextCookies } from "better-auth/next-js";
 import { passkey, getAuthenticatorName } from "@better-auth/passkey";
 import type { GenericEndpointContext } from "@better-auth/core";
 import { db } from "@/lib/db";
+import { accountIsActive } from "@/lib/moderation";
 import { users, sessions, accounts, verifications, passkeys } from "@/db/schema";
 import { authSecret, isBuildPhase } from "@/lib/secrets";
 import { sendEmail } from "@/lib/email";
@@ -379,6 +380,10 @@ export const auth = betterAuth({
   // (lib/auth-rate-limit.ts), which cannot collide unrelated users. Keep Better
   // Auth's disabled so it doesn't double-limit in production.
   rateLimit: { enabled: false },
+  databaseHooks: { session: { create: { before: async (session) => {
+    // A database failure is not permission to create a session.
+    try { return await accountIsActive(db, session.userId); } catch { return false; }
+  } } } },
   session: {
     expiresIn: 60 * 60 * 24 * 30,
     updateAge: 60 * 60 * 24,

@@ -1,5 +1,5 @@
 import type { NextConfig } from "next";
-import { PREVIEW_DEV_ORIGINS, extraDevOrigins } from "./lib/dev-origins";
+import { LOOPBACK_DEV_ORIGINS, PREVIEW_DEV_ORIGINS, extraDevOrigins } from "./lib/dev-origins";
 
 /**
  * Should THIS build contain the demo database?
@@ -35,6 +35,20 @@ const DEMO_BUILD =
 const ON_VERCEL = !!process.env.VERCEL;
 
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
+  async headers() {
+    return [{
+      source: "/:path*",
+      headers: [
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        // Browsers ignore HSTS over HTTP. Do not opt other subdomains in.
+        ...(process.env.NODE_ENV === "production"
+          ? [{ key: "Strict-Transport-Security", value: "max-age=31536000" }]
+          : []),
+      ],
+    }];
+  },
   // instrumentation.ts is supported by default in Next.js 16; no experimental
   // flag is needed (the old `instrumentationHook` key now warns).
 
@@ -48,7 +62,7 @@ const nextConfig: NextConfig = {
    * trust exactly the same hosts: the assets loading is not much use if the
    * sign-in POST they carry is then refused as an invalid origin.
    */
-  allowedDevOrigins: [...PREVIEW_DEV_ORIGINS, ...extraDevOrigins()],
+  allowedDevOrigins: [...PREVIEW_DEV_ORIGINS, ...LOOPBACK_DEV_ORIGINS, ...extraDevOrigins()],
 
   /**
    * Inlined at build time so `instrumentation.ts` can branch on a value the

@@ -35,6 +35,24 @@ export const PREVIEW_DEV_ORIGINS: readonly string[] = [
 ];
 
 /**
+ * This machine, by address instead of by name.
+ *
+ * `next dev` trusts `localhost` and the hostname it was started with (0.0.0.0
+ * for `npm run dev:demo`), and nothing else — so a page opened as
+ * http://127.0.0.1:3000 had every /_next chunk refused with a 403. The HTML
+ * arrived, nothing hydrated, and the login form submitted itself as a plain
+ * GET. That is not a rare way to reach a dev server: it is what `curl`-minded
+ * people type, what a machine whose `localhost` resolves to ::1 first needs,
+ * and it was the address the browser suite (playwright.config.ts) was pointed
+ * at, which is one reason that suite had never passed.
+ *
+ * Only next.config.ts reads this. lib/auth.ts already trusts
+ * http://127.0.0.1:3000 and :3001 by exact origin in development, which is the
+ * narrower statement and the right one for an API that accepts credentials.
+ */
+export const LOOPBACK_DEV_ORIGINS: readonly string[] = ["127.0.0.1"];
+
+/**
  * Extra patterns from MATCHAT_DEV_ORIGINS (comma-separated), for any other
  * tunnel (ngrok, Cloudflare, a LAN address). Kept separate from the list above
  * so the built-in preview host needs no environment variable at all.

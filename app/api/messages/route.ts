@@ -11,6 +11,7 @@ import {
   getMessageForUser,
   isParticipant,
   isSecretChat,
+  secretPeerDeviceIds,
   listMessages,
   resolveThreadRoot,
   listMessagesBefore,
@@ -19,11 +20,12 @@ import {
 } from "@/lib/queries";
 import { listMessagesQuerySchema, sendMessageSchema } from "@/lib/validation";
 import { forbidden, readBody, readQuery, requireUnlockedUser } from "@/lib/api";
-import { isSecretEnvelope } from "@/lib/secret-envelope";
+import { envelopeMissingDevices, isSecretEnvelope, SECRET_DEVICES_CHANGED } from "@/lib/secret-envelope";
 import { secretAttachmentViolation } from "@/lib/secret-attachment";
 import { MAX_MESSAGE_LENGTH, SECRET_MESSAGE_PREVIEW } from "@/lib/constants";
 import { notifyChat } from "@/lib/realtime";
 import { announceMessage } from "@/lib/send";
+import { songById, songToTrack } from "@/lib/music/catalog";
 import { authoritativeTrack, trackToSnapshot } from "@/lib/music/providers";
 import { assertAttachmentsReferenceable, markIntentsAttached, UploadError } from "@/lib/uploads";
 
@@ -153,7 +155,7 @@ export async function POST(req: NextRequest) {
     // Provider-reference music is somebody else's URL with no bytes to encrypt —
     // same policy as hosted stickers/GIFs. File-backed matchat music is allowed
     // through the existing uploadSecretFile sealing path (one audio attachment).
-    if (music && music.provider !== "matchat") {
+    if (music && (music.provider !== "matchat" || (attachments?.length ?? 0) === 0)) {
       return NextResponse.json(
         { error: "Secret chats can't send hosted music — send the file instead" },
         { status: 400 }
@@ -172,6 +174,45 @@ export async function POST(req: NextRequest) {
         { error: "Secret chats require end-to-end encrypted content" },
         { status: 400 }
       );
+    }
+    /*
+     * A one-to-one message has to be sealed for every device the other person
+     * has. The server cannot read the envelope, but it can read WHO it is for,
+     * and a sender working from a stale list — a tab open since before the other
+     * person moved to a new phone — would otherwise have every message stored
+     * and none of them readable where they are now being read.
+     *
+     * 409 rather than 400: nothing is wrong with the request, the list it was
+     * built from has moved on. The code is what the client acts on — it seals
+     * again for the current devices and resends — so the person sending never
+     * sees this unless that also fails.
+     */
+    const required = await secretPeerDeviceIds(db, chatId, user.id);
+    // Uploaded ciphertext cannot be resealed by retrying the caption. Refuse an
+    // outdated v4 marker separately so the user can reselect and encrypt the
+    // file for the new roster rather than sending an unreadable attachment.
+    if (required && attachments?.some((attachment) => {
+      const marker = attachment.enc;
+      return marker?.v === 4 && required.some((id) => !Object.prototype.hasOwnProperty.call(marker.k, id));
+    })) {
+      increment("secret.attachment_devices_changed");
+      return NextResponse.json({
+        error: "The recipient's devices changed. Remove the attachment, reopen the chat, and attach it again.",
+        code: "secret_attachment_devices_changed",
+      }, { status: 409 });
+    }
+    if (content) {
+      if (required && envelopeMissingDevices(content, required).length > 0) {
+        increment("secret.devices_changed");
+        return NextResponse.json(
+          {
+            error:
+              "The other person is using a device this message was not encrypted for. Reopen the chat and send it again.",
+            code: SECRET_DEVICES_CHANGED,
+          },
+          { status: 409 }
+        );
+      }
     }
   } else {
     if (content && content.length > MAX_MESSAGE_LENGTH) {
@@ -272,12 +313,13 @@ export async function POST(req: NextRequest) {
     type ?? (music ? "music" : attachments && attachments.length ? attachments[0].type : "text");
   if (music) {
     if (music.provider === "matchat") {
-      musicMetadata = {
-        music: {
-          ...music,
-          ...(music.listenInvite ? { listenInvite: true } : {}),
-        },
-      };
+      if ((attachments?.length ?? 0) === 0) {
+        const song = await songById(db, music.trackId);
+        if (!song) return NextResponse.json({ error: "That song is not in the catalog" }, { status: 400 });
+        musicMetadata = { music: { ...songToTrack(song), ...(music.listenInvite ? { listenInvite: true } : {}) } };
+      } else {
+        musicMetadata = { music: { ...music, ...(music.listenInvite ? { listenInvite: true } : {}) } };
+      }
       resolvedType = "music";
     } else {
       const authoritative = await authoritativeTrack(music.provider, music.trackId);
@@ -292,8 +334,8 @@ export async function POST(req: NextRequest) {
           provider: authoritative.provider,
           trackId: authoritative.trackId,
           ...trackToSnapshot(authoritative),
-          // Client intent only — not a capability claim. The bubble still plays
-          // locally; there is no shared transport to forge.
+          // The invitation is consent to offer a chat-scoped live session;
+          // recipients must opt in and the session endpoint rechecks membership.
           ...(music.listenInvite ? { listenInvite: true } : {}),
         },
       };

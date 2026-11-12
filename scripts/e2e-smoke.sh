@@ -17,6 +17,14 @@ for p in login register; do
   ck "/$p returns 200" "$([ "$code" = "200" ] && echo 0 || echo 1)"
 done
 
+section "Response security headers"
+for path in /login /api/health; do
+  headers=$(curl -s -D - -o /dev/null "$BASE$path" | tr -d '\r')
+  ck "$path prevents MIME sniffing" "$(printf '%s\n' "$headers" | grep -qi '^x-content-type-options: nosniff$' && echo 0 || echo 1)"
+  ck "$path limits cross-origin referrers" "$(printf '%s\n' "$headers" | grep -qi '^referrer-policy: strict-origin-when-cross-origin$' && echo 0 || echo 1)"
+  ck "$path does not advertise Next.js" "$(printf '%s\n' "$headers" | grep -qi '^x-powered-by:' && echo 1 || echo 0)"
+done
+
 section "Login: the preview origin, and a session that has ended"
 # The preview serves the app from a per-session host, https://<port>-<id>.e2b.app,
 # and that host is the Origin the browser sends with the sign-in POST. It was
@@ -106,6 +114,30 @@ ck "…and the page explains that the session ended" "$(printf '%s' "$DEAD_PAGE"
 DEAD_DEST=$(curl -s -o /dev/null -w '%{url_effective}' -L --max-redirs 5 -b "$DEAD" "$BASE/invite/abc123")
 ck "…and a deep link keeps its destination ($DEAD_DEST)" \
   "$(printf '%s' "$DEAD_DEST" | grep -q 'redirect=%2Finvite%2Fabc123' && echo 0 || echo 1)"
+
+# A visitor with NO cookie has no session that could have ended. The app shell
+# sends everyone it does not recognise through the expiry route, which cannot
+# tell "never signed in" from "signed out a moment ago" by the session alone —
+# so every first visit to "/" used to open on "Your session has ended — sign in
+# again". The notice is for a cookie that died, and only for that.
+FRESH=$(curl -s -L --max-redirs 5 -w '\n%{url_effective}' "$BASE/")
+FRESH_URL="${FRESH##*$'\n'}"
+ck "a first-time visitor lands on the plain login form ($FRESH_URL)" \
+  "$(printf '%s' "$FRESH_URL" | grep -Eq '/login$' && echo 0 || echo 1)"
+ck "…and is not told that a session ended" \
+  "$(printf '%s' "$FRESH" | grep -q 'Your session has ended' && echo 1 || echo 0)"
+
+# Behind a reverse proxy, a container or a tunnelled preview, the origin a Route
+# Handler sees is the address the server is LISTENING on. The expiry route used
+# to build an absolute Location from it, so "your session ended" sent the
+# browser to https://0.0.0.0:3000/login — a connection error with no way back,
+# on exactly the deployments that sit behind a proxy. A relative Location is
+# resolved by the browser against the address it actually used.
+PROXIED_LOC=$(curl -s -o /dev/null -D - -H 'Host: chat.product.example' -H 'X-Forwarded-Proto: https' \
+  -b "$DEAD" "$BASE/api/session/expire?redirect=%2Finvite%2Fabc123" | tr -d '\r' \
+  | awk 'tolower($1) == "location:" { print $2 }')
+ck "the expiry redirect is relative, so it survives a reverse proxy ($PROXIED_LOC)" \
+  "$([ "$PROXIED_LOC" = "/login?stale=1&redirect=%2Finvite%2Fabc123" ] && echo 0 || echo 1)"
 
 # The same dead cookie arriving at the SIGN-UP page — the bug report this section
 # grew a second half for. proxy.ts can only see that a cookie exists, so it sent

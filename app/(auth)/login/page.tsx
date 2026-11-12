@@ -1,9 +1,11 @@
 "use client";
 
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText } from "@/lib/i18n";
 import React, { use, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { describeAuthError, signIn } from "@/lib/auth-client";
+import { leaveAfterAuthChange } from "@/lib/auth-boundary";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
@@ -23,6 +25,7 @@ export default function LoginPage({
     stale?: string | string[];
   }>;
 }) {
+  const localizedUi = useUiText();
   const params = use(searchParams);
   // Where proxy.ts sent us from, and the one flag that page can set legitimately.
   const target = safeRedirectTarget(params.redirect);
@@ -36,7 +39,15 @@ export default function LoginPage({
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const router = useRouter();
+
+  /**
+   * Signed in: load the app as a NEW document rather than navigating inside
+   * this one. This tab may have just been used by another account, and an
+   * in-page navigation would paint their cached chats for whoever signed in
+   * (lib/auth-boundary.ts). The form is left disabled on purpose — the page is
+   * on its way out, and a second submit would only race the first.
+   */
+  const enterApp = () => leaveAfterAuthChange(target ?? "/");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -44,20 +55,19 @@ export default function LoginPage({
     setLoading(true);
     try {
       const result = await signIn.email({ email, password });
-      if (result.error) {
-        // Names the cause when the server sent one it understands (a rejected
-        // origin, a missing database, a limiter outage) — see describeAuthError.
-        setError(describeAuthError(result.error, "Login failed"));
-      } else {
+      if (!result.error) {
         // Login history is recorded server-side at the auth route, so a
         // sign-in is logged even when it does not come from this page.
-        router.push(target ?? "/");
+        enterApp();
+        return;
       }
+      // Names the cause when the server sent one it understands (a rejected
+      // origin, a missing database, a limiter outage) — see describeAuthError.
+      setError(describeAuthError(result.error, "Login failed"));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "An error occurred");
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   };
 
   /**
@@ -70,16 +80,15 @@ export default function LoginPage({
     setLoading(true);
     try {
       const result = await signIn.passkey();
-      if (result.error) {
-        setError(describeAuthError(result.error, "Passkey sign-in failed"));
-      } else {
-        router.push(target ?? "/");
+      if (!result.error) {
+        enterApp();
+        return;
       }
+      setError(describeAuthError(result.error, "Passkey sign-in failed"));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Passkey sign-in failed");
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   };
 
   // Conditional UI: when the browser supports passkey autofill, ask for the
@@ -96,7 +105,7 @@ export default function LoginPage({
       const available = await Promise.resolve(pc.isConditionalMediationAvailable());
       if (!available || cancelled) return;
       void signIn.passkey({ autoFill: true }).then((result) => {
-        if (!cancelled && !result.error) router.push(target ?? "/");
+        if (!cancelled && !result.error) leaveAfterAuthChange(target ?? "/");
       }).catch(() => {
         // Aborted or unavailable — the email path is still right there.
       });
@@ -104,14 +113,22 @@ export default function LoginPage({
     return () => {
       cancelled = true;
     };
-  }, [router, target]);
+  }, [target]);
 
   return (
     <AuthShell showDemo={demo}>
-      <h2 className="text-xl font-bold text-ink">Welcome back</h2>
-      <p className="mt-0.5 text-sm text-mist">Sign in to keep the conversation going.</p>
+      <h2 className="text-xl font-bold text-ink"><PersianText text={"Welcome back"} /></h2>
+      <p className="mt-0.5 text-sm text-mist"><PersianText text={"Sign in to keep the conversation going."} /></p>
 
-      <form onSubmit={handleSubmit} aria-busy={loading} className="mt-6 space-y-4">
+      {/*
+        method="post" is for the seconds BEFORE this page hydrates. A form with
+        no method submits as GET, so somebody who types fast and presses Enter
+        on a slow connection sent their password to /login?email=…&password=… —
+        into the address bar, the browser history and the server's access log.
+        handleSubmit prevents the native submit once React is attached; until
+        then a POST simply renders this page again and nothing is leaked.
+      */}
+      <form method="post" onSubmit={handleSubmit} aria-busy={loading} className="mt-6 space-y-4">
         {error && (
           <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
             {error}
@@ -119,12 +136,12 @@ export default function LoginPage({
         )}
         {justReset && !error && (
           <div role="status" className="rounded-xl border border-accent/25 bg-accent/10 px-3 py-2.5 text-sm text-ink">
-            Password changed. Sign in with the new one — every other device was signed out.
+            <PersianText text={"Password changed. Sign in with the new one — every other device was signed out."} />
           </div>
         )}
         {sessionExpired && !justReset && !error && (
           <div role="status" className="rounded-xl border border-accent/25 bg-accent/10 px-3 py-2.5 text-sm text-ink">
-            Your session has ended — sign in again and you will land where you left off.
+            <PersianText text={"Your session has ended — sign in again and you will land where you left off."} />
           </div>
         )}
 
@@ -166,7 +183,7 @@ export default function LoginPage({
             }}
             className="w-full rounded-xl bg-panel-2 py-2.5 text-center text-sm font-medium text-accent transition-colors hover:bg-elev"
           >
-            Fill in the demo account
+            <PersianText text={"Fill in the demo account"} />
           </button>
         )}
 
@@ -175,7 +192,7 @@ export default function LoginPage({
           disabled={loading}
           className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-all hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
         >
-          {loading ? "Signing in…" : "Sign in"}
+          {loading ? localizedUi("Signing in…") : "Sign in"}
         </button>
 
         <button
@@ -184,20 +201,20 @@ export default function LoginPage({
           disabled={loading}
           className="w-full rounded-xl border border-line bg-panel-2 py-3 text-[15px] font-semibold text-ink transition-colors hover:bg-elev disabled:opacity-60"
         >
-          Use a passkey
+          <PersianText text={"Use a passkey"} />
         </button>
       </form>
 
       <div className="mt-5 text-center">
         <Link href="/forgot-password" className="text-sm font-semibold text-accent hover:underline">
-          Forgot your password?
+          <PersianText text={"Forgot your password?"} />
         </Link>
       </div>
 
       <p className="mt-6 text-center text-sm text-mist">
-        Don&apos;t have an account?{" "}
+        <PersianText text={"Don't have an account?"} />{" "}
         <Link href="/register" className="font-semibold text-accent hover:underline">
-          Create one
+          <PersianText text={"Create one"} />
         </Link>
       </p>
     </AuthShell>

@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { toast } from "sonner";
 import {
@@ -39,6 +41,7 @@ function formatDuration(ms: number): string {
 
 /** Invite-link management for a group's moderators. */
 export function InviteLinks({ chatId, kind }: { chatId: string; kind: "group" | "channel" }) {
+  const localizedUi = useUiText();
   const isChannel = kind === "channel";
   const [open, setOpen] = useState(false);
   // Two hook pairs rather than one dynamic URL: each keeps its own cache key,
@@ -81,9 +84,9 @@ export function InviteLinks({ chatId, kind }: { chatId: string; kind: "group" | 
           <LinkGlyph />
         </span>
         <span className="flex-1">
-          <span className="block text-[15px] font-medium text-ink">Invite links</span>
+          <span className="block text-[15px] font-medium text-ink"><PersianText text={"Invite links"} /></span>
           <span className="block text-xs text-fog">
-            {isChannel ? "Share your channel with a link" : "Let people join without being added"}
+            {isChannel ? localizedUi("Share your channel with a link") : localizedUi("Let people join without being added")}
           </span>
         </span>
         <span className={`text-fog transition-transform ${open ? "rotate-90" : ""}`}>
@@ -94,11 +97,11 @@ export function InviteLinks({ chatId, kind }: { chatId: string; kind: "group" | 
       {open && (
         <div className="border-t border-line px-4 py-3">
           {invites.isLoading ? (
-            <p className="py-2 text-sm text-fog">Loading links…</p>
+            <p className="py-2 text-sm text-fog"><PersianText text={"Loading links…"} /></p>
           ) : invites.isError ? (
-            <p className="py-2 text-sm text-fog">Couldn&apos;t load invite links.</p>
+            <p className="py-2 text-sm text-fog"><PersianText text={"Couldn't load invite links."} /></p>
           ) : rows.length === 0 ? (
-            <p className="py-2 text-sm text-fog">No invite links yet.</p>
+            <p className="py-2 text-sm text-fog"><PersianText text={"No invite links yet."} /></p>
           ) : (
             <ul className="mb-3 space-y-2">
               {rows.map((invite) => (
@@ -118,7 +121,7 @@ export function InviteLinks({ chatId, kind }: { chatId: string; kind: "group" | 
                       disabled={revokeInvite.isPending}
                       className="rounded-lg px-2 py-1 text-xs font-semibold text-danger transition-colors hover:bg-danger/12 disabled:opacity-50"
                     >
-                      Revoke
+                      <PersianText text={"Revoke"} />
                     </button>
                   </div>
                   <p className="mt-0.5 text-[11px] text-fog">{inviteStatus(invite)}</p>
@@ -133,14 +136,14 @@ export function InviteLinks({ chatId, kind }: { chatId: string; kind: "group" | 
               disabled={createInvite.isPending}
               className="rounded-lg bg-accent px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
             >
-              {createInvite.isPending ? "Creating…" : "New link"}
+              {createInvite.isPending ? "Creating…" : localizedUi("New link")}
             </button>
             <button
               onClick={() => createInvite.mutate({ expiresInMinutes: 60 * 24, maxUses: 1 })}
               disabled={createInvite.isPending}
               className="rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-mist transition-colors hover:text-ink disabled:opacity-50"
             >
-              Single use, 24h
+              <PersianText text={"Single use, 24h"} />
             </button>
           </div>
         </div>

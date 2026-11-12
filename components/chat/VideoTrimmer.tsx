@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { formatDuration } from "./uploads";
 
@@ -48,6 +50,8 @@ export function VideoTrimmer({
   onSave: (blob: Blob, mime: string) => void;
   onError?: (message: string) => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [duration, setDuration] = useState(0);
   const [metaError, setMetaError] = useState(false);
@@ -323,10 +327,10 @@ export function VideoTrimmer({
           disabled={working}
           className="rounded-full px-3 py-1.5 text-sm font-semibold text-white/85 transition-colors hover:bg-white/10 disabled:opacity-40"
         >
-          Cancel
+          <PersianText text={"Cancel"} />
         </button>
         <span className="flex-1 truncate text-center text-sm font-semibold text-white/90">
-          Preview &amp; trim video
+          <PersianText text={"Preview & trim video"} />
         </span>
         <button
           type="button"
@@ -334,7 +338,7 @@ export function VideoTrimmer({
           disabled={!usable || !canReencode || working}
           className="rounded-full bg-accent px-4 py-1.5 text-sm font-bold transition-transform hover:scale-105 active:scale-95 disabled:opacity-40"
         >
-          {working ? "Trimming…" : "Save trim"}
+          {working ? localizedUi("Trimming…") : localizedUi("Save trim")}
         </button>
       </div>
 
@@ -353,17 +357,17 @@ export function VideoTrimmer({
         {!usable ? (
           <p className="max-w-sm text-center text-sm text-danger">
             {metaError
-              ? "This video couldn't be read, so it can't be previewed or trimmed."
-              : "Reading video…"}
+              ? localizedUi("This video couldn't be read, so it can't be previewed or trimmed.")
+              : localizedUi("Reading video…")}
           </p>
         ) : (
           <>
             <div className="w-full max-w-3xl rounded-2xl border border-white/10 bg-white/5 p-4">
               <div className="mb-1 flex items-center justify-between text-xs text-white/60">
-                <span>Trim to the good part</span>
+                <span><PersianText text={"Trim to the good part"} /></span>
                 <span className="tabular-nums">
                   {formatDuration((trim.end - trim.start) * 1000)} kept ·{" "}
-                  {formatDuration(duration * 1000)} total
+                  {formatDuration(duration * 1000)} <PersianText text={"total"} />
                 </span>
               </div>
 
@@ -381,7 +385,7 @@ export function VideoTrimmer({
               <div className="grid gap-2 sm:grid-cols-2">
                 <label className="block">
                   <span className="mb-0.5 flex items-center justify-between text-[11px] text-white/60">
-                    <span>Start</span>
+                    <span><PersianText text={"Start"} /></span>
                     <span className="tabular-nums">{formatDuration(trim.start * 1000)}</span>
                   </span>
                   <input
@@ -391,13 +395,13 @@ export function VideoTrimmer({
                     step={0.05}
                     value={trim.start}
                     onChange={(e) => setStart(Number(e.target.value))}
-                    aria-label="Trim start"
+                    aria-label={translateStaticLabel("Trim start")}
                     className="w-full"
                   />
                 </label>
                 <label className="block">
                   <span className="mb-0.5 flex items-center justify-between text-[11px] text-white/60">
-                    <span>End</span>
+                    <span><PersianText text={"End"} /></span>
                     <span className="tabular-nums">{formatDuration(trim.end * 1000)}</span>
                   </span>
                   <input
@@ -407,7 +411,7 @@ export function VideoTrimmer({
                     step={0.05}
                     value={trim.end}
                     onChange={(e) => setEnd(Number(e.target.value))}
-                    aria-label="Trim end"
+                    aria-label={translateStaticLabel("Trim end")}
                     className="w-full"
                   />
                 </label>
@@ -419,14 +423,14 @@ export function VideoTrimmer({
                   onClick={previewSegment}
                   className="rounded-full bg-white/15 px-4 py-1.5 text-sm font-semibold transition-colors hover:bg-white/25"
                 >
-                  {playing && previewing ? "Pause segment" : "▶ Play segment"}
+                  {playing && previewing ? localizedUi("Pause segment") : localizedUi("▶ Play segment")}
                 </button>
                 <button
                   type="button"
                   onClick={playWhole}
                   className="rounded-full bg-white/15 px-4 py-1.5 text-sm font-semibold transition-colors hover:bg-white/25"
                 >
-                  {playing && !previewing ? "Pause" : "Play whole clip"}
+                  {playing && !previewing ? "Pause" : localizedUi("Play whole clip")}
                 </button>
                 <button
                   type="button"
@@ -437,25 +441,23 @@ export function VideoTrimmer({
                   }}
                   className="rounded-full bg-white/10 px-4 py-1.5 text-sm font-semibold text-white/70 transition-colors hover:bg-white/20"
                 >
-                  Reset
+                  <PersianText text={"Reset"} />
                 </button>
                 {!canReencode && (
                   <span className="text-xs text-danger">
-                    Your browser can&apos;t re-encode video, so trimming is disabled here
-                    (preview still works).
+                    <PersianText text={"Your browser can't re-encode video, so trimming is disabled here (preview still works)."} />
                   </span>
                 )}
                 {previewing && (
                   <span className="ms-auto text-xs text-white/50">
-                    Watching your trimmed segment — Save trim when it looks right.
+                    <PersianText text={"Watching your trimmed segment — Save trim when it looks right."} />
                   </span>
                 )}
               </div>
             </div>
 
             <p className="max-w-xl text-center text-xs text-white/45">
-              The original file is untouched until you save. The trimmed clip is
-              re-encoded in your browser and sent like any other video.
+              <PersianText text={"The original file is untouched until you save. The trimmed clip is re-encoded in your browser and sent like any other video."} />
             </p>
           </>
         )}

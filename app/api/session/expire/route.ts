@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies, headers } from "next/headers";
 import { auth } from "@/lib/auth";
+import { db } from "@/lib/db";
+import { accountIsActive } from "@/lib/moderation";
 import { looksLikeSessionCookie } from "@/lib/auth-proxy";
 import { enterRequestScope, logger } from "@/lib/log";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
@@ -39,7 +41,9 @@ import { safeRedirectTarget } from "@/lib/safe-redirect";
  * the session is valid, and nothing when the check itself failed. So:
  *
  *   • a valid session   → cookies untouched, visitor sent on their way;
- *   • no session at all → cookies cleared (they were already worthless);
+ *   • no cookie at all  → nothing to clear and nothing ended: a plain auth
+ *                         screen, with no "your session has ended" notice;
+ *   • a dead cookie     → cookies cleared (they were already worthless);
  *   • the check threw   → cookies untouched. A database blip must not sign
  *                         everybody out; that is a stricter rule than the one
  *                         the app shell applies, because the shell only
@@ -78,6 +82,33 @@ const NO_STORE = {
   "cache-control": "private, no-cache, no-store, max-age=0, must-revalidate",
   pragma: "no-cache",
 } as const;
+
+/**
+ * Redirect to a path on THIS site, with a relative `Location`.
+ *
+ * `NextResponse.redirect` only accepts an absolute URL, and the obvious way to
+ * build one — `new URL(to, request.nextUrl.origin)` — is wrong everywhere
+ * except on a platform that rewrites the request URL for us. In a Route
+ * Handler that origin is the address the SERVER is listening on, not the
+ * address the browser used: behind a reverse proxy, in a container, or on a
+ * tunnelled preview it is `http://0.0.0.0:3000` or `https://localhost:3000`,
+ * and this route answered `Location: https://0.0.0.0:3000/login?stale=1`. The
+ * browser followed it off the site. That turned "your session ended" — the one
+ * moment this route exists for — into a connection error with no way back.
+ *
+ * A relative reference (RFC 9110 §10.2.2) has no such failure mode: the
+ * browser resolves it against the URL it actually requested, whatever sits in
+ * between. Every caller passes a root-relative path — a literal auth screen or
+ * the output of safeRedirectTarget — so there is no host for anyone to
+ * influence; the guard below makes that a property of this function rather
+ * than of its callers.
+ */
+function redirectTo(path: string): NextResponse {
+  // One leading slash, and not a second slash OR backslash after it: browsers
+  // read `/\host` as `//host`, which is another site.
+  const location = /^\/(?![/\\])/.test(path) ? path : "/";
+  return new NextResponse(null, { status: 307, headers: { ...NO_STORE, location } });
+}
 
 /** Drop every cookie that looks like one of our session cookies. */
 async function clearSessionCookies(request: NextRequest): Promise<number> {
@@ -123,6 +154,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   let checked = false;
   try {
     session = await auth.api.getSession({ headers: await headers() });
+    if (session && !(await accountIsActive(db, session.user.id))) session = null;
     checked = true;
   } catch (err) {
     // A database that cannot be reached is NOT evidence that the session is
@@ -138,7 +170,19 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     // form, and bouncing them back at it would start a redirect loop with
     // proxy.ts, which is what sent them here.
     const to = target && !screen ? target : "/";
-    return NextResponse.redirect(new URL(to, request.nextUrl.origin), { headers: NO_STORE });
+    return redirectTo(to);
+  }
+
+  // A visitor who arrived with no session cookie has no session that could have
+  // ended. This is every first visit to "/": the app shell sends anyone it does
+  // not recognise through here, and it cannot tell "never signed in" from
+  // "signed out a moment ago". Telling a newcomer "Your session has ended —
+  // sign in again" on the first page they ever see is simply untrue, and the
+  // `stale=1` loop-breaker below is not needed for them either: proxy.ts only
+  // bounces a request off the auth screens when it carries a cookie.
+  if (!request.cookies.getAll().some((cookie) => looksLikeSessionCookie(cookie.name))) {
+    if (screen !== null) return redirectTo(screen);
+    return redirectTo(target && target !== "/" ? `/login?redirect=${encodeURIComponent(target)}` : "/login");
   }
 
   const cleared = checked ? await clearSessionCookies(request) : 0;
@@ -164,5 +208,5 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     screen === null
       ? `/login?stale=1${target ? `&redirect=${encodeURIComponent(target)}` : ""}`
       : `${screen}?stale=1`;
-  return NextResponse.redirect(new URL(to, request.nextUrl.origin), { headers: NO_STORE });
+  return redirectTo(to);
 }

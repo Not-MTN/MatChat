@@ -198,7 +198,10 @@ async function presignBlob(
   const blob = await import("@vercel/blob");
   // The store the key belongs to decides the access mode — every store was
   // created independently, so BLOB_ACCESS never applies to any other one.
-  const access = storeAccessEnv(store) === "private" ? "private" : "public";
+  // Never default an unknown store to public: Vercel's new stores can be
+  // private, and a public presign cannot upload to them. Operators using a
+  // public store must set its access mode explicitly.
+  const access = storeAccessEnv(store) === "public" ? "public" : "private";
   const allowed = params.allowedContentTypes?.length
     ? params.allowedContentTypes
     : [params.contentType];
@@ -368,7 +371,7 @@ async function readObjectPrefix(backend: DirectBackend, key: string, bytes: numb
       if (!configured) return null;
       const auth = blobCallAuth(configured);
       const blob = await import("@vercel/blob");
-      const access = storeAccessEnv(storeRefForKey(key)) === "private" ? "private" : "public";
+      const access = storeAccessEnv(storeRefForKey(key)) === "public" ? "public" : "private";
       const issued = await blob.issueSignedToken({
         ...auth,
         pathname: key,

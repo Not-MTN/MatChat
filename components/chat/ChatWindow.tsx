@@ -1,4 +1,6 @@
 "use client";
+import { Trans, useT } from "@/lib/i18n";
+import { ReportDialog } from "@/components/chat/ReportForm";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
@@ -85,6 +87,8 @@ import { usePrefs } from "@/components/providers";
 import { type UploadMeta } from "./uploads";
 import { useChatUploads } from "./use-chat-uploads";
 import { useTimedOpen } from "./use-timed-open";
+import { useComposerFocusRequest } from "./use-composer-focus-request";
+import { useComposerState } from "./use-composer-state";
 import { useComposerAutogrow } from "./use-composer-autogrow";
 import { useRecorderHold } from "./use-recorder-hold";
 import { establishSecretSession, encryptSecretText } from "@/lib/secret-chat";
@@ -137,8 +141,8 @@ export function ChatWindow({
   /** Scroll position captured before older rows are prepended. */
   const pendingAnchor = useRef<{ height: number; top: number } | null>(null);
   const { data: me } = useMe();
+  const t = useT();
   const { prefs } = usePrefs();
-
   // Who optimistic (not-yet-sent) rows belong to, so they render on your side of
   // the thread immediately instead of appearing incoming for a moment.
   const sender = useMemo<SenderInfo | null>(() => {
@@ -166,10 +170,8 @@ export function ChatWindow({
     messages
   );
 
-  const [draft, setDraft] = useState("");
-  /** Uploaded-but-unsent attachments: staged in the composer and in the draft. */
-  const [draftAttachments, setDraftAttachments] = useState<UploadMeta[]>([]);
-  const [replyTo, setReplyTo] = useState<MessageRow | null>(null);
+  const { draft, setDraft, draftAttachments, setDraftAttachments, replyTo, setReplyTo,
+    editing, setEditing, secretTimer, setSecretTimer } = useComposerState(chatId);
   // Persist the draft across tabs/devices (load on chat change, debounced
   // autosave, flush on leave) without changing the composer's own state shape.
   // The snapshot is the whole composer state — text, quote, staged uploads — so a
@@ -202,7 +204,7 @@ export function ChatWindow({
         setReplyTo(null);
       }
     },
-    [loadContext]
+    [loadContext, setDraft, setDraftAttachments, setReplyTo]
   );
   // Secret chats never autosave drafts: a draft is stored as plaintext on the
   // server, and a secret chat's plaintext must not leave this device. Passing
@@ -226,16 +228,8 @@ export function ChatWindow({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
   const attachBtnRef = useRef<HTMLButtonElement>(null);
-  // Answering from a notification: the thread has just opened and the next thing
-  // that happens should be typing, so the caret goes in the composer. Deferred a
-  // frame because the textarea is not mounted yet on the render this fires in.
-  const lastFocusToken = useRef(focusComposerToken);
-  useEffect(() => {
-    if (focusComposerToken === lastFocusToken.current) return;
-    lastFocusToken.current = focusComposerToken;
-    const id = window.setTimeout(() => inputRef.current?.focus(), 0);
-    return () => window.clearTimeout(id);
-  }, [focusComposerToken]);
+  // Answering from a notification: the caret goes in the composer (the hook explains when).
+  useComposerFocusRequest(focusComposerToken, inputRef);
   /**
    * Self-destruct timer for the next message in a SECRET chat, in seconds, or
    * null for a message that stays.
@@ -245,8 +239,6 @@ export function ChatWindow({
    * only honest here — in an ordinary chat the text is stored in the clear, so a
    * countdown would be theatre, and the send route refuses it.
    */
-  const [secretTimer, setSecretTimer] = useState<number | null>(null);
-  const [editing, setEditing] = useState<MessageRow | null>(null);
 
   const [atBottom, setAtBottom] = useState(true);
   /** Messages queued for the "forward to…" picker. */
@@ -369,7 +361,7 @@ export function ChatWindow({
       setMentionIndex(0);
       inputRef.current?.focus();
     },
-    []
+    [setDraft]
   );
 
   const {
@@ -532,7 +524,7 @@ export function ChatWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [clearHighlight, closeAllPopovers]);
+  }, [clearHighlight, closeAllPopovers, setEditing, setReplyTo]);
 
   /**
    * Pull in older history when the user scrolls near the top, keeping their
@@ -779,7 +771,7 @@ export function ChatWindow({
     setEditing(null);
     setReplyTo(message);
     inputRef.current?.focus();
-  }, [closeAllPopovers]);
+  }, [closeAllPopovers, setEditing, setReplyTo]);
 
   // Stable handlers for the (memoised) message list: the draft lives in this
   // component's state, so every keystroke re-renders ChatWindow, and an inline
@@ -796,7 +788,7 @@ export function ChatWindow({
     setEditing(message);
     setDraft(message.content ?? "");
     inputRef.current?.focus();
-  }, [closeAllPopovers]);
+  }, [closeAllPopovers, setDraft, setEditing, setReplyTo]);
 
   const clearComposerMode = () => {
     closeAllPopovers();
@@ -916,7 +908,7 @@ export function ChatWindow({
         }
       );
     },
-    [sendMessage, postMessageToChat, replyTo, closeAllPopovers, stickToBottom, isSecret, isSecretGroup, chatId]
+    [sendMessage, postMessageToChat, replyTo, closeAllPopovers, stickToBottom, isSecret, isSecretGroup, chatId, setDraft, setEditing, setReplyTo]
   );
 
   const { sendSticker, sendGif, sendMusicTrack } = useComposerMediaSend({
@@ -1224,6 +1216,7 @@ export function ChatWindow({
     });
   }, [discardMessage, sendMessageMutate, messages, isSecret, isSecretGroup, chatId]);
 
+  const [reportMessage, setReportMessage] = useState<{ id: string; chatId: string } | null>(null);
   const moreMessage = moreFor ? messages.find((m) => m.id === moreFor) ?? null : null;
   const moreMsgDeleted = moreMessage?.deletedAt ? true : false;
 
@@ -1287,7 +1280,7 @@ export function ChatWindow({
       {/* Bulk-selection bar, replacing the pinned banner while it is active. */}
       {selectable && (
         <div className="flex items-center gap-2 border-b border-line/60 bg-panel/80 px-3 py-1.5 backdrop-blur-2xl sm:px-6">
-          <IconButton label="Cancel selection" onClick={clearSelection}>
+          <IconButton label={t("Cancel selection")} onClick={clearSelection}>
             <XMini />
           </IconButton>
           <span className="flex-1 text-[13px] font-semibold text-ink">
@@ -1297,14 +1290,14 @@ export function ChatWindow({
             onClick={copySelected}
             className="rounded-full px-3 py-1.5 text-[13px] font-semibold text-mist transition hover:text-ink"
           >
-            Copy
+            <Trans text={"Copy"} />
           </button>
           {!isSecret && (
             <button
               onClick={startBulkForward}
               className="rounded-full bg-accent px-3 py-1.5 text-[13px] font-semibold text-white transition hover:brightness-110"
             >
-              Forward
+              <Trans text={"Forward"} />
             </button>
           )}
           {canDeleteSelected && (
@@ -1312,7 +1305,7 @@ export function ChatWindow({
               onClick={deleteSelected}
               className="rounded-full px-3 py-1.5 text-[13px] font-semibold text-danger transition hover:brightness-110"
             >
-              Delete
+              <Trans text={"Delete"} />
             </button>
           )}
         </div>
@@ -1340,7 +1333,7 @@ export function ChatWindow({
             {loadingOlder ? (
               <span className="flex items-center gap-2 text-[13px] text-mist">
                 <Dots />
-                <span className="sr-only">Loading earlier messages</span>
+                <span className="sr-only"><Trans text={"Loading earlier messages"} /></span>
               </span>
             ) : (
               <button
@@ -1348,7 +1341,7 @@ export function ChatWindow({
                 onClick={() => void fetchOlder()}
                 className="rounded-full bg-panel-2 px-3 py-1.5 text-[13px] text-mist transition hover:text-ink"
               >
-                Load earlier messages
+                <Trans text={"Load earlier messages"} />
               </button>
             )}
           </div>
@@ -1428,7 +1421,7 @@ export function ChatWindow({
           quick={QUICK_REACTIONS}
           recentKind="reaction"
           bodyHeight="min(52vh, 420px)"
-          placeholder="Search emoji"
+          placeholder={t("Search emoji")}
         />
       </Popover>
 
@@ -1450,7 +1443,7 @@ export function ChatWindow({
           {moreMessage && (
             <MenuGroup>
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
-                Reply
+                <Trans text={"Reply"} />
               </MenuItem>
               {/* Timed media is unforwardable (the server refuses it too) and
                   its caption is part of the sealed content — neither action is
@@ -1464,7 +1457,7 @@ export function ChatWindow({
                     if (moreMessage) setForwarding([moreMessage]);
                   }}
                 >
-                  Forward
+                  <Trans text={"Forward"} />
                 </MenuItem>
               )}
               {!moreMsgDeleted && (moreMessage.timedSeconds || isSecret) && (
@@ -1477,7 +1470,7 @@ export function ChatWindow({
               )}
               {!moreMsgDeleted && moreMessage.content && !moreMessage.timedSeconds && (
                 <MenuItem icon={<CopyIcon />} onClick={() => moreMessage && copyMessage(moreMessage)}>
-                  Copy text
+                  <Trans text={"Copy text"} />
                 </MenuItem>
               )}
               {!moreMsgDeleted && moreMessage.content && !!moreMessage.editedAt && !moreMessage.timedSeconds && (
@@ -1488,7 +1481,7 @@ export function ChatWindow({
                     if (moreMessage) setEditHistoryFor(moreMessage);
                   }}
                 >
-                  Edit history
+                  <Trans text={"Edit history"} />
                 </MenuItem>
               )}
               {!moreMsgDeleted && (
@@ -1500,7 +1493,7 @@ export function ChatWindow({
                     if (id) selectOnly(id);
                   }}
                 >
-                  Select
+                  <Trans text={"Select"} />
                 </MenuItem>
               )}
               {canPin && !moreMsgDeleted && (
@@ -1511,14 +1504,20 @@ export function ChatWindow({
                   {moreMessage.pinnedAt ? "Unpin" : "Pin"}
                 </MenuItem>
               )}
+              {!moreMsgDeleted && !moreMessage.timedSeconds && !moreMessage.pending && moreMessage.senderId !== currentUserId && (
+                <MenuItem icon={<span aria-hidden="true">⚑</span>} danger onClick={() => {
+                  setReportMessage({ id: moreMessage.id, chatId });
+                  closeAllPopovers();
+                }}><Trans text={"Report message"} /></MenuItem>
+              )}
               {moreMessage.senderId === currentUserId && !moreMsgDeleted && !isSecret && (
                 <MenuItem icon={<EditIcon />} onClick={() => moreMessage && startEdit(moreMessage)}>
-                  Edit
+                  <Trans text={"Edit"} />
                 </MenuItem>
               )}
               {moreMessage.senderId === currentUserId && !moreMsgDeleted && (
                 <MenuItem icon={<TrashIcon />} danger onClick={() => moreMessage && requestDelete(moreMessage)}>
-                  Delete
+                  <Trans text={"Delete"} />
                 </MenuItem>
               )}
             </MenuGroup>
@@ -1526,11 +1525,13 @@ export function ChatWindow({
         </div>
       </Popover>
 
+      <ReportDialog targetId={reportMessage?.chatId === chatId ? reportMessage.id : null} onClose={() => setReportMessage(null)} />
+
       {/* Drag-and-drop target hint */}
       {dragging && !readOnlyChannel && (
         <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-md">
           <span className="rounded-full bg-panel/90 px-5 py-2.5 text-[14px] font-semibold text-ink shadow-modal backdrop-blur-xl">
-            Drop files to attach
+            <Trans text={"Drop files to attach"} />
           </span>
         </div>
       )}
@@ -1618,7 +1619,7 @@ export function ChatWindow({
       {!atBottom && hasVisibleMessages && (
         <button
           onClick={stickToBottom}
-          aria-label="Jump to latest message"
+          aria-label={t("Jump to latest message")}
           className="abs-center-x absolute z-10 flex h-10 w-10 items-center justify-center rounded-full border border-line/60 bg-panel/90 text-mist shadow-lg backdrop-blur-xl transition-all hover:text-ink hover:shadow-xl hover:scale-105 active:scale-95"
           style={{ bottom: "96px" }}
         >
@@ -1641,9 +1642,9 @@ export function ChatWindow({
       {readOnlyChannel && (
         <div className="relative z-10 mx-3 mb-3 flex items-center gap-2.5 rounded-2xl border border-line bg-panel px-4 py-2.5 text-[13px] text-mist">
           <span className="shrink-0 rounded-md bg-accent/15 px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-accent">
-            Channel
+            <Trans text={"Channel"} />
           </span>
-          Only the owner can post — you can read and react.
+          <Trans text={"Only the owner can post — you can read and react."} />
         </div>
       )}
       {/* @mention autocomplete, anchored just above the composer. */}
@@ -1651,7 +1652,7 @@ export function ChatWindow({
         <div className="relative z-20 px-2 sm:px-4">
           <ul
             role="listbox"
-            aria-label="Mention someone"
+            aria-label={t("Mention someone")}
             className="mb-1 overflow-hidden rounded-2xl border border-line/60 bg-pop/90 shadow-pop backdrop-blur-2xl"
           >
             {mentionSuggestions.map((m, i) => (
@@ -1713,7 +1714,7 @@ export function ChatWindow({
 
         {replyTo || editing ? (
           <ComposerQuote
-            label={editing ? "Editing message" : "Replying"}
+            label={t(editing ? "Editing message" : "Replying")}
             message={editing ?? replyTo!}
             onCancel={clearComposerMode}
           />
@@ -1895,7 +1896,7 @@ export function ChatWindow({
             ref={attachBtnRef}
             onClick={toggleAttach}
             disabled={sendingMedia || !!recording}
-            aria-label="Attach and send files"
+            aria-label={t("Attach and send files")}
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
               attachOpen ? "bg-hover-2 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
             }`}
@@ -1963,9 +1964,9 @@ export function ChatWindow({
               }
             }}
             rows={1}
-            placeholder="Message"
+            placeholder={t("Message")}
             maxLength={MAX_MESSAGE_LENGTH}
-            aria-label="Message"
+            aria-label={t("Message")}
             className="mc-chat-text composer-field max-h-[132px] min-w-0 flex-1 resize-none self-center overflow-y-auto bg-transparent px-1 py-[9px] leading-snug text-ink placeholder:text-fog"
           />
 

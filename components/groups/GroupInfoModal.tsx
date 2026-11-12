@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { toast } from "sonner";
 import {
@@ -65,6 +67,8 @@ function Body({
   onLeft: (chatId: string) => void;
   onOpenProfile?: (userId: string) => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const { data: me } = useMe();
   const myId = me?.id ?? null;
 
@@ -212,17 +216,17 @@ function Body({
   return (
     <div className="flex max-h-[86vh] flex-col overflow-hidden rounded-2xl">
       <div className="flex items-center gap-3 border-b border-line/60 px-4 py-3">
-        <button onClick={onClose} aria-label="Close" className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink">
+        <button onClick={onClose} aria-label={translateStaticLabel("Close")} className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6" /></svg>
         </button>
-        <h2 className="text-[16px] font-bold text-ink">Group info</h2>
+        <h2 className="text-[16px] font-bold text-ink"><PersianText text={"Group info"} /></h2>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4">
         {detail.isLoading ? (
-          <div className="py-10 text-center text-sm text-fog">Loading group…</div>
+          <div className="py-10 text-center text-sm text-fog"><PersianText text={"Loading group…"} /></div>
         ) : detail.isError || !group ? (
-          <div className="py-10 text-center text-sm text-fog">This group isn&apos;t available anymore.</div>
+          <div className="py-10 text-center text-sm text-fog"><PersianText text={"This group isn't available anymore."} /></div>
         ) : (
           <>
             <div className="mb-5 flex flex-col items-center">
@@ -231,8 +235,8 @@ function Body({
                 {owner && (
                   <button
                     onClick={beginRename}
-                    title="Edit name"
-                    aria-label="Edit group name"
+                    title={translateStaticLabel("Edit name")}
+                    aria-label={translateStaticLabel("Edit group name")}
                     className="absolute -bottom-0 -end-0 flex h-8 w-8 items-center justify-center rounded-full border border-line bg-panel text-mist shadow transition-colors hover:text-ink"
                   >
                     <PencilGlyph />
@@ -251,10 +255,10 @@ function Body({
                   />
                   <div className="mt-2 flex justify-center gap-2">
                     <button onClick={() => setEditingName(false)} className="rounded-lg px-3 py-1.5 text-sm text-mist hover:bg-hover-2">
-                      Cancel
+                      <PersianText text={"Cancel"} />
                     </button>
                     <button onClick={saveRename} disabled={nameSaving || !nameDraft.trim()} className="rounded-lg bg-accent px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-50">
-                      {nameSaving ? "Saving…" : "Save"}
+                      {nameSaving ? localizedUi("Saving…") : "Save"}
                     </button>
                   </div>
                 </div>
@@ -262,7 +266,7 @@ function Body({
                 <>
                   <h2 className="mt-3 max-w-xs truncate text-center text-xl font-bold text-ink">{group.name}</h2>
                   <p className="text-[13px] text-mist">
-                    {group.members.length} {group.members.length === 1 ? "member" : "members"}
+                    {group.members.length} {group.members.length === 1 ? localizedUi("member") : localizedUi("members")}
                     {owner ? " · you're the owner" : myRole === "admin" ? " · admin" : myRole === "member" ? " · member" : ""}
                   </p>
                 </>
@@ -272,7 +276,7 @@ function Body({
             <section className="mb-5 rounded-2xl border border-line/60 bg-panel-2/80 px-4 py-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-[13px] font-semibold uppercase tracking-wide text-fog">
-                  Description
+                  <PersianText text={"Description"} />
                 </h3>
                 {canEdit && !editingDesc && (
                   <button
@@ -291,7 +295,7 @@ function Body({
                     onChange={(e) => setDescDraft(e.target.value.slice(0, MAX_GROUP_DESCRIPTION))}
                     rows={3}
                     autoFocus
-                    placeholder="What is this group about?"
+                    placeholder={translateStaticLabel("What is this group about?")}
                     className="mc-input w-full resize-none"
                   />
                   <div className="mt-1 flex items-center justify-between">
@@ -303,14 +307,14 @@ function Body({
                         onClick={() => setEditingDesc(false)}
                         className="rounded-lg px-3 py-1.5 text-sm text-mist hover:bg-hover-2"
                       >
-                        Cancel
+                        <PersianText text={"Cancel"} />
                       </button>
                       <button
                         onClick={saveDescription}
                         disabled={descSaving}
                         className="rounded-lg bg-accent px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
                       >
-                        {descSaving ? "Saving…" : "Save"}
+                        {descSaving ? localizedUi("Saving…") : "Save"}
                       </button>
                     </span>
                   </div>
@@ -318,7 +322,7 @@ function Body({
               ) : (
                 <p className="mt-1.5 whitespace-pre-wrap text-[14px] leading-relaxed text-mist">
                   {group.description || (
-                    <span className="text-fog">No description yet.</span>
+                    <span className="text-fog"><PersianText text={"No description yet."} /></span>
                   )}
                 </p>
               )}
@@ -327,7 +331,7 @@ function Body({
             {owner && (
               <section className="mb-5 overflow-hidden rounded-2xl border border-line/60 bg-panel-2/80">
                 <h3 className="px-4 pt-3 text-[13px] font-semibold uppercase tracking-wide text-fog">
-                  Permissions
+                  <PersianText text={"Permissions"} />
                 </h3>
                 <PermissionRow
                   label="Only admins can send messages"
@@ -358,8 +362,8 @@ function Body({
                     <AddGlyph />
                   </span>
                   <span className="flex-1">
-                    <span className="block text-[15px] font-medium text-ink">Add people</span>
-                    <span className="block text-xs text-fog">Invite others to this group</span>
+                    <span className="block text-[15px] font-medium text-ink"><PersianText text={"Add people"} /></span>
+                    <span className="block text-xs text-fog"><PersianText text={"Invite others to this group"} /></span>
                   </span>
                   <span className={`text-fog transition-transform ${addOpen ? "rotate-90" : ""}`}>
                     <svg className="rtl-mirror" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6" /></svg>
@@ -371,14 +375,14 @@ function Body({
                     <input
                       value={addQuery}
                       onChange={(e) => setAddQuery(e.target.value)}
-                      dir="auto" placeholder="Search people to add"
+                      dir="auto" placeholder={translateStaticLabel("Search people to add")}
                       autoFocus
                       className="mc-input mb-2"
                     />
                     {addQuery.trim().length > 0 && addQuery.trim().length < MIN_SEARCH_QUERY ? (
-                      <p className="px-1 py-1 text-xs text-fog">Keep typing…</p>
+                      <p className="px-1 py-1 text-xs text-fog"><PersianText text={"Keep typing…"} /></p>
                     ) : maxOthers <= 0 ? (
-                      <p className="px-1 py-1 text-xs text-fog">Group is full.</p>
+                      <p className="px-1 py-1 text-xs text-fog"><PersianText text={"Group is full."} /></p>
                     ) : candidates.length > 0 ? (
                       <ul className="max-h-48 overflow-y-auto">
                         {candidates.map((u) => (
@@ -389,22 +393,22 @@ function Body({
                                 <span className="block truncate text-sm text-ink">{userLabel(u)}</span>
                                 <span className="block truncate text-xs text-mist">@{u.username}</span>
                               </span>
-                              <span className="rounded-full bg-accent px-2.5 py-1 text-xs font-semibold text-white">Add</span>
+                              <span className="rounded-full bg-accent px-2.5 py-1 text-xs font-semibold text-white"><PersianText text={"Add"} /></span>
                             </button>
                           </li>
                         ))}
                       </ul>
                     ) : addQuery.trim().length >= MIN_SEARCH_QUERY ? (
-                      <p className="px-1 py-1 text-xs text-fog">No one new found.</p>
+                      <p className="px-1 py-1 text-xs text-fog"><PersianText text={"No one new found."} /></p>
                     ) : (
-                      <p className="px-1 py-1 text-xs text-fog">Type a name to search.</p>
+                      <p className="px-1 py-1 text-xs text-fog"><PersianText text={"Type a name to search."} /></p>
                     )}
                   </div>
                 )}
               </div>
             )}
 
-            <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Members</h3>
+            <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><PersianText text={"Members"} /></h3>
             <ul className="overflow-hidden rounded-2xl border border-line/60 bg-panel-2/80">
               {group.members.map((m) => {
                 const isMe = m.userId === myId;
@@ -425,7 +429,7 @@ function Body({
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-2">
                           <span className="truncate text-[14px] font-medium text-ink">{userLabel(m)}</span>
-                          {isMe && <span className="text-xs text-mist">(you)</span>}
+                          {isMe && <span className="text-xs text-mist"><PersianText text={"(you)"} /></span>}
                           {/*
                             Two different "owner"s meet in this row, which is exactly the
                             confusion the platform-role comment warns about: the amber chip
@@ -454,9 +458,9 @@ function Body({
                           onClick={() => doSetRole(m.userId, userLabel(m), "member")}
                           disabled={setRole.isPending}
                           className="rounded-lg px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/12 disabled:opacity-50"
-                          title="Remove admin"
+                          title={translateStaticLabel("Remove admin")}
                         >
-                          Demote
+                          <PersianText text={"Demote"} />
                         </button>
                       )}
                       {showRoleControls && m.role === "member" && (
@@ -464,9 +468,9 @@ function Body({
                           onClick={() => doSetRole(m.userId, userLabel(m), "admin")}
                           disabled={setRole.isPending}
                           className="rounded-lg px-2 py-1 text-xs font-semibold text-accent transition-colors hover:bg-accent/12 disabled:opacity-50"
-                          title="Make admin"
+                          title={translateStaticLabel("Make admin")}
                         >
-                          Make admin
+                          <PersianText text={"Make admin"} />
                         </button>
                       )}
                       {showRemove && (
@@ -475,7 +479,7 @@ function Body({
                           disabled={removeMember.isPending}
                           className="rounded-lg p-2 text-fog transition-colors hover:bg-danger/12 hover:text-danger disabled:opacity-50"
                           aria-label={`Remove ${userLabel(m)}`}
-                          title="Remove from group"
+                          title={translateStaticLabel("Remove from group")}
                         >
                           <TrashGlyph />
                         </button>
@@ -494,12 +498,12 @@ function Body({
                   confirmLeave ? "bg-danger text-white" : "border border-danger/40 text-danger hover:bg-danger/10"
                 }`}
               >
-                {removeMember.isPending ? "Leaving…" : confirmLeave ? "Confirm — leave group?" : "Leave group"}
+                {removeMember.isPending ? localizedUi("Leaving…") : confirmLeave ? localizedUi("Confirm — leave group?") : localizedUi("Leave group")}
               </button>
               <p className="mt-1.5 px-1 text-center text-xs text-fog">
                 {owner && group.members.length > 1
-                  ? "Leaving hands ownership to the next member."
-                  : "You'll stop seeing this group's messages."}
+                  ? localizedUi("Leaving hands ownership to the next member.")
+                  : localizedUi("You'll stop seeing this group's messages.")}
               </p>
             </div>
 
@@ -514,10 +518,10 @@ function Body({
                       : "border border-danger/40 text-danger hover:bg-danger/10"
                   }`}
                 >
-                  {deleteChat.isPending ? "Deleting…" : confirmDelete ? "Confirm — delete group for everyone?" : "Delete group"}
+                  {deleteChat.isPending ? localizedUi("Deleting…") : confirmDelete ? localizedUi("Confirm — delete group for everyone?") : localizedUi("Delete group")}
                 </button>
                 <p className="mt-1.5 px-1 text-center text-xs text-fog">
-                  This permanently deletes the group and all its messages.
+                  <PersianText text={"This permanently deletes the group and all its messages."} />
                 </p>
               </div>
             )}

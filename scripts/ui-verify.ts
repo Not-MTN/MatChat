@@ -37,6 +37,21 @@ Object.defineProperty(globalThis, "navigator", {
   configurable: true,
   writable: true,
 });
+// jsdom does not implement Web Locks. Model same-page serialization for these
+// component tests; real cross-tab behavior still needs a browser-level check.
+const lockTails = new Map<string, Promise<void>>();
+Object.defineProperty(dom.window.navigator, "locks", {
+  configurable: true,
+  value: {
+    request<T>(name: string, task: () => Promise<T>): Promise<T> {
+      const run = (lockTails.get(name) ?? Promise.resolve()).then(task);
+      const tail = run.then(() => {}, () => {});
+      lockTails.set(name, tail);
+      void tail.then(() => { if (lockTails.get(name) === tail) lockTails.delete(name); });
+      return run;
+    },
+  },
+});
 g.HTMLElement = dom.window.HTMLElement;
 g.HTMLInputElement = dom.window.HTMLInputElement;
 g.Element = dom.window.Element;
@@ -60,7 +75,7 @@ const section = (title: string) => console.log(`\n── ${title} ──`);
 
 async function main() {
   const React = (await import("react")).default;
-  const { act, useEffect } = await import("react");
+  const { act, useEffect, StrictMode } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { Popover } = await import("../components/chat/Popover");
   const { Providers } = await import("../components/providers");
@@ -532,6 +547,225 @@ async function main() {
       client.clear();
       g.EventSource = original;
     }
+
+  // ══ 4b. A STREAM THE BROWSER GAVE UP ON ══════════════════════════════════
+  /**
+   * EventSource retries a DROPPED connection by itself and never retries a
+   * REFUSED one: any answer that is not a 200 event stream moves it to CLOSED
+   * for good. Nothing used to act on that, so one refused request — the common
+   * one being the stream the login screen opened before there was a session —
+   * cost the tab its realtime until the next full page load, and every query
+   * sat on its fast fallback interval without a word on screen.
+   */
+  section("4b. Realtime: a refused stream is reopened, a dropped one is left to the browser");
+  {
+    type Handler = (ev: { data: string }) => void;
+    const made: Refusable[] = [];
+    class Refusable {
+      handlers = new Map<string, Handler[]>();
+      onerror: (() => void) | null = null;
+      readyState = 0;
+      closed = false;
+      constructor() {
+        made.push(this);
+      }
+      addEventListener(type: string, fn: Handler) {
+        const list = this.handlers.get(type) ?? [];
+        list.push(fn);
+        this.handlers.set(type, list);
+      }
+      close() {
+        this.closed = true;
+        this.readyState = 2;
+      }
+      fire(type: string, data: unknown) {
+        for (const fn of this.handlers.get(type) ?? []) fn({ data: JSON.stringify(data) });
+      }
+      /** What a browser does with a non-200 answer: CLOSED first, then `error`. */
+      refuse() {
+        this.readyState = 2;
+        this.onerror?.();
+      }
+      /** A dropped connection: the browser is already reconnecting. */
+      drop() {
+        this.readyState = 0;
+        this.onerror?.();
+      }
+    }
+    const originalSource = g.EventSource;
+    g.EventSource = Refusable;
+    (dom.window as unknown as Record<string, unknown>).EventSource = Refusable;
+    const { subscribeRealtime, isRealtimeLive, onRealtimeStatusChange } = await import("../lib/realtime-client");
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const setVisibility = (state: "visible" | "hidden") => {
+      Object.defineProperty(dom.window.document, "visibilityState", { value: state, configurable: true });
+      dom.window.document.dispatchEvent(new dom.window.Event("visibilitychange"));
+    };
+    // Longer than the first backoff window (0.5–1 s) can ever be.
+    const PAST_FIRST_BACKOFF = 1_150;
+
+    const statusFlips: boolean[] = [];
+    const offStatus = onRealtimeStatusChange(() => statusFlips.push(isRealtimeLive()));
+    const off = subscribeRealtime(() => {});
+    check(made.length === 1, "one subscriber, one EventSource");
+    made[0].fire("ready", { at: 1 });
+    check(isRealtimeLive() && statusFlips.at(-1) === true, "the ready frame marks the stream live, and status listeners hear it");
+
+    // A drop is the browser's to retry: replacing the source here would race it.
+    made[0].drop();
+    check(!isRealtimeLive(), "an error marks the stream not-live at once (queries fall back to fast polling)");
+    await wait(PAST_FIRST_BACKOFF);
+    check(made.length === 1 && !made[0].closed, "a DROPPED connection is left alone — the browser reconnects it");
+    made[0].fire("ready", { at: 2 });
+    check(isRealtimeLive(), "…and when it does, the same source goes live again");
+
+    // A refusal is final for that EventSource, so the module replaces it.
+    made[0].refuse();
+    check(made[0].closed && !isRealtimeLive(), "a REFUSED stream is closed rather than kept as a corpse");
+    check(made.length === 1, "…and is not reopened in the same tick (no hammering a server that just said no)");
+    await wait(PAST_FIRST_BACKOFF);
+    check(made.length === 2, "…it is replaced after a short backoff — realtime no longer waits for a page reload", String(made.length));
+    made[1].fire("ready", { at: 3 });
+    check(isRealtimeLive(), "the replacement goes live like any other");
+
+    // The network returning must not wait out a backoff.
+    made[1].refuse();
+    dom.window.dispatchEvent(new dom.window.Event("online"));
+    check(made.length === 3, "the network coming back reopens at once, without waiting for the timer", String(made.length));
+    await wait(PAST_FIRST_BACKOFF);
+    check(made.length === 3, "…and the timer that was pending does not open a second one", String(made.length));
+
+    // A tab nobody is looking at does not retry in the background.
+    setVisibility("hidden");
+    made[2].refuse();
+    await wait(2_300);
+    check(made.length === 3, "a hidden tab does not retry on its own", String(made.length));
+    setVisibility("visible");
+    check(made.length === 4, "…it reopens the moment the tab is looked at again", String(made.length));
+
+    // Leaving cancels whatever was pending.
+    made[3].refuse();
+    off();
+    await wait(PAST_FIRST_BACKOFF);
+    check(made.length === 4, "the last unsubscribe cancels a pending reopen (nothing reconnects for a page nobody mounted)", String(made.length));
+    offStatus();
+    g.EventSource = originalSource;
+  }
+
+  // ══ 4c. THE ACCOUNT BOUNDARY ════════════════════════════════════════════
+  /**
+   * Signing in and out used to be router.push(): the document survived, and so
+   * did the previous account's query cache. The next person to sign in on that
+   * tab was shown the previous account's chat list — and their messages, if a
+   * chat was opened — until their own requests came back. The rule now is that
+   * an account change replaces the document; these checks pin every door.
+   */
+  section("4c. Account boundary: a sign-in or sign-out replaces the document");
+  {
+    const { leaveAfterAuthChange, safeLeaveTarget, authNavigation, useAccountChangeGuard, AUTH_EPOCH_KEY } =
+      await import("../lib/auth-boundary");
+    const src = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
+    const store = dom.window.localStorage;
+
+    const went: string[] = [];
+    let reloads = 0;
+    const realNav = { ...authNavigation };
+    authNavigation.replace = (path: string) => void went.push(path);
+    authNavigation.reload = () => void (reloads += 1);
+    try {
+      store.removeItem(AUTH_EPOCH_KEY);
+      leaveAfterAuthChange("/invite/abc?x=1");
+      const firstEpoch = store.getItem(AUTH_EPOCH_KEY);
+      check(went.at(-1) === "/invite/abc?x=1", "a post-sign-in destination on this site is honoured", went.at(-1));
+      check(!!firstEpoch, "leaving records that the account changed, for the other tabs of this browser");
+      leaveAfterAuthChange("/login");
+      check(store.getItem(AUTH_EPOCH_KEY) !== firstEpoch, "…and every change is a new value, so a second one is not mistaken for the first");
+
+      for (const hostile of ["//evil.test/x", "/\\evil.test", "https://evil.test/", "evil.test", "javascript:alert(1)", ""]) {
+        check(safeLeaveTarget(hostile) === "/", `a destination that is not a path on this site goes home instead: ${JSON.stringify(hostile)}`);
+      }
+      check(safeLeaveTarget("/") === "/" && safeLeaveTarget("/?chat=abc&focus=1") === "/?chat=abc&focus=1", "ordinary in-app destinations pass through untouched");
+
+      // The guard: a tab that outlives its account reloads, so the server decides what it may show.
+      function GuardProbe() {
+        useAccountChangeGuard();
+        return null;
+      }
+      const guard = await render(el(GuardProbe, null));
+      const storageEvent = (key: string | null) =>
+        dom.window.dispatchEvent(new dom.window.StorageEvent("storage", { key }));
+
+      storageEvent(AUTH_EPOCH_KEY);
+      check(reloads === 0, "a storage event that changed nothing does not reload the tab");
+      store.setItem("some-other-key", "1");
+      storageEvent("some-other-key");
+      check(reloads === 0, "…nor does any other key (preferences, the player, recent emoji)");
+      store.setItem(AUTH_EPOCH_KEY, "changed-in-another-tab");
+      storageEvent(AUTH_EPOCH_KEY);
+      check(reloads === 1, "another tab signing out — or in as someone else — reloads this one", String(reloads));
+
+      // A page restored from the back/forward cache after the account changed.
+      const shown = new dom.window.Event("pageshow");
+      Object.defineProperty(shown, "persisted", { value: true });
+      dom.window.dispatchEvent(shown);
+      check(reloads === 2, "a page restored from the back/forward cache after an account change reloads too", String(reloads));
+      const freshLoad = new dom.window.Event("pageshow");
+      Object.defineProperty(freshLoad, "persisted", { value: false });
+      dom.window.dispatchEvent(freshLoad);
+      check(reloads === 2, "…an ordinary page load is not mistaken for one");
+
+      await act(async () => guard.root.unmount());
+      store.setItem(AUTH_EPOCH_KEY, "after-unmount");
+      storageEvent(AUTH_EPOCH_KEY);
+      check(reloads === 2, "the guard stops listening when the signed-in shell unmounts");
+    } finally {
+      authNavigation.replace = realNav.replace;
+      authNavigation.reload = realNav.reload;
+      store.removeItem(AUTH_EPOCH_KEY);
+      store.removeItem("some-other-key");
+    }
+
+    // Every door, pinned at the source: there must be no way to change account and stay.
+    const authClient = src("lib/auth-client.ts");
+    check(
+      /export async function signOutAndLeave\(/.test(authClient) && !/export (const|async function|function) signOut\b/.test(authClient),
+      "the only sign-out the app exports is the one that also leaves the document"
+    );
+    check(
+      /await signOut\([\s\S]{0,80}\)\.catch\(\(\) => \{\}\);\s*leaveAfterAuthChange\(target\)/.test(authClient),
+      "…and it leaves even when the sign-out request failed (the server decides what the next page is)"
+    );
+    const walk = (dir: string): string[] =>
+      readdirSync(join(process.cwd(), dir), { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory()
+          ? walk(`${dir}/${entry.name}`)
+          : /\.tsx?$/.test(entry.name)
+            ? [`${dir}/${entry.name}`]
+            : []
+      );
+    const clientFiles = [...walk("app"), ...walk("components")];
+    const bareSignOut = clientFiles.filter((f) => /import \{[^}]*\bsignOut\b[^}]*\} from "@\/lib\/auth-client"/.test(src(f)));
+    check(bareSignOut.length === 0, "no screen imports a bare signOut", bareSignOut.join(", "));
+    const softAuthNav = clientFiles.filter((f) => /router\.(push|replace)\(\s*["'`]\/(login|register)\b/.test(src(f)) && !/RecoveryForms/.test(f));
+    check(softAuthNav.length === 0, "no screen navigates to /login or /register inside the current document after a sign-out", softAuthNav.join(", "));
+    for (const page of ["app/(auth)/login/page.tsx", "app/(auth)/register/page.tsx"]) {
+      const text = src(page);
+      check(
+        /leaveAfterAuthChange\(/.test(text) && !/router\.push\(/.test(text) && !/useRouter/.test(text),
+        `${page} enters the app as a new document — never router.push`
+      );
+    }
+    check(
+      !/useRealtimeSync|realtime-client/.test(src("components/providers.tsx")),
+      "the root providers (which also wrap the login screen) no longer open the realtime stream"
+    );
+    check(
+      /<AppSessionBridge \/>/.test(src("app/(app)/layout.tsx")) &&
+        /useRealtimeSync\(queryClient\)/.test(src("components/AppSessionBridge.tsx")) &&
+        /useAccountChangeGuard\(\)/.test(src("components/AppSessionBridge.tsx")),
+      "the stream and the account-change guard are mounted by the signed-in layout, and only there"
+    );
+  }
 
   // ══ 5. NOTIFICATIONS ═════════════════════════════════════════════════════════
   section("5. Notifications (title badge + suppression rules)");
@@ -1037,6 +1271,135 @@ async function main() {
     check(
       /row\.type === "typing"[\s\S]{0,120}actorId[\s\S]{0,80}=== userId/.test(eventsSrc),
       "the events stream never sends a typist their own signal in the first place"
+    );
+  }
+
+  // ══ 6c. ONE TYPING STORE, AND NO POLL WHILE THE STREAM DELIVERS ══════════
+  /**
+   * The chat list and the open thread both show who is typing. Each used to own
+   * a copy of the whole apparatus — a stream subscription, a sweep, and a poll
+   * of GET /api/typing every TYPING_POLL_MS that ran whether or not the stream
+   * was delivering. With one chat open that was about a hundred requests a
+   * minute from an idle tab: nine in ten of everything the app sent.
+   */
+  section("6c. Typing: one shared store, and the reconcile poll only while the stream is down");
+  {
+    const { useChatActivityMap, useTypingIndicator } = await import("../lib/use-typing");
+    type ActivityPerson = import("../lib/use-typing").ActivityPerson;
+    const { TYPING_POLL_MS } = await import("../lib/constants");
+    const { CurrentUserProvider } = await import("../lib/current-user");
+
+    type Handler = (ev: { data: string }) => void;
+    const made: CountedSource[] = [];
+    class CountedSource {
+      handlers = new Map<string, Handler[]>();
+      onerror: (() => void) | null = null;
+      readyState = 0;
+      closed = false;
+      constructor() {
+        made.push(this);
+      }
+      addEventListener(type: string, fn: Handler) {
+        const l = this.handlers.get(type) ?? [];
+        l.push(fn);
+        this.handlers.set(type, l);
+      }
+      close() {
+        this.closed = true;
+      }
+      fire(type: string, data: unknown) {
+        for (const fn of this.handlers.get(type) ?? []) fn({ data: JSON.stringify(data) });
+      }
+    }
+    const originalSource = g.EventSource;
+    g.EventSource = CountedSource;
+    (dom.window as unknown as Record<string, unknown>).EventSource = CountedSource;
+
+    let polls = 0;
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string) => {
+      if (String(url).endsWith("/api/typing")) {
+        polls += 1;
+        return { ok: true, json: async () => ({ chats: {} }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+
+    let listMap: ReadonlyMap<string, ActivityPerson[]> = new Map();
+    let threadPeople: ActivityPerson[] = [];
+    // The two real consumers: ChatList reads the whole map, ChatWindow one chat.
+    function ListProbe() {
+      listMap = useChatActivityMap();
+      return null;
+    }
+    function ThreadProbe() {
+      threadPeople = useTypingIndicator("c1");
+      return null;
+    }
+    const window_ = () => new Promise((r) => setTimeout(r, TYPING_POLL_MS + 400));
+
+    try {
+      const both = await render(
+        el(CurrentUserProvider, { userId: "me-1" }, el(ListProbe, null), el(ThreadProbe, null))
+      );
+      check(made.length === 1, "the chat list and the open thread share ONE stream subscription", String(made.length));
+      check(polls === 1, "mounting asks the server once, so somebody already mid-sentence shows immediately", String(polls));
+
+      // Stream not delivering yet: the poll is the only way a signal can arrive.
+      await act(async () => {
+        await window_();
+      });
+      check(polls === 2, "while the stream is down there is ONE poller, not one per component", `${polls - 1} poll(s) in one interval`);
+
+      // Stream live: every typing frame arrives on it, so the poll has nothing to add.
+      await act(async () => {
+        made[0].fire("ready", { at: 1 });
+      });
+      const whenLive = polls;
+      await act(async () => {
+        await window_();
+        await window_();
+      });
+      check(polls === whenLive, "a live stream stops the poll entirely — an idle tab asks nothing", `${polls - whenLive} poll(s) in two intervals`);
+
+      await act(async () => {
+        made[0].fire("typing", { type: "typing", chatId: "c1", actorId: "u2", actorName: "Ana", active: true, kind: "typing" });
+      });
+      check(
+        threadPeople.length === 1 && threadPeople[0].name === "Ana" && listMap.get("c1")?.[0]?.id === "u2",
+        "one frame reaches the thread header and the chat list alike — they read the same store"
+      );
+      await act(async () => {
+        made[0].fire("typing", { type: "typing", chatId: "c1", actorId: "u2", actorName: "Ana", active: false, kind: "typing" });
+      });
+      check(threadPeople.length === 0 && !listMap.has("c1"), "an explicit stop clears both at once");
+
+      // Stream drops: the fallback is back without anyone remounting.
+      await act(async () => {
+        made[0].onerror?.();
+      });
+      const whenDropped = polls;
+      await act(async () => {
+        await window_();
+      });
+      check(polls === whenDropped + 1, "when the stream drops the poll resumes by itself", `${polls - whenDropped} poll(s) in one interval`);
+
+      await act(async () => both.root.unmount());
+      const whenGone = polls;
+      await act(async () => {
+        await window_();
+      });
+      check(polls === whenGone, "unmounting the last consumer stops the poll (nothing ticks for a signed-out page)");
+      check(made.length === 1 && made[0].closed, "…and releases the stream");
+    } finally {
+      g.fetch = realFetch;
+      g.EventSource = originalSource;
+    }
+
+    const typingSrc = readFileSync(join(process.cwd(), "lib/use-typing.ts"), "utf8");
+    check(
+      /isRealtimeLive\(\)/.test(typingSrc) && /onRealtimeStatusChange\(/.test(typingSrc) && /useSyncExternalStore\(subscribeActivity/.test(typingSrc),
+      "the poll is gated on the stream's own status, and components read one module-level store"
     );
   }
 
@@ -2134,7 +2497,7 @@ async function main() {
       "utf8"
     );
     check(
-      src.includes('aria-label="Search channels"'),
+      src.includes('aria-label={translateStaticLabel("Search channels")}'),
       "the discovery directory has a labelled search field"
     );
     check(
@@ -2372,6 +2735,98 @@ async function main() {
     );
   }
 
+  section("Settings two-step uses an in-app password form");
+  {
+    const { SettingsModal } = await import("../components/settings/SettingsModal");
+    const realFetch = g.fetch;
+    let enabled = false;
+    const calls: { method: string; password: string }[] = [];
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    g.fetch = (async (url: string, init?: RequestInit) => {
+      if (String(url) === "/api/me") return json({ id: "me", username: "me", name: "Me", email: "me@example.com", twoStepEnabled: enabled });
+      if (String(url) === "/api/security/two-step") {
+        const password = JSON.parse(String(init?.body)).password as string;
+        const method = init?.method ?? "GET";
+        calls.push({ method, password });
+        if (method === "DELETE" && password !== "correct horse") return json({ error: "Two-step password is incorrect." }, 400);
+        enabled = method === "POST";
+        return json({ ok: true });
+      }
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+    const view = await render(withProviders(el(SettingsModal, { open: true, onClose: () => {} })));
+    await until(() => !![...view.host.querySelectorAll("button")].find((b) => b.textContent?.includes("Privacy & security")));
+    const click = async (button: HTMLElement | null | undefined) => { await act(async () => { button?.click(); await flush(); }); };
+    await click([...view.host.querySelectorAll("button")].find((b) => b.textContent?.includes("Privacy & security")));
+    const toggle = () => view.host.querySelector('[role="switch"][aria-label="Two-step verification"]') as HTMLButtonElement | null;
+    await click(toggle());
+    const passwordInput = () => view.host.querySelector('#two-step-password') as HTMLInputElement | null;
+    check(passwordInput()?.type === "password", "two-step opens a masked in-app password input");
+    const fill = async (value: string) => {
+      const input = passwordInput();
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+      await act(async () => { setter?.call(input, value); input?.dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
+    };
+    const button = (text: string) => [...view.host.querySelectorAll("button")].find((b) => b.textContent === text);
+    await fill("short");
+    await click(button("Enable"));
+    check(calls.length === 0 && !!view.host.querySelector('[role="alert"]'), "short passwords are refused without an API call");
+    await click(button("Cancel"));
+    check(!passwordInput() && calls.length === 0, "cancelling removes the password input without changing the account");
+    await click(toggle());
+    check(passwordInput()?.value === "", "reopening does not retain a cancelled password");
+    await fill("correct horse");
+    await click(button("Enable"));
+    await until(() => toggle()?.getAttribute("aria-checked") === "true");
+    check(calls.length === 1 && calls[0].method === "POST" && calls[0].password === "correct horse" && !passwordInput(),
+      "enabling submits the password once, closes the form and refreshes the switch");
+    await click(toggle());
+    await fill("wrong");
+    await click(button("Disable"));
+    check(calls.length === 2 && calls[1].method === "DELETE" && !!view.host.querySelector('[role="alert"]') && !!passwordInput(),
+      "a rejected disable leaves the form open and displays the server error");
+    await fill("correct horse");
+    await click(button("Disable"));
+    await until(() => toggle()?.getAttribute("aria-checked") === "false");
+    check(calls.length === 3 && calls[2].method === "DELETE" && !passwordInput(), "a successful disable closes the form and refreshes the switch");
+    await act(async () => { view.root.unmount(); });
+    view.host.remove();
+    g.fetch = realFetch;
+  }
+
+  section("Saved account removal asks in the app");
+  {
+    const { SettingsModal } = await import("../components/settings/SettingsModal");
+    const { ACCOUNTS_STORAGE_KEY } = await import("../lib/app-prefs");
+    const prior = dom.window.localStorage.getItem(ACCOUNTS_STORAGE_KEY);
+    dom.window.localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify([{ id: "other", username: "other", email: "other@example.com", displayName: "Other", image: null }]));
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string) => new Response(JSON.stringify(String(url) === "/api/chats" ? [] : {
+      id: "me", username: "me", name: "Me", email: "me@example.com", image: null,
+    }), { status: 200, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch;
+    const view = await render(withProviders(el(SettingsModal, { open: true, onClose: () => {} })));
+    const click = async (button: HTMLElement | null | undefined) => { await act(async () => { button?.click(); await flush(); }); };
+    await until(() => !![...view.host.querySelectorAll("button")].find((b) => b.textContent?.includes("AccountProfile")));
+    await click([...view.host.querySelectorAll("button")].find((b) => b.textContent?.includes("AccountProfile")));
+    await until(() => !!view.host.querySelector('[aria-label="Remove other from this device"]'));
+    const remove = () => view.host.querySelector('[aria-label="Remove other from this device"]') as HTMLButtonElement | null;
+    await click(remove());
+    check(!!view.host.querySelector('[aria-label="Confirm account removal"]') && dom.window.localStorage.getItem(ACCOUNTS_STORAGE_KEY)?.includes('"other"') === true,
+      "removing a saved account first asks without deleting it");
+    const button = (label: string) => [...view.host.querySelectorAll("button")].find((b) => b.textContent === label);
+    await click(button("Cancel"));
+    check(!view.host.querySelector('[aria-label="Confirm account removal"]') && !!remove(), "cancelling keeps the saved account");
+    await click(remove());
+    await click(button("Remove account"));
+    check(!remove() && !dom.window.localStorage.getItem(ACCOUNTS_STORAGE_KEY)?.includes('"other"'),
+      "confirmation removes only the chosen saved account");
+    await act(async () => { view.root.unmount(); });
+    view.host.remove();
+    if (prior === null) dom.window.localStorage.removeItem(ACCOUNTS_STORAGE_KEY);
+    else dom.window.localStorage.setItem(ACCOUNTS_STORAGE_KEY, prior);
+    g.fetch = realFetch;
+  }
+
   // ══ 16. CHAT LIST: SWIPE ACTIONS, MUTE BADGES AND THE ARCHIVE REVEAL ════════
   // Archive used to be a permanent chip at the top of the sidebar and the swipe
   // gesture fired off a bare touchend delta (so a vertical scroll could archive
@@ -2425,7 +2880,8 @@ async function main() {
     const runSwipe = async (
       action: string,
       chat: Record<string, unknown>,
-      path: { from: [number, number]; to: [number, number] }
+      path: { from: [number, number]; to: [number, number] },
+      dialogAction?: "confirm" | "cancel" | "escape" | string
     ) => {
       dom.window.localStorage.setItem(
         PREFS_STORAGE_KEY,
@@ -2442,7 +2898,7 @@ async function main() {
         return { ok: true, status: 200, json: async () => ({ ok: true }) };
       }) as unknown as typeof fetch;
 
-      const { host } = await render(
+      const { host, root } = await render(
         el(Providers, null, el(ChatList, { chats: [chat], onSelect: () => {}, onOpen: () => {} }))
       );
       const row = host.querySelector("[title]") as HTMLElement;
@@ -2450,9 +2906,29 @@ async function main() {
       await touch(surface, "touchstart", path.from[0], path.from[1]);
       await touch(surface, "touchmove", path.to[0], path.to[1]);
       await touch(surface, "touchend", path.to[0], path.to[1]);
+      if (dialogAction) {
+        const dialog = host.querySelector('[role="dialog"]') as HTMLElement | null;
+        check(!!dialog, `${action} swipe opens an in-app dialog`);
+        check(!calls.some((c) => c.method !== "GET"), `${action} waits for confirmation before making a change`);
+        if (dialogAction === "escape") {
+          await act(async () => { dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+        } else {
+          if (action === "folder" && dialogAction !== "cancel") {
+            const input = dialog?.querySelector("input") as HTMLInputElement;
+            const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+            await act(async () => { setter?.call(input, dialogAction); input.dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
+          }
+          const button = [...(dialog?.querySelectorAll("button") ?? [])].find((b) =>
+            b.textContent === (dialogAction === "cancel" ? "Cancel" : action === "delete" ? "Remove" : "Save"));
+          await act(async () => { button?.click(); });
+        }
+        check(!host.querySelector('[role="dialog"]'), `${action} dialog closes after ${dialogAction}`);
+      }
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
+        root.unmount();
       });
+      host.remove();
       g.fetch = realFetch;
       dom.window.localStorage.removeItem(PREFS_STORAGE_KEY);
       return calls.filter((c) => c.method !== "GET");
@@ -2528,39 +3004,21 @@ async function main() {
       "a mostly-vertical diagonal drag scrolls rather than swiping"
     );
 
-    // The remaining two actions in the SwipeAction enum both go through a
-    // window prompt/confirm, so they are exercised with those stubbed.
-    {
-      // ChatList calls the bare global `confirm`, so that is what must be
-      // stubbed — dom.window.confirm is a different binding here.
-      const realConfirm = g.confirm;
-      g.confirm = () => true;
-      const del = await runSwipe("delete", { ...base, id: "s9" }, left);
-      check(
-        del.some((c) => c.method === "DELETE" && c.url.includes("/api/chats/s9")),
-        "the Delete swipe priority removes the chat once confirmed"
-      );
-      g.confirm = () => false;
-      const cancelled = await runSwipe("delete", { ...base, id: "s10" }, left);
-      check(
-        cancelled.length === 0,
-        "…and declining the confirmation performs no request"
-      );
-      g.confirm = realConfirm;
-    }
-    {
-      const realPrompt = dom.window.prompt;
-      (dom.window as unknown as { prompt: unknown }).prompt = () => "Work";
-      const foldered = await runSwipe("folder", { ...base, id: "s11" }, left);
-      check(
-        foldered.some((c) => c.method === "PATCH" && (c.body as any)?.folder === "Work"),
-        "the Folder swipe priority files the chat into the named folder"
-      );
-      (dom.window as unknown as { prompt: unknown }).prompt = () => null;
-      const abandoned = await runSwipe("folder", { ...base, id: "s12" }, left);
-      check(abandoned.length === 0, "…and cancelling the prompt performs no request");
-      (dom.window as unknown as { prompt: unknown }).prompt = realPrompt;
-    }
+    const del = await runSwipe("delete", { ...base, id: "s9" }, left, "confirm");
+    check(del.some((c) => c.method === "DELETE" && c.url.includes("/api/chats/s9")),
+      "the Delete swipe priority removes the chat once confirmed");
+    const cancelled = await runSwipe("delete", { ...base, id: "s10" }, left, "cancel");
+    check(cancelled.length === 0, "cancelling removal performs no request");
+    const escaped = await runSwipe("delete", { ...base, id: "s10b" }, left, "escape");
+    check(escaped.length === 0, "Escape dismisses removal without a request");
+    const foldered = await runSwipe("folder", { ...base, id: "s11" }, left, "Work");
+    check(foldered.some((c) => c.method === "PATCH" && (c.body as any)?.folder === "Work"),
+      "the Folder swipe priority files the chat into the named folder");
+    const cleared = await runSwipe("folder", { ...base, id: "s11b", folder: "Old" }, left, "   ");
+    check(cleared.some((c) => c.method === "PATCH" && (c.body as any)?.folder === null),
+      "saving a blank folder clears the existing folder");
+    const abandoned = await runSwipe("folder", { ...base, id: "s12" }, left, "cancel");
+    check(abandoned.length === 0, "cancelling the folder dialog performs no request");
 
     const scrolled = await runSwipe("archive", { ...base, id: "s5" }, down);
     check(
@@ -5631,6 +6089,557 @@ async function main() {
     g.localStorage = prevStorage;
   }
 
+  // ══ 36b. ONE KEY PAIR PER SECRET CHAT ════════════════════════════════════════
+  // "Get this chat's key, or make one" is asked by several parts of the app in
+  // the same render: the list publishes it, the open thread derives a session
+  // from it, the encrypted-chat strip draws a safety number from it. Generating a
+  // key is asynchronous, so they all used to find the keyring empty and each
+  // make their own pair — four for one new chat in a real browser. The keyring
+  // kept the last one written; the server kept whichever publish landed last;
+  // and when those were not the same key, the two people were shown "these
+  // numbers do not match — this chat may be intercepted" about a chat nobody
+  // had touched, on a device that could no longer read it.
+  section("36b. A new secret chat gets ONE key pair, however many parts of the app ask at once");
+  {
+    const { ensureLocalKeyPair, publishSecretKey } = await import("../lib/secret-chat");
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const RING = "matchat.secretChatKeys.v1";
+    const chatA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const chatB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const ring = () =>
+      JSON.parse(dom.window.localStorage.getItem(RING) ?? "{}") as Record<
+        string,
+        { pub: string; published: boolean }
+      >;
+
+    // Count real key generations by standing in front of WebCrypto, not by
+    // reading the module's mind.
+    const subtle = crypto.subtle as unknown as { generateKey: (...args: unknown[]) => Promise<unknown> };
+    const realGenerate = subtle.generateKey.bind(crypto.subtle);
+    let generated = 0;
+    subtle.generateKey = (...args: unknown[]) => {
+      generated++;
+      return realGenerate(...args);
+    };
+
+    // The key endpoint, slow enough that every caller is in flight at once.
+    const sectionFetch = g.fetch;
+    const sent: Array<{ chat: string; key: string }> = [];
+    let failNext = false;
+    g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const match = /\/api\/secret\/([^/]+)\/key/.exec(url);
+      if (match && init?.method === "POST") {
+        const body = JSON.parse(String(init.body ?? "{}")) as { publicKey?: string };
+        sent.push({ chat: decodeURIComponent(match[1]), key: body.publicKey ?? "" });
+        await new Promise((r) => setTimeout(r, 15));
+        if (failNext) {
+          failNext = false;
+          return new Response("{}", { status: 503 });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("nope", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    try {
+      // Five askers in the same tick — the list, the thread and the strip, with
+      // React's development double-mount on top.
+      const pairs = await Promise.all(Array.from({ length: 5 }, () => ensureLocalKeyPair(chatA)));
+      check(generated === 1, "five simultaneous requests for a new chat's key generate ONE key pair", `generated ${generated}`);
+      check(
+        new Set(pairs.map((p) => p.pub)).size === 1 && new Set(pairs.map((p) => p.priv)).size === 1,
+        "…and every caller is handed that same pair, so nothing is derived from a key that no longer exists"
+      );
+      check(pairs.filter((p) => p.isNew).length === 1, "…exactly one of them is told the key is new", `${pairs.filter((p) => p.isNew).length}`);
+      check(ring()[chatA]?.pub === pairs[0].pub, "…and it is the pair the keyring keeps");
+
+      const again = await ensureLocalKeyPair(chatA);
+      check(generated === 1 && again.pub === pairs[0].pub && !again.isNew, "asking again later returns the stored pair without generating anything");
+
+      // Two DIFFERENT chats side by side: each write must start from the keyring
+      // as it is at that moment, not from a copy taken before the key was made.
+      dom.window.localStorage.clear();
+      generated = 0;
+      await Promise.all([ensureLocalKeyPair(chatA), ensureLocalKeyPair(chatB)]);
+      check(
+        !!ring()[chatA] && !!ring()[chatB] && generated === 2,
+        "keys for two chats generated side by side are BOTH kept — the later write does not erase the earlier",
+        `kept: ${Object.keys(ring()).length}, generated ${generated}`
+      );
+
+      // Publishing is asked for by the same crowd.
+      await Promise.all(Array.from({ length: 5 }, () => publishSecretKey(chatA)));
+      const forA = () => sent.filter((p) => p.chat === chatA);
+      check(forA().length === 1, "five simultaneous publishes send the server ONE request", `${forA().length} sent`);
+      check(forA()[0]?.key === ring()[chatA].pub, "…carrying the key the device kept");
+      check(ring()[chatA].published === true && ring()[chatB].published === false, "…and only that chat's key is marked as published");
+      await publishSecretKey(chatA);
+      check(forA().length === 1, "a key that is already published is not sent again");
+
+      // A refused publish must not be remembered as done.
+      failNext = true;
+      let refused = false;
+      await publishSecretKey(chatB).catch(() => {
+        refused = true;
+      });
+      check(refused && ring()[chatB].published === false, "a publish the server refuses is reported, and the key stays unpublished");
+      await publishSecretKey(chatB);
+      check(
+        sent.filter((p) => p.chat === chatB).length === 2 && ring()[chatB].published === true,
+        "…so the next attempt sends it again instead of waiting on a failure that is over"
+      );
+    } finally {
+      subtle.generateKey = realGenerate;
+      g.fetch = sectionFetch;
+      dom.window.localStorage.clear();
+      g.localStorage = prevStorage;
+    }
+  }
+
+  // ══ 36c. "NO KEY YET" IS NOT REMEMBERED FOR EVER ═════════════════════════════
+  // Whoever STARTS a secret chat opens it before the other person has published
+  // a key — always, that is what starting one means. Their device used to file
+  // that first "no key" in the same cache as a real key and never ask again, so
+  // the three-second re-check ran against its own memory and the screen stayed
+  // on "waiting for the other person's key…" after that person had come online
+  // (45 seconds later in a real browser, and counting). A miss now expires.
+  section("36c. A secret chat that was waiting for a key notices when the key arrives");
+  {
+    const { establishSecretSession, invalidateSecretSession } = await import("../lib/secret-chat");
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const peer = (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const peerPub = Buffer.from(await crypto.subtle.exportKey("raw", peer.publicKey)).toString("base64");
+
+    let peerHasPublished = false;
+    let relayReads = 0;
+    const sectionFetch = g.fetch;
+    g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (/\/api\/secret\/[^/]+\/key/.test(url)) {
+        if (init?.method === "POST") {
+          return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        relayReads++;
+        return new Response(
+          JSON.stringify({
+            chatId,
+            peerPublicKey: peerHasPublished ? peerPub : null,
+            fingerprint: null,
+            keysPublished: peerHasPublished ? 2 : 1,
+            devices: [],
+            myDeviceId: null,
+            peerDeviceId: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("nope", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    // The clock is moved by hand, so the check does not sit through real seconds.
+    const realNow = Date.now;
+    let skew = 0;
+    Date.now = () => realNow() + skew;
+
+    try {
+      invalidateSecretSession(chatId);
+      check((await establishSecretSession(chatId)) === "waiting", "a chat whose other half has not published is waiting");
+      check(relayReads === 1, "…after asking the server once", `${relayReads} reads`);
+
+      // A burst of callers straight afterwards shares that answer.
+      await Promise.all([establishSecretSession(chatId), establishSecretSession(chatId), establishSecretSession(chatId)]);
+      check(relayReads === 1, "a burst of callers in the same moment does not ask again", `${relayReads} reads`);
+
+      // The other person comes online. Nothing tells this device; it has to look.
+      peerHasPublished = true;
+      check(
+        (await establishSecretSession(chatId)) === "waiting" && relayReads === 1,
+        "inside the short not-yet window the answer is still the remembered one"
+      );
+      skew += 3_000; // the session hook's next re-check
+      const later = await establishSecretSession(chatId);
+      check(relayReads === 2, "the next re-check, three seconds on, really asks the server again", `${relayReads} reads`);
+      check(later === "ready", "…and the chat becomes ready without a reload", later);
+
+      // A key, unlike its absence, is remembered.
+      skew += 60_000;
+      check(
+        (await establishSecretSession(chatId)) === "ready" && relayReads === 2,
+        "once the key is known it is not fetched again on every use",
+        `${relayReads} reads`
+      );
+    } finally {
+      Date.now = realNow;
+      g.fetch = sectionFetch;
+      invalidateSecretSession(chatId);
+      dom.window.localStorage.clear();
+      g.localStorage = prevStorage;
+    }
+  }
+
+  // A slow draft load must neither erase what was just typed nor let one chat's
+  // composer state appear in another chat while its own draft is loading.
+  section("Composer drafts: late loads and switching conversations");
+  {
+    const { useComposerState } = await import("../components/chat/use-composer-state");
+    const { useDraftPersistence } = await import("../lib/chat-queries");
+    const previousFetch = g.fetch;
+    const reads: Array<{ path: string; resolve: (response: Response) => void }> = [];
+    const writes: Array<{ path: string; body: { content: string } }> = [];
+    g.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (init?.method === "PUT") {
+        writes.push({ path, body: JSON.parse(String(init.body)) });
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      }
+      return new Promise<Response>((resolve) => reads.push({ path, resolve }));
+    }) as typeof fetch;
+    let state: ReturnType<typeof useComposerState>;
+    function DraftHarness({ chatId }: { chatId: string }) {
+      state = useComposerState(chatId);
+      const { draft, draftAttachments, replyTo, setDraft, setDraftAttachments, setReplyTo } = state;
+      const apply = React.useCallback((saved: import("../lib/chat-queries").DraftSnapshot) => {
+        setDraft(saved.content);
+        setDraftAttachments([]);
+        setReplyTo(null);
+      }, [setDraft, setDraftAttachments, setReplyTo]);
+      useDraftPersistence(chatId, { content: draft, attachments: draftAttachments, replyToId: replyTo?.id ?? null }, apply);
+      return el("div", null, `${draft}|${state.editing?.id ?? ""}|${state.secretTimer ?? ""}`);
+    }
+    const reply = (content: string) => new Response(JSON.stringify({ content, replyToId: null, attachments: [] }), {
+      status: 200, headers: { "Content-Type": "application/json" },
+    });
+    try {
+      const view = await render(el(DraftHarness, { chatId: "draft-a" }));
+      check(reads.length === 1, "opening a chat requests its saved draft");
+      await act(async () => { state.setDraft("typed before load"); await flush(); });
+      await act(async () => { reads[0].resolve(reply("older server draft")); await flush(); await flush(); });
+      check(state!.draft === "typed before load", "a late saved draft does not erase newly typed text");
+      await act(async () => {
+        state.setEditing({ id: "edit-a" } as never);
+        state.setReplyTo({ id: "reply-a" } as never);
+        state.setSecretTimer(30);
+        await flush();
+      });
+      await act(async () => { view.root.render(el(DraftHarness, { chatId: "draft-b" })); await flush(); });
+      check(state!.draft === "" && !state!.editing && !state!.replyTo && state!.secretTimer === null,
+        "switching chats immediately clears text, edit, reply and timer before the new draft arrives");
+      check(writes.some((w) => w.path.endsWith("draft-a") && w.body.content === "typed before load"),
+        "the pending draft is flushed to the chat it belongs to");
+      const nextRead = reads.find((r) => r.path.endsWith("draft-b"));
+      check(!!nextRead, "the new chat requests its own draft");
+      await act(async () => { nextRead?.resolve(reply("draft for B")); await flush(); await flush(); });
+      check(state!.draft === "draft for B", "an untouched composer restores the new chat's saved draft");
+      await act(async () => { view.root.unmount(); });
+    } finally {
+      g.fetch = previousFetch;
+    }
+  }
+
+  // ══ 36d. THE VERIFICATION SCREEN ASKS AGAIN; A LOCKED MESSAGE SAYS SO ══════
+  // Two things a real browser showed and nothing here did.
+  //
+  // The safety number on the verification screen was whatever the chat's banner
+  // had cached up to a minute earlier. If the other person had opened the chat on
+  // a new device in that minute, this screen drew its QR code from their OLD
+  // device's number, their new device scanned it against its own, and both people
+  // were told "this chat may be intercepted" about a chat nobody had touched.
+  //
+  // And a message this device cannot open used to be printed as it was stored: a
+  // paragraph of base64. It is now a row with no content and a flag, and what the
+  // components do with that flag is checked here.
+  section("36d. Secret chat: the verification screen reads again when it opens; a locked message says so");
+  {
+    const { SecretVerifySheet } = await import("../components/chat/SecretVerifySheet");
+    const { SecretChatBanner } = await import("../components/chat/SecretChatBanner");
+    const { computeSafetyNumber, formatSafetyNumber } = await import("../lib/secret-fingerprint");
+    const { MessageGroup, previewText, SECRET_LOCKED_LABEL } = await import("../components/chat/MessageList");
+    const { decryptSecretRow } = await import("../lib/secret-chat");
+
+    const prevStorage = g.localStorage;
+    g.localStorage = dom.window.localStorage;
+    dom.window.localStorage.clear();
+
+    const chatId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const b64 = (buf: ArrayBuffer) => Buffer.from(buf).toString("base64");
+    const newPair = async () =>
+      (await crypto.subtle.generateKey("X25519", true, ["deriveBits"])) as CryptoKeyPair;
+    const pubOf = async (p: CryptoKeyPair) => b64(await crypto.subtle.exportKey("raw", p.publicKey));
+    const mine = await newPair();
+    const myPub = await pubOf(mine);
+    const oldDevicePub = await pubOf(await newPair());
+    const newDevicePub = await pubOf(await newPair());
+    dom.window.localStorage.setItem(
+      "matchat.secretChatKeys.v1",
+      JSON.stringify({
+        [chatId]: { priv: b64(await crypto.subtle.exportKey("pkcs8", mine.privateKey)), pub: myPub, published: true },
+      })
+    );
+    const oldNumber = await computeSafetyNumber(chatId, [myPub, oldDevicePub]);
+    const newNumber = await computeSafetyNumber(chatId, [myPub, newDevicePub]);
+
+    // The relay answers for whichever device the other person is using NOW, and
+    // can be made to take its time so the moment in between can be looked at.
+    let peerKey = oldDevicePub;
+    let relayReads = 0;
+    let release: (() => void) | null = null;
+    let held: Promise<void> | null = null;
+    const sectionFetch = g.fetch;
+    g.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (!/\/api\/secret\/[^/]+\/key/.test(url)) return new Response("nope", { status: 404 });
+      relayReads += 1;
+      const key = peerKey;
+      if (held) await held;
+      const number = await computeSafetyNumber(chatId, [myPub, key]);
+      return new Response(
+        JSON.stringify({
+          chatId,
+          keysPublished: 2,
+          peerPublicKey: key,
+          fingerprint: number ? { digits: number.digits, groups: number.groups } : null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      check(!!oldNumber && !!newNumber && oldNumber.digits !== newNumber.digits, "the harness has two different numbers to tell apart");
+      const oldDigits = oldNumber ? formatSafetyNumber(oldNumber.digits) : "\u0000";
+      const newDigits = newNumber ? formatSafetyNumber(newNumber.digits) : "\u0000";
+
+      // The banner and the sheet in ONE tree, as in the chat: they share a cache.
+      let setOpen: (open: boolean) => void = () => {};
+      function Harness() {
+        const [open, set] = React.useState(false);
+        setOpen = set;
+        return el(
+          React.Fragment,
+          null,
+          el(SecretChatBanner, { chatId, peerName: "Bob", ready: true }),
+          el(SecretVerifySheet, { open, onClose: () => set(false), chatId, peerName: "Bob" })
+        );
+      }
+      const view = await render(withProviders(el(Harness, null)));
+      const text = () => view.host.textContent ?? "";
+      await until(() => relayReads >= 1 && text().includes("Verify"));
+      const afterBanner = relayReads;
+      check(afterBanner >= 1 && text().includes("Verify"), "the chat's banner has read the identity once — that answer is now in the cache");
+
+      // Bob opens the chat on a new device. Nothing tells this tab.
+      peerKey = newDevicePub;
+      await act(async () => {
+        await flush();
+        await flush();
+      });
+      check(relayReads === afterBanner, "nothing re-reads by itself in the meantime (the banner's check is deliberately slow)", `${relayReads - afterBanner} extra reads`);
+
+      held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await act(async () => {
+        setOpen(true);
+        await flush();
+        await flush();
+      });
+      await until(() => relayReads > afterBanner);
+      check(
+        relayReads === afterBanner + 1,
+        "opening the verification screen asks the relay again, cached answer or not",
+        `${relayReads - afterBanner} read(s) on open`
+      );
+      check(
+        text().includes("Verify identity") && !text().includes(oldDigits) && !text().includes("On this device"),
+        "…and until that answer is in it shows NO number — not the cached one, which describes a device nobody is using"
+      );
+      await act(async () => {
+        release?.();
+        held = null;
+        await flush();
+        await flush();
+      });
+      await until(() => text().includes("On this device"));
+      check(
+        text().includes(newDigits) && !text().includes(oldDigits),
+        "what it then shows is the number for the device the other person is on now",
+        newDigits.slice(0, 17) + "…"
+      );
+
+      // Closing and opening again is another look, not a replay.
+      const beforeReopen = relayReads;
+      await act(async () => {
+        setOpen(false);
+        await flush();
+      });
+      await act(async () => {
+        setOpen(true);
+        await flush();
+        await flush();
+      });
+      await until(() => relayReads > beforeReopen && text().includes("On this device"));
+      check(relayReads === beforeReopen + 1, "every opening reads once more", `${relayReads - beforeReopen} read(s)`);
+      await act(async () => {
+        view.root.unmount();
+      });
+
+      // ── A message this device cannot open ─────────────────────────────────
+      type Row = Parameters<typeof MessageGroup>[0]["messages"][number];
+      const noop = () => {};
+      const started: string[] = [];
+      const row = (over: Record<string, unknown>): Row =>
+        ({
+          id: "m-locked",
+          chatId,
+          senderId: "them",
+          content: "words",
+          type: "text",
+          editedAt: null,
+          deletedAt: null,
+          pinnedAt: null,
+          replyToId: null,
+          replyTo: null,
+          attachments: [],
+          reactions: [],
+          viewCount: null,
+          timedSeconds: null,
+          timedOpenedAt: null,
+          forwardedFrom: null,
+          forwardedFromName: null,
+          isForwarded: false,
+          senderName: "Bob",
+          senderUsername: "bob",
+          senderImage: null,
+          createdAt: new Date().toISOString(),
+          ...over,
+        }) as unknown as Row;
+      const renderRows = async (messages: Row[]) => {
+        const rendered = await render(
+          withProviders(
+            el(MessageGroup, {
+              messages,
+              currentUserId: "u1",
+              showAvatars: true,
+              memberUsernames: new Set<string>(["bob"]),
+              onMention: noop,
+              onHashtag: noop,
+              selectable: false,
+              selectedIds: new Set<string>(),
+              onToggleSelect: noop,
+              onToggleReactionPicker: noop,
+              onToggleMoreMenu: noop,
+              onReact: noop,
+              onJumpToMessage: noop,
+              onRetryMessage: noop,
+              showActions: false,
+              secret: true,
+              onStartTimed: (id: string) => started.push(id),
+              onTimedExpired: noop,
+            } as unknown as React.ComponentProps<typeof MessageGroup>)
+          )
+        );
+        await act(async () => {
+          await flush();
+          await flush();
+        });
+        return rendered;
+      };
+
+      // An envelope sealed by somebody else's device for somebody else's device:
+      // well-formed, and nothing this browser holds can open it.
+      const bytes = (n: number) => b64(crypto.getRandomValues(new Uint8Array(n)).buffer);
+      const envelope = JSON.stringify({
+        v: 3,
+        d: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        per: { "ffffffff-ffff-4fff-8fff-ffffffffffff": { e: bytes(12), n: 0, iv: bytes(12), ct: bytes(40) } },
+      });
+      const throughDataLayer = await decryptSecretRow(chatId, row({ content: envelope }));
+      check(
+        throughDataLayer.secretLocked === true && throughDataLayer.content === null,
+        "the data layer hands the list a locked row with no content, not the envelope"
+      );
+      const locked = await renderRows([throughDataLayer]);
+      const lockedText = locked.host.textContent ?? "";
+      check(
+        lockedText.includes(SECRET_LOCKED_LABEL) && !!locked.host.querySelector("[data-secret-locked]"),
+        "the bubble says the message cannot be opened on this device",
+        SECRET_LOCKED_LABEL
+      );
+      check(
+        !lockedText.includes('"per"') && !lockedText.includes("eeeeeeee-eeee") && !/[A-Za-z0-9+/]{40,}/.test(lockedText),
+        "…and prints nothing of the envelope: no JSON, no device id, no base64"
+      );
+      await act(async () => {
+        locked.root.unmount();
+      });
+
+      check(
+        previewText({ content: null, secretLocked: true }) === SECRET_LOCKED_LABEL,
+        "a quote or a pinned line of a locked message says the same thing, instead of “Message”"
+      );
+      check(
+        previewText({ content: null, secretLocked: true, deletedAt: new Date().toISOString() }) === "Message",
+        "…unless it was deleted, which is the more important thing to say"
+      );
+      const quoting = await renderRows([
+        row({
+          id: "m-quote",
+          content: "replying to it",
+          replyToId: "m-locked",
+          replyTo: {
+            id: "m-locked",
+            senderId: "them",
+            senderName: "Bob",
+            senderUsername: "bob",
+            content: null,
+            deletedAt: null,
+            secretLocked: true,
+          },
+        }),
+      ]);
+      check(
+        (quoting.host.textContent ?? "").includes(SECRET_LOCKED_LABEL) &&
+          (quoting.host.textContent ?? "").includes("replying to it"),
+        "a readable reply to a locked message shows its own words and the locked line in the quote"
+      );
+      await act(async () => {
+        quoting.root.unmount();
+      });
+
+      // A self-destructing message this device could not open has not been SEEN.
+      started.length = 0;
+      const burning = await renderRows([row({ id: "m-burn", content: null, secretLocked: true, timedSeconds: 30 })]);
+      check(
+        started.length === 0,
+        "a locked self-destructing message does not start its clock — it would be gone from the device that CAN read it",
+        `${started.length} start(s)`
+      );
+      await act(async () => {
+        burning.root.unmount();
+      });
+      started.length = 0;
+      const readable = await renderRows([row({ id: "m-burn-ok", content: "read me", timedSeconds: 30 })]);
+      check(started.join() === "m-burn-ok", "…while one it can read starts on sight, as before", started.join() || "no start");
+      await act(async () => {
+        readable.root.unmount();
+      });
+    } finally {
+      g.fetch = sectionFetch;
+      dom.window.localStorage.clear();
+      g.localStorage = prevStorage;
+    }
+  }
+
   // ══ 37. SECRET-CHAT ATTACHMENTS IN THE UI ════════════════════════════════════
   // A secret chat's file is ciphertext in storage, so the rule that matters here
   // is narrow and absolute: no renderer may ever be handed the storage URL. The
@@ -6400,6 +7409,54 @@ async function main() {
     await act(async () => {
       view.root.unmount();
     });
+
+    // What the deep link REALLY does: it opens the thread and asks for focus in
+    // the same update, so the window is mounted with the request already made.
+    // The checks above bump the token on a window that already exists, which is
+    // the one order the app never produces — and the reason this shipped broken:
+    // the first token was remembered as "already answered".
+    const fresh = await render(
+      withProviders(
+        el(ChatWindow, { chatId, chat: null, currentUserId: "u1", focusComposerToken: 1 } as never)
+      )
+    );
+    const freshTextarea = () => fresh.host.querySelector("textarea") as HTMLTextAreaElement | null;
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    await until(() => dom.window.document.activeElement === freshTextarea());
+    check(
+      !!freshTextarea() && dom.window.document.activeElement === freshTextarea(),
+      "a thread OPENED by the Reply deep link takes focus — mounted with the request, not handed it later"
+    );
+    await act(async () => {
+      fresh.root.unmount();
+    });
+
+    // A thread nobody asked about must not inherit an old request.
+    const other = await render(
+      withProviders(
+        el(ChatWindow, { chatId, chat: null, currentUserId: "u1", focusComposerToken: 0 } as never)
+      )
+    );
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    check(
+      dom.window.document.activeElement !== other.host.querySelector("textarea"),
+      "a thread opened without a request leaves the caret alone (no keyboard jumping up on every chat)"
+    );
+    await act(async () => {
+      other.root.unmount();
+    });
+    const shellSrc = readFileSync(join(process.cwd(), "app/(app)/page.tsx"), "utf8");
+    check(
+      /focusRequest\?\.chatId === activeChat\.id \? focusRequest\.token : 0/.test(shellSrc),
+      "the shell hands the request only to the chat it was made for"
+    );
   }
 
   // ══ 42. KEY BACKUP IN THE SECURITY SCREEN ════════════════════════════════════
@@ -6485,6 +7542,55 @@ async function main() {
     g.localStorage = prevStorage;
   }
 
+  section("Escape closes non-modal overlays without escaping into their parent");
+  {
+    const { useEscapeClose } = await import("../components/use-escape-close");
+    let closeCount = 0;
+    let parentCount = 0;
+    const parent = () => { parentCount += 1; };
+    function EscapeProbe({ open }: { open: boolean }) {
+      useEscapeClose(open, () => { closeCount += 1; });
+      return el("div", null, "overlay");
+    }
+    const view = await render(el(EscapeProbe, { open: true }));
+    dom.window.addEventListener("keydown", parent);
+    await act(async () => {
+      dom.window.document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await flush();
+    });
+    check(closeCount === 1 && parentCount === 0, "Escape closes the active overlay without closing the parent");
+    await act(async () => { view.root.render(el(EscapeProbe, { open: false })); await flush(); });
+    await act(async () => {
+      dom.window.document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await flush();
+    });
+    check(closeCount === 1 && parentCount === 1, "a closed overlay removes its listener");
+    dom.window.removeEventListener("keydown", parent);
+    await act(async () => { view.root.unmount(); });
+    const closed: string[] = [];
+    function Layer({ name }: { name: string }) {
+      useEscapeClose(true, () => closed.push(name));
+      return el("div", null, name);
+    }
+    const bottom = await render(el(Layer, { name: "bottom" }));
+    const top = await render(el(Layer, { name: "top" }));
+    await act(async () => {
+      dom.window.document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await flush();
+    });
+    check(closed.join() === "top", "with two open overlays Escape closes only the top one");
+    await act(async () => { top.root.unmount(); });
+    await act(async () => {
+      dom.window.document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await flush();
+    });
+    check(closed.join() === "top,bottom", "after the top one unmounts Escape reaches the parent");
+    await act(async () => { bottom.root.unmount(); });
+    for (const path of ["components/admin/StaffPanel.tsx", "components/music/MusicPicker.tsx", "components/music/PlaylistSheet.tsx", "components/games/EstatesBoard.tsx"]) {
+      check(readFileSync(join(process.cwd(), path), "utf8").includes("useEscapeClose("), `${path} connects Escape to its close action`);
+    }
+  }
+
   // ══ 43. SEND LATER ═══════════════════════════════════════════════════════════
   // The queue itself is covered against the real database; what a UI check adds
   // is that a person can find the control, pick a time, and see the one caveat
@@ -6541,6 +7647,20 @@ async function main() {
       text().includes("Queue this message"),
       "the action is worded as queueing, not as sending — the message has not gone anywhere yet"
     );
+
+    await act(async () => {
+      dom.window.document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flush();
+    });
+    check(!view.host.querySelector("#scheduled-at"), "Escape closes the send-later popover");
+    check(dom.window.document.activeElement === trigger, "Escape returns focus to its trigger");
+    await act(async () => { trigger?.click(); await flush(); });
+    await act(async () => {
+      dom.window.document.body.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true }));
+      await flush();
+    });
+    check(!view.host.querySelector("#scheduled-at"), "a pointer press outside also closes it");
+    await act(async () => { trigger?.click(); await flush(); });
 
     /*
      * ── THE TIME THE PICKER OFFERS ───────────────────────────────────────────
@@ -7259,11 +8379,11 @@ async function main() {
 
     const bridge = read("components/music/MusicPlayerBridge.tsx");
     check(bridge.includes("QueueSheet"), "bridge mounts QueueSheet");
-    check(bridge.includes("listenInvite"), "…and soft-invite mode on share");
+    check(bridge.includes("listenInvite"), "…and listening-invite mode on share");
 
     const card = read("components/music/MusicCard.tsx");
-    check(card.includes("listenInvite"), "MusicCard labels soft invites");
-    check(card.includes("Now playing invite"), "…with honest local-play copy");
+    check(card.includes("listenInvite"), "MusicCard labels listening invitations");
+    check(card.includes("Join live listening") && card.includes("matchat:listen-join"), "…and offers an explicit opt-in to live listening");
 
     const surface = read("components/music/MusicSurface.tsx");
     check(surface.includes("data-play-all"), "Music surface offers Play all");
@@ -8740,6 +9860,96 @@ async function main() {
       await act(async () => {
         root.unmount();
       });
+
+      /*
+       * A RELOAD WITH A CHAT OPEN.
+       *
+       * History state survives a reload and React state does not, so the app
+       * comes back showing the list while standing on the entry the pane pushed.
+       * The page must NOT step back by itself to tidy that up: a traversal
+       * cancels whatever navigation is in flight (a link followed just after the
+       * reload never happened), and under React's development double-mount it
+       * stepped back twice — out of the app, in `next dev` onto /login. The
+       * entry is left alone and reused instead. StrictMode here is the double
+       * mount; a counter on history.back() is the "did the page move by itself".
+       */
+      if (!flagged()) dom.window.history.pushState({ matchatMainPaneOpen: true }, "");
+      check(flagged(), "a reload leaves the page standing on the entry the pane pushed");
+      const realBack = dom.window.history.back;
+      let steps = 0;
+      dom.window.history.back = function countedBack(this: History) {
+        steps++;
+        return realBack.call(this);
+      } as typeof dom.window.history.back;
+      const reloadedHost = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(reloadedHost);
+      const reloaded = createRoot(reloadedHost);
+      let reloadedCloses = 0;
+      let reloadedOpen = false;
+      const redraw = async () => {
+        await act(async () => {
+          reloaded.render(
+            el(
+              StrictMode,
+              null,
+              el(Harness, {
+                open: reloadedOpen,
+                onClose: () => {
+                  reloadedCloses++;
+                  reloadedOpen = false;
+                },
+              })
+            )
+          );
+        });
+      };
+      try {
+        const lengthAfterReload = dom.window.history.length;
+        await redraw();
+        await settle();
+        check(
+          steps === 0,
+          "the page does not step back through history by itself when it loads on that entry",
+          `history.back() calls: ${steps}`
+        );
+        check(flagged() && reloadedCloses === 0, "…the entry stays where it is, and nothing is closed because nothing was open");
+
+        reloadedOpen = true;
+        await redraw();
+        check(
+          flagged() && dom.window.history.length === lengthAfterReload,
+          "the next chat to open reuses that entry instead of stacking a second one",
+          `length ${dom.window.history.length} vs ${lengthAfterReload}`
+        );
+
+        // The person presses back with the chat open: it closes, once.
+        realBack.call(dom.window.history);
+        await settle();
+        await redraw();
+        await settle();
+        check(reloadedCloses === 1 && !flagged(), "…and back closes it, as it would have before the reload", `closes=${reloadedCloses}`);
+        check(steps === 0, "…without the hook adding a step of its own on top of the person's", `history.back() calls: ${steps}`);
+
+        // And the ordinary cycle is intact afterwards: open pushes, the header
+        // arrow retires with exactly one step.
+        reloadedOpen = true;
+        await redraw();
+        check(flagged(), "after that, opening a chat claims an entry as usual");
+        reloadedOpen = false;
+        await redraw();
+        await settle();
+        check(
+          steps === 1 && !flagged() && reloadedCloses === 1,
+          "…and closing it from inside the app retires that entry with exactly one step",
+          `history.back() calls: ${steps}, closes=${reloadedCloses}`
+        );
+      } finally {
+        dom.window.history.back = realBack;
+        await act(async () => {
+          reloaded.unmount();
+        });
+        reloadedHost.remove();
+      }
     } finally {
       dom.window.matchMedia = realMatchMedia;
     }
@@ -9418,6 +10628,120 @@ async function main() {
       await act(async () => {
         root.unmount();
       });
+    }
+
+    /*
+     * ── one sheet hands over to another ─────────────────────────────────────
+     * "Settings → Password & sessions": one modal closes and another opens in
+     * the SAME update. The closing one asks for its entry to be popped, and
+     * `history.back()` is asynchronous — so the opening one used to push its
+     * entry on top first, lose it to that pop a moment later, mistake the pop
+     * for the back button, and close. In the app the security screen never
+     * appeared at all. `Two` renders the closing sheet first, which is the
+     * order that broke; the mirror image is checked as well.
+     */
+    for (const order of ["the closing sheet first", "the opening sheet first"] as const) {
+      const host = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(host);
+      const root = createRoot(host);
+      await act(async () => {
+        dom.window.history.pushState({}, "");
+      });
+      let closesFrom = 0;
+      let closesTo = 0;
+      let from = false;
+      let to = false;
+      const draw = async () => {
+        const fromProps = {
+          onClose: () => {
+            closesFrom++;
+            from = false;
+          },
+        };
+        const toProps = {
+          onClose: () => {
+            closesTo++;
+            to = false;
+          },
+        };
+        await act(async () => {
+          root.render(
+            order === "the closing sheet first"
+              ? el(Two, { a: from, b: to, onCloseA: fromProps.onClose, onCloseB: toProps.onClose })
+              : el(Two, { a: to, b: from, onCloseA: toProps.onClose, onCloseB: fromProps.onClose })
+          );
+        });
+      };
+
+      await draw();
+      from = true;
+      await draw();
+      const fromEntry = flag();
+      check(fromEntry !== undefined, `hand-over (${order}): the first sheet holds an entry`);
+
+      // The tap: close one, open the other, one update.
+      from = false;
+      to = true;
+      await draw();
+      await settle();
+      check(
+        closesTo === 0 && to,
+        `hand-over (${order}): the sheet that was just opened is still open once history has settled`,
+        `closed itself ${closesTo} time(s)`
+      );
+      check(closesFrom === 0, `…and the one that was closed is not told to close a second time`, `closes=${closesFrom}`);
+      check(
+        flag() !== undefined && flag() !== fromEntry,
+        `…and the entry the page is standing on belongs to the new sheet`,
+        `was ${String(fromEntry).slice(-6)}, now ${String(flag()).slice(-6)}`
+      );
+
+      // And it is a working entry: back closes the new sheet, once.
+      await pressBack();
+      check(closesTo === 1, `…so the back button closes it, exactly once`, `closes=${closesTo}`);
+      await pressBack();
+      check(closesTo === 1 && closesFrom === 0, `…and a further press belongs to nobody`, `to=${closesTo} from=${closesFrom}`);
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+
+    /*
+     * ── a sheet that is unmounted while open ────────────────────────────────
+     * It used to stay on the stack for the life of the page, innermost for
+     * ever with nobody listening for it, so the next sheet's back button did
+     * nothing.
+     */
+    {
+      const hostGone = dom.window.document.createElement("div");
+      const hostNext = dom.window.document.createElement("div");
+      dom.window.document.body.append(hostGone, hostNext);
+      const gone = createRoot(hostGone);
+      const next = createRoot(hostNext);
+      let goneCloses = 0;
+      let nextCloses = 0;
+      await act(async () => {
+        dom.window.history.pushState({}, "");
+        gone.render(el(One, { open: true, onClose: () => void goneCloses++ }));
+      });
+      await act(async () => {
+        gone.unmount();
+      });
+      await act(async () => {
+        next.render(el(One, { open: true, onClose: () => void nextCloses++ }));
+      });
+      await pressBack();
+      check(
+        nextCloses === 1 && goneCloses === 0,
+        "a sheet unmounted while open leaves the stack — the next sheet's back button still closes it",
+        `next=${nextCloses} gone=${goneCloses}`
+      );
+      await act(async () => {
+        next.unmount();
+      });
+      hostGone.remove();
+      hostNext.remove();
     }
   }
 
@@ -14490,6 +15814,7 @@ async function main() {
       const posted: { url: string; body: unknown }[] = [];
       g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input.toString();
+        if (!url.endsWith("/api/games/g-bg/move")) return (realFetch as typeof fetch)(input, init);
         posted.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
         return new Response(JSON.stringify({ ok: true, game: settings }), {
           status: 200,
@@ -15946,6 +17271,31 @@ async function main() {
     }
   }
 
+
+  section("Report form requires a reason and sends only the selected target");
+  {
+    const { ReportForm } = await import("../components/chat/ReportForm");
+    const realFetch = g.fetch;
+    const posts: unknown[] = [];
+    g.fetch = (async (url: string, init?: RequestInit) => {
+      if (String(url) !== "/api/reports") return (realFetch as typeof fetch)(url, init);
+      posts.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    let closed = 0;
+    const view = await render(el(QueryClientProvider, { client: new QueryClient() }, el(ReportForm, { targetType: "message", targetId: "target-message", onClose: () => { closed++; } })));
+    const send = [...view.host.querySelectorAll("button")].find((b) => b.textContent === "Send report") as HTMLButtonElement;
+    check(send.disabled && posts.length === 0, "no report reason is preselected and Send starts disabled");
+    const reason = view.host.querySelector('input[value="harassment"]') as HTMLInputElement;
+    await act(async () => { reason.click(); await flush(); });
+    check(!send.disabled, "choosing a reason enables sending");
+    await act(async () => { send.click(); await flush(); await flush(); });
+    check(posts.length === 1 && (posts[0] as any).targetId === "target-message" && (posts[0] as any).reason === "harassment" && closed === 1,
+      "sending posts the selected reason and target once, then closes");
+    await act(async () => { view.root.unmount(); });
+    view.host.remove();
+    g.fetch = realFetch;
+  }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(

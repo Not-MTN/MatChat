@@ -1,5 +1,6 @@
 "use client";
 
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import type { GamePlayerInfo } from "@/lib/games/client";
 import type { HokmCard } from "@/lib/games/hokm";
@@ -159,6 +160,7 @@ export function HokmBoard({
   onMove: (move: Record<string, unknown>) => void;
   size?: "card" | "full";
 }) {
+  const translateStaticLabel = usePersianText();
   const seats = game.seats;
   const duel = seats === 2;
   const mySeat = yourSeat;
@@ -236,7 +238,7 @@ export function HokmBoard({
           </span>
           <div>
             <p className="hokm-kicker">{duel ? "Persian trick-taking · duel" : "Persian trick-taking · partners"}</p>
-            <h2 className="hokm-title">Hokm</h2>
+            <h2 className="hokm-title"><PersianText text={"Hokm"} /></h2>
           </div>
         </div>
         <div
@@ -258,7 +260,7 @@ export function HokmBoard({
             <Pips count={game.score[1]} team={1} />
           </span>
           <span className="hokm-score-goal">
-            Hand {game.handNo} · first to 7
+            <PersianText text={"Hand"} /> {game.handNo} <PersianText text={"· first to 7"} />
           </span>
         </div>
       </header>
@@ -326,7 +328,7 @@ export function HokmBoard({
 
           {/* A fresh hand announces itself: the toast mounts when the table
               is bare and plays once — no timer, no effect, one keyframe. */}
-          {chooseTrump && <div className="hokm-event-toast">Hand {game.handNo} — the flip has spoken</div>}
+          {chooseTrump && <div className="hokm-event-toast"><PersianText text={"Hand"} /> {game.handNo} — the flip has spoken</div>}
 
           {duel && (
             <div className="hokm-stock" data-testid="hokm-stock">
@@ -336,7 +338,7 @@ export function HokmBoard({
                 <i />
               </span>
               <span className="hokm-stock-label">
-                <b>{game.stockSize}</b> in stock
+                <b>{game.stockSize}</b> <PersianText text={"in stock"} />
               </span>
               <span className="hokm-pile">
                 <span className="hokm-pile-stack" aria-hidden>
@@ -344,7 +346,7 @@ export function HokmBoard({
                   <i />
                 </span>
                 <span>
-                  <b>{game.discarded}</b> face down
+                  <b>{game.discarded}</b> <PersianText text={"face down"} />
                 </span>
               </span>
             </div>
@@ -356,7 +358,7 @@ export function HokmBoard({
             <div className="hokm-result-rays" aria-hidden />
             <div className="hokm-result-card">
               <div className="hokm-result-medal">{iWon ? "♛" : drawResult ? "◈" : "✦"}</div>
-              <p className="hokm-result-eyebrow">Match complete</p>
+              <p className="hokm-result-eyebrow"><PersianText text={"Match complete"} /></p>
               <h3>
                 {drawResult
                   ? "A drawn match"
@@ -367,7 +369,7 @@ export function HokmBoard({
                     : `${sideLabel(duel ? (result.winner ?? 0) : result.team ?? teamOf(result.winner ?? 0))} takes it`}
               </h3>
               <p className="hokm-result-score">
-                Final score {game.score[0]} – {game.score[1]}
+                <PersianText text={"Final score"} /> {game.score[0]} – {game.score[1]}
               </p>
               {lastLog && (
                 <p className="hokm-result-hand">
@@ -388,7 +390,7 @@ export function HokmBoard({
         {game.trump !== null && (
           <span className="hokm-trump-pill" data-testid="hokm-trump">
             <i className={redSuit(game.trump) ? "hokm-trump-red" : "hokm-trump-black"}>{SUITS[game.trump]}</i>
-            Trump
+            <PersianText text={"Trump"} />
           </span>
         )}
         <span className="hokm-tricks" data-testid="hokm-tricks">
@@ -402,10 +404,9 @@ export function HokmBoard({
         iAmHakem && playable ? (
           <>
             <div className="hokm-trump-picker" data-testid="hokm-trump-picker">
-              <p className="hokm-picker-title">Call the trump suit</p>
+              <p className="hokm-picker-title"><PersianText text={"Call the trump suit"} /></p>
               <p className="hokm-picker-copy">
-                Pick the suit you trust from the five cards below — and only those five. It is hokm for the whole
-                hand, and the rest of your cards are dealt after you commit.
+                <PersianText text={"Pick the suit you trust from the five cards below — and only those five. It is hokm for the whole hand, and the rest of your cards are dealt after you commit."} />
               </p>
               <div className="hokm-suit-grid">
                 {SUITS.map((suit, index) => (
@@ -439,10 +440,10 @@ export function HokmBoard({
         ) : (
           <div className="hokm-hand-panel">
             <div className="hokm-hand-heading">
-              <span>Your cards</span>
-              <span className="hokm-hand-hint">Face down until the hâkem calls trump</span>
+              <span><PersianText text={"Your cards"} /></span>
+              <span className="hokm-hand-hint"><PersianText text={"Face down until the hâkem calls trump"} /></span>
             </div>
-            <div className="hokm-hand hokm-hand-fanned" role="group" aria-label="Your face-down cards">
+            <div className="hokm-hand hokm-hand-fanned" role="group" aria-label={translateStaticLabel("Your face-down cards")}>
               {Array.from({ length: Math.min(game.handSizes[mySeat ?? 0] ?? 0, 5) }, (_, i) => (
                 <CardBack key={i} label="A card you have not looked at yet" />
               ))}
@@ -458,10 +459,9 @@ export function HokmBoard({
       ) : drawing && turnSeat === mySeat ? (
         <div className="hokm-draw-panel" data-testid="hokm-draw">
           <div className="hokm-draw-text">
-            <p className="hokm-picker-title">Take it, or let it go</p>
+            <p className="hokm-picker-title"><PersianText text={"Take it, or let it go"} /></p>
             <p className="hokm-picker-copy">
-              Keep this card and the next one goes face down to the pile — or throw this one and the next is yours, no
-              choice. {game.stockSize} left in the stock.
+              <PersianText text={"Keep this card and the next one goes face down to the pile — or throw this one and the next is yours, no choice."} /> {game.stockSize} <PersianText text={"left in the stock."} />
             </p>
           </div>
           <div className="hokm-offer">
@@ -476,7 +476,7 @@ export function HokmBoard({
                 onClick={() => onMove({ action: "take" })}
                 disabled={!game.offer}
               >
-                Keep {game.offer ? cardName(game.offer) : "it"}
+                <PersianText text={"Keep"} /> {game.offer ? cardName(game.offer) : "it"}
               </button>
               <button
                 type="button"
@@ -485,13 +485,13 @@ export function HokmBoard({
                 onClick={() => onMove({ action: "pass" })}
                 disabled={!game.offer || game.stockSize < 2}
               >
-                Pass — take the next
+                <PersianText text={"Pass — take the next"} />
               </button>
             </div>
           </div>
           {game.lastReveal && game.lastReveal.seat === mySeat && (
             <p className="hokm-reveal">
-              Last draw: you kept <b>{cardName(game.lastReveal.kept)}</b>
+              <PersianText text={"Last draw: you kept"} /> <b>{cardName(game.lastReveal.kept)}</b>
               {game.lastReveal.thrown ? <> · {cardName(game.lastReveal.thrown)} went to the pile</> : null}
             </p>
           )}
@@ -510,7 +510,7 @@ export function HokmBoard({
 
       {lastTrick && !game.trick.length && !result && (
         <div className="hokm-last-result" data-testid="hokm-last-trick">
-          <span className="hokm-last-label">Last trick</span>
+          <span className="hokm-last-label"><PersianText text={"Last trick"} /></span>
           <span className="hokm-last-cards" aria-hidden>
             {lastTrick.cards.map((entry) => (
               <CardFace key={`${entry.seat}-${entry.card.suit}-${entry.card.rank}`} card={entry.card} size="mini" highlight={entry.seat === lastTrick.winner} />
@@ -531,7 +531,7 @@ export function HokmBoard({
         <div className="hokm-handlog" data-testid="hokm-handlog">
           {game.handLog.slice(-4).map((record) => (
             <span key={record.hand} className={`hokm-handlog-row ${record.kot === "none" ? "" : "hokm-kot"}`}>
-              <b>Hand {record.hand}</b>
+              <b><PersianText text={"Hand"} /> {record.hand}</b>
               {duel ? playerLabel(players.find((p) => p.seat === record.winner), record.winner) : `Team ${record.winner === 0 ? "A" : "B"}`}
               {record.tricks[0]}–{record.tricks[1]}
               {record.kot !== "none" && <em>{record.kot === "kot" ? "kot +2" : "hâkem koti +3"}</em>}
@@ -543,8 +543,8 @@ export function HokmBoard({
 
       <footer className="hokm-footer">
         <span>{duel ? "Two players, thirteen tricks" : "Partners sit opposite"}</span>
-        <span>First to 7 points</span>
-        <span className="hokm-footer-extra">A 7–0 sweep is kot</span>
+        <span><PersianText text={"First to 7 points"} /></span>
+        <span className="hokm-footer-extra"><PersianText text={"A 7–0 sweep is kot"} /></span>
       </footer>
     </section>
   );
@@ -572,6 +572,7 @@ function HandPanel({
   onPlay: (card: HokmCard) => void;
   emptyNote: string;
 }) {
+  const translateStaticLabel = usePersianText();
   const bySuit = hand.reduce<Record<number, HokmCard[]>>((groups, card) => {
     (groups[card.suit] ??= []).push(card);
     return groups;
@@ -580,16 +581,16 @@ function HandPanel({
     <div className="hokm-hand-panel">
       <div className="hokm-hand-heading">
         <span>
-          Your hand <b>{hand.length}</b>
+          <PersianText text={"Your hand"} /> <b>{hand.length}</b>
         </span>
         {ledSuit !== null && (
           <span className={`hokm-hand-hint ${mustFollow ? "hokm-hand-hint-strong" : ""}`}>
-            Must follow {SUITS[ledSuit]}
+            <PersianText text={"Must follow"} /> {SUITS[ledSuit]}
             {mustFollow ? "" : " · you are void"}
           </span>
         )}
       </div>
-      <div className="hokm-hand" role="group" aria-label="Your cards" data-testid="hokm-hand">
+      <div className="hokm-hand" role="group" aria-label={translateStaticLabel("Your cards")} data-testid="hokm-hand">
         {Object.entries(bySuit)
           .sort(([a], [b]) => Number(a) - Number(b))
           .flatMap(([, cards]) => [...cards].sort((a, b) => b.rank - a.rank))
@@ -617,6 +618,7 @@ function DiscardPanel({
   count: number;
   onConfirm: (cards: HokmCard[]) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   // Local to this panel by design: it mounts only while the discard is open, so
   // the selection cannot outlive the phase it belongs to (and no effect is
   // needed to clear it).
@@ -633,7 +635,7 @@ function DiscardPanel({
     <div className="hokm-hand-panel hokm-discard-panel" data-testid="hokm-discard">
       <div className="hokm-hand-heading">
         <span>
-          Discard <b>{count}</b> cards
+          <PersianText text={"Discard"} /> <b>{count}</b> <PersianText text={"cards"} />
         </span>
         <button
           type="button"
@@ -644,8 +646,8 @@ function DiscardPanel({
           {picked.length === count ? "Throw them away" : `${picked.length}/${count} chosen`}
         </button>
       </div>
-      <p className="hokm-picker-copy hokm-discard-note">They go face down — your opponent never sees them.</p>
-      <div className="hokm-hand" role="group" aria-label="Cards to discard">
+      <p className="hokm-picker-copy hokm-discard-note"><PersianText text={"They go face down — your opponent never sees them."} /></p>
+      <div className="hokm-hand" role="group" aria-label={translateStaticLabel("Cards to discard")}>
         {hand.map((card) => (
           <CardFace
             key={`${card.suit}-${card.rank}`}
@@ -681,6 +683,7 @@ function PlayerSeat({
   team: 0 | 1 | null;
   dataSeat: number;
 }) {
+  const translateStaticLabel = usePersianText();
   return (
     <div
       className={[
@@ -706,12 +709,12 @@ function PlayerSeat({
       </span>
       <span className="hokm-seat-meta">
         {hakem && (
-          <span className="hokm-role hokm-role-hakem" title="Hâkem — called trump this hand">
+          <span className="hokm-role hokm-role-hakem" title={translateStaticLabel("Hâkem — called trump this hand")}>
             ♛
           </span>
         )}
         {dealer && (
-          <span className="hokm-role hokm-role-dealer" title="Dealer">
+          <span className="hokm-role hokm-role-dealer" title={translateStaticLabel("Dealer")}>
             ⌂
           </span>
         )}

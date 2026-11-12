@@ -302,6 +302,20 @@
       "when": 1790121600000,
       "tag": "0042_games_config",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1794424323561,
+      "tag": "0043_heavy_chat",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1794424824495,
+      "tag": "0044_soft_jamie_braddock",
+      "breakpoints": true
     }
   ]
 }

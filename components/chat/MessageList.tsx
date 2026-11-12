@@ -1,3 +1,4 @@
+import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 /**
  * The message list and everything that renders inside it.
  *
@@ -11,6 +12,7 @@
  *
  * Behaviour is unchanged by the move.
  */
+import { Trans } from "@/lib/i18n";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MessageRow } from "@/lib/chat-format";
 import { attachmentLabel } from "@/lib/chat-format";
@@ -586,10 +588,16 @@ export const Bubble = React.memo(function Bubble({
   // The clock is the server's, and it starts for everybody when the first
   // recipient actually sees the message. Seeing your own does not start it —
   // reading what you wrote must not spend the window you gave away.
+  //
+  // A device that could not OPEN the message has not seen it either. Starting the
+  // clock from a locked row would burn the message for the device that can read
+  // it: open the chat on a new laptop, and the sentence is gone from the phone
+  // before anybody has read it.
+  const unreadable = !!message.secretLocked;
   useEffect(() => {
-    if (!timedText || mine || message.timedOpenedAt) return;
+    if (!timedText || mine || message.timedOpenedAt || unreadable) return;
     onStartTimed?.(message.id);
-  }, [timedText, mine, message.timedOpenedAt, message.id, onStartTimed]);
+  }, [timedText, mine, message.timedOpenedAt, unreadable, message.id, onStartTimed]);
   const timedKind =
     message.type === "video"
       ? "video"
@@ -618,7 +626,7 @@ export const Bubble = React.memo(function Bubble({
           }`}
         >
           <PinMini />
-          Pinned
+          <Trans text={"Pinned"} />
         </div>
       )}
       {(message.isForwarded || message.forwardedFrom) && (
@@ -629,7 +637,7 @@ export const Bubble = React.memo(function Bubble({
         >
           <ForwardMini />
           <span>
-            Forwarded{message.forwardedFromName ? ` from ${message.forwardedFromName}` : ""}
+            <Trans text={"Forwarded"} />{message.forwardedFromName ? ` from ${message.forwardedFromName}` : ""}
           </span>
           {/* A forwarded copy carries the original author's standing, so the tick
               travels with it — and stops travelling the day it is revoked. */}
@@ -738,7 +746,7 @@ export const Bubble = React.memo(function Bubble({
               )}
             </span>
             <span className="text-[13px] font-semibold text-inherit">
-              Timed {timedKind}
+              <Trans text={"Timed"} /> {timedKind}
             </span>
             <span
               className={`text-[11px] leading-tight ${
@@ -843,7 +851,7 @@ export const Bubble = React.memo(function Bubble({
                   {group ? "Timer starts when someone views it" : "Timer starts when they view it"}
                 </span>
               ) : (
-                <span className="text-mist">Starting timer…</span>
+                <span className="text-mist"><Trans text={"Starting timer…"} /></span>
               )}
             </span>
           ) : null}
@@ -863,6 +871,14 @@ export const Bubble = React.memo(function Bubble({
                 onMention={onMention}
                 onHashtag={onHashtag}
               />
+            ) : message.secretLocked ? (
+              <span
+                data-secret-locked
+                className="italic opacity-75"
+                title="This message was encrypted for another device, or for keys this device no longer has."
+              >
+                {SECRET_LOCKED_LABEL}
+              </span>
             ) : null}
             <TimeRow
               inline
@@ -1142,8 +1158,12 @@ export function MenuItem({
   );
 }
 
+/** What stands in for a secret message this device cannot open. */
+export const SECRET_LOCKED_LABEL = "🔒 Can't be opened on this device";
+
 export function previewText(message: {
   content?: string | null;
+  secretLocked?: boolean;
   type?: string | null;
   attachments?: MessageRow["attachments"] | null;
   deletedAt?: string | null;
@@ -1153,6 +1173,9 @@ export function previewText(message: {
 } | null): string {
   if (!message) return "";
   if (message.deletedAt) return "Message";
+  // Before anything reads `content`: a locked row has none, and "Message" or the
+  // attachment's name would hide that there are words here that cannot be shown.
+  if (message.secretLocked) return SECRET_LOCKED_LABEL;
   // A poll's text IS its question, so the meaningful preview is the question with
   // a marker saying what kind of row it came from.
   if (message.type === "poll" && message.content) return `📊 ${message.content}`;
@@ -1275,7 +1298,7 @@ export function TimeRow({
       ) : null}
       <ClockText iso={createdAt} />
       {mine && showMark && <DeliveryMark status={status} onRetry={onRetry} onTap={onTap} />}
-      {editedAt ? <em className="not-italic opacity-70">· edited</em> : null}
+      {editedAt ? <em className="not-italic opacity-70"><PersianText text={"· edited"} /></em> : null}
     </span>
   );
 }
@@ -1286,6 +1309,7 @@ export function TimeRow({
  * usual check once the server has the message.
  */
 export function DeliveryMark({ status, onRetry, onTap }: { status: DeliveryStatus; onRetry?: () => void; onTap?: () => void }) {
+  const translateStaticLabel = usePersianText();
   if (status === "pending") {
     return (
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" className="animate-pulse opacity-70">
@@ -1299,8 +1323,8 @@ export function DeliveryMark({ status, onRetry, onTap }: { status: DeliveryStatu
       <button
         type="button"
         onClick={onRetry}
-        title="Not sent — tap to retry"
-        aria-label="Message failed to send, tap to retry"
+        title={translateStaticLabel("Not sent — tap to retry")}
+        aria-label={translateStaticLabel("Message failed to send, tap to retry")}
         className="text-current"
       >
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
@@ -1314,11 +1338,11 @@ export function DeliveryMark({ status, onRetry, onTap }: { status: DeliveryStatu
   // by a screen reader rather than being purely decorative glyphs.
   const glyph =
     status === "read" ? (
-      <span role="img" aria-label="Seen">
+      <span role="img" aria-label={translateStaticLabel("Seen")}>
         <DoubleCheck />
       </span>
     ) : (
-      <span role="img" aria-label="Sent">
+      <span role="img" aria-label={translateStaticLabel("Sent")}>
         <Check />
       </span>
     );
@@ -1334,8 +1358,8 @@ export function DeliveryMark({ status, onRetry, onTap }: { status: DeliveryStatu
     <button
       type="button"
       onClick={onTap}
-      title="Who has seen this"
-      aria-label="Who has seen this"
+      title={translateStaticLabel("Who has seen this")}
+      aria-label={translateStaticLabel("Who has seen this")}
       className="-m-1 rounded-md p-1 text-current transition-colors hover:text-accent active:text-accent"
     >
       {glyph}
@@ -1410,7 +1434,7 @@ function TimedDownloadProgress({ loaded, total }: { loaded: number; total: numbe
         />
       </span>
       <span className="text-[10px] font-medium text-mist/70">
-        The timer starts when it&apos;s ready
+        <Trans text={"The timer starts when it's ready"} />
       </span>
     </span>
   );

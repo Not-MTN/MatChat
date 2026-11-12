@@ -1,4 +1,7 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
+import { Trans, useT } from "@/lib/i18n";
 import React, { useEffect, useRef, useState } from "react";
 import {
   pause,
@@ -17,11 +20,14 @@ import {
   toggleMute,
   qualityLabel,
   qualityOptions,
+  getNextQueuedTrack,
   type AudioQuality,
   type MusicTrack,
 } from "@/lib/player";
-import { formatDuration } from "@/components/chat/uploads";
 import { Artwork } from "./MiniPlayerBar";
+import { Lyrics } from "./Lyrics";
+import { PlayerScrubber } from "./PlayerScrubber";
+import { loadLyrics } from "@/lib/music/lyrics-client";
 import { useIsTrackSaved, useToggleSave } from "@/lib/music/client";
 
 export function FullPlayerSheet({
@@ -30,29 +36,48 @@ export function FullPlayerSheet({
   onShare,
   onInvite,
   onOpenQueue,
+  covered = false,
 }: {
   open: boolean;
   onClose: () => void;
   onShare?: (track: MusicTrack) => void;
   onInvite?: (track: MusicTrack) => void;
   onOpenQueue?: () => void;
+  covered?: boolean;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
+  const t = useT();
   const state = usePlayerState();
   const { positionMs, durationMs } = usePlayerPosition();
-  const scrubbing = useRef(false);
   const savedQ = useIsTrackSaved(state.current);
   const toggleSave = useToggleSave();
   const saved = !!savedQ.data?.saved;
+  const currentProvider = state.current?.provider;
+  const currentTrackId = state.current?.trackId;
   const [showQuality, setShowQuality] = useState(false);
+  const [showLyrics, setShowLyrics] = useState(false);
+  const prefetched = useRef("");
+
+  useEffect(() => {
+    if (!showLyrics || state.status !== "playing" || !durationMs || positionMs / durationMs < 0.75) return;
+    const upcoming = getNextQueuedTrack();
+    if (!upcoming) return;
+    const key = `${currentProvider}:${currentTrackId}:${upcoming.provider}:${upcoming.trackId}:${state.queueIndex}`;
+    if (prefetched.current === key) return;
+    prefetched.current = key;
+    void loadLyrics(upcoming).catch(() => {});
+  }, [showLyrics, state.status, currentProvider, currentTrackId, state.queueIndex, state.queueLength, state.shuffle, state.repeat, positionMs, durationMs]);
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (covered) return;
       if (e.key === "Escape") {
         onClose();
         return;
       }
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLButtonElement || e.target instanceof HTMLAnchorElement) return;
       if (e.key === " " || e.key === "k" || e.key === "K") {
         e.preventDefault();
         if (state.status === "playing") pause();
@@ -77,14 +102,13 @@ export function FullPlayerSheet({
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
     };
-  }, [open, onClose, state.status, positionMs]);
+  }, [open, onClose, state.status, positionMs, covered]);
 
   if (!open || !state.current) return null;
 
   const track = state.current;
   const playing = state.status === "playing" || state.status === "loading";
   const dur = durationMs || track.durationMs || 0;
-  const pct = dur > 0 ? Math.min(100, (positionMs / dur) * 100) : 0;
   const kindLabel =
     track.provider === "itunes"
       ? "Preview · Provided courtesy of iTunes"
@@ -105,7 +129,7 @@ export function FullPlayerSheet({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Now playing"
+        aria-label={t("Now playing")}
         onClick={(e) => e.stopPropagation()}
         className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-panel/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(760px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
         style={{ animation: "playerSheetIn 0.3s cubic-bezier(0.22,1,0.36,1)" }}
@@ -122,9 +146,9 @@ export function FullPlayerSheet({
             onClick={onClose}
             className="rounded-full px-2 py-1 text-[13px] font-semibold text-mist transition-colors hover:bg-hover hover:text-ink"
           >
-            Close
+            {t("Close")}
           </button>
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-fog">Now playing</span>
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-fog">{t("Now playing")}</span>
           {onShare ? (
             <button
               type="button"
@@ -133,7 +157,7 @@ export function FullPlayerSheet({
               className="rounded-full px-2 py-1 text-[13px] font-semibold text-accent transition-colors hover:bg-hover"
               data-share-from-full=""
             >
-              Share
+              <Trans text={"Share"} />
             </button>
           ) : (
             <span className="w-14" aria-hidden="true" />
@@ -168,11 +192,11 @@ export function FullPlayerSheet({
               className={`relative !h-[min(64vw,260px)] !w-[min(64vw,260px)] shadow-2xl sm:!h-[280px] sm:!w-[280px] ${playing ? "now-playing-ring" : "ring-1 ring-line/60"}`}
             />
             <span className="absolute start-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm">
-              {track.provider === "itunes" ? "Preview" : track.provider === "archive" || track.provider === "jamendo" ? "Full track" : "File"}
+              {track.provider === "itunes" ? localizedUi("Preview") : track.provider === "archive" || track.provider === "jamendo" ? localizedUi("Full track") : localizedUi("File")}
             </span>
             {state.buffering && (
               <span className="absolute end-2 top-2 rounded-full bg-amber-500/90 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
-                Buffering…
+                <Trans text={"Buffering…"} />
               </span>
             )}
             {state.resolvedQuality && track.provider === "matchat" && (
@@ -189,50 +213,19 @@ export function FullPlayerSheet({
             {track.album ? <p className="mt-0.5 truncate text-[13px] text-fog">{track.album}</p> : null}
           </div>
 
-          <div className="mt-6 w-full">
-            <input
-              type="range"
-              min={0}
-              max={Math.max(1, dur)}
-              step={250}
-              value={Math.min(positionMs, dur || positionMs)}
-              aria-label="Seek"
-              onMouseDown={() => {
-                scrubbing.current = true;
-              }}
-              onTouchStart={() => {
-                scrubbing.current = true;
-              }}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                seek(v);
-              }}
-              onMouseUp={() => {
-                scrubbing.current = false;
-              }}
-              onTouchEnd={() => {
-                scrubbing.current = false;
-              }}
-              className="player-seek h-2 w-full cursor-pointer appearance-none rounded-full touch-manipulation sm:h-1.5"
-              onPointerDown={() => unlockAudio()}
-              style={{
-                background: `linear-gradient(to right, var(--color-accent, #10B981) 0%, color-mix(in srgb, var(--color-accent) 70%, #a855f7) ${pct}%, var(--color-inset, #2a2f3a) ${pct}%)`,
-              }}
-            />
-            <div className="mt-1.5 flex justify-between text-[11px] tabular-nums text-fog">
-              <span>{formatDuration(positionMs)}</span>
-              <span>{dur > 0 ? formatDuration(dur) : "—"}</span>
-            </div>
-            {state.buffering && <p className="mt-1 text-center text-[10px] text-amber-500">Buffering further ahead so playback never stops…</p>}
-          </div>
+          <PlayerScrubber positionMs={positionMs} durationMs={dur} bufferedAheadSec={state.bufferedAheadSec} playing={state.status === "playing"} />
+          {state.buffering && <p className="mt-1 text-center text-[10px] text-amber-500">Buffering further ahead so playback never stops…</p>}
+
+          <button type="button" onClick={() => setShowLyrics((v) => !v)} aria-expanded={showLyrics} className="mt-3 rounded-full border border-line px-4 py-1.5 text-xs font-semibold text-ink hover:bg-hover" data-toggle-lyrics="">{t(showLyrics ? "Hide lyrics" : "Show lyrics")}</button>
+          {showLyrics && <Lyrics key={`${track.provider}:${track.trackId}`} track={track} playing={state.status === "playing"} positionMs={positionMs} />}
 
           <div className="mt-4 flex items-center justify-center gap-3 sm:gap-4">
             <button
               type="button"
               onClick={() => toggleShuffle()}
-              aria-label={state.shuffle ? "Shuffle: on" : "Shuffle: off"}
+              aria-label={state.shuffle ? localizedUi("Shuffle: on") : localizedUi("Shuffle: off")}
               aria-pressed={state.shuffle}
-              title={state.shuffle ? "Shuffle on" : "Shuffle off"}
+              title={state.shuffle ? localizedUi("Shuffle on") : localizedUi("Shuffle off")}
               className={`transport-btn mc-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.shuffle ? "text-accent" : "text-fog"}`}
             >
               <ShuffleGlyph />
@@ -240,7 +233,7 @@ export function FullPlayerSheet({
               type="button"
               onPointerDown={() => unlockAudio()}
               onClick={() => void prev()}
-              aria-label="Previous"
+              aria-label={t("Previous")}
               disabled={state.queueLength <= 1 && positionMs < 3000}
               className="transport-btn mc-press flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
             >
@@ -253,7 +246,7 @@ export function FullPlayerSheet({
                 if (playing) pause();
                 else void resume();
               }}
-              aria-label={playing ? "Pause" : "Play"}
+              aria-label={t(playing ? "Pause" : "Play")}
               className={`flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-accent to-accent-strong text-white shadow-lg transition-all hover:scale-105 active:scale-95 touch-manipulation ${playing ? "glow-accent-lg" : ""}`}
             >
               {state.status === "loading" ? <SpinnerGlyph large /> : playing ? <PauseGlyph large /> : <PlayGlyph large />}
@@ -262,7 +255,7 @@ export function FullPlayerSheet({
               type="button"
               onPointerDown={() => unlockAudio()}
               onClick={() => void next()}
-              aria-label="Next"
+              aria-label={t("Next")}
               disabled={
                 state.queueLength <= 1 ||
                 (state.repeat === "off" && !state.shuffle && state.queueIndex >= 0 && state.queueIndex >= state.queueLength - 1)
@@ -275,7 +268,7 @@ export function FullPlayerSheet({
               type="button"
               onClick={() => cycleRepeat()}
               aria-label={`Repeat: ${state.repeat === "off" ? "off" : state.repeat === "all" ? "all" : "this track"}`}
-              title={state.repeat === "off" ? "Repeat off" : state.repeat === "all" ? "Repeat all" : "Repeat this track"}
+              title={state.repeat === "off" ? localizedUi("Repeat off") : state.repeat === "all" ? localizedUi("Repeat all") : localizedUi("Repeat this track")}
               className={`transport-btn mc-press relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.repeat === "off" ? "text-fog" : "text-accent"}`}
             >
               <RepeatGlyph />
@@ -300,7 +293,7 @@ export function FullPlayerSheet({
               max={1}
               step={0.01}
               value={state.volume}
-              aria-label="Volume"
+              aria-label={translateStaticLabel("Volume")}
               onPointerDown={() => unlockAudio()}
               onChange={(e) => setVolume(Number(e.target.value))}
               className="player-seek h-1.5 w-full cursor-pointer appearance-none rounded-full touch-manipulation"
@@ -320,7 +313,7 @@ export function FullPlayerSheet({
                 onClick={() => setShowQuality((v) => !v)}
                 className="rounded-full border border-line px-3 py-1.5 text-[11px] font-semibold text-mist hover:bg-hover hover:text-ink"
               >
-                Quality: {qualityLabel(state.quality)} {state.quality === "auto" ? `→ ${qualityLabel(state.resolvedQuality)}` : ""} {showQuality ? "▲" : "▼"}
+                <Trans text={"Quality:"} /> {qualityLabel(state.quality)} {state.quality === "auto" ? `→ ${qualityLabel(state.resolvedQuality)}` : ""} {showQuality ? "▲" : "▼"}
               </button>
               <span className="text-[10px] text-fog">{state.bufferedAheadSec > 0 ? `${Math.round(state.bufferedAheadSec)}s buffered` : ""}</span>
             </div>
@@ -352,11 +345,11 @@ export function FullPlayerSheet({
             <button
               type="button"
               onClick={() => void toggleSave(track, saved)}
-              aria-label={saved ? "Remove from library" : "Save to library"}
+              aria-label={saved ? localizedUi("Remove from library") : localizedUi("Save to library")}
               className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-colors ${saved ? "border-accent/40 bg-accent/10 text-accent" : "border-line text-ink hover:bg-hover"}`}
               data-save-from-full=""
             >
-              {saved ? "Saved" : "Save"}
+              {t(saved ? "Saved" : "Save")}
             </button>
             <button
               type="button"
@@ -364,14 +357,14 @@ export function FullPlayerSheet({
                 stop();
                 onClose();
               }}
-              aria-label="Stop"
+              aria-label={t("Stop")}
               className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-mist hover:bg-hover hover:text-ink"
               data-stop-from-full=""
             >
-              Stop
+              <Trans text={"Stop"} />
             </button>
           </div>
-          <p className="mt-2 text-center text-[10px] text-fog">Space pause · ←/→ seek 10s · Esc close</p>
+          <p className="mt-2 text-center text-[10px] text-fog"><PersianText text={"Space pause · ←/→ seek 10s · Esc close"} /></p>
 
           {state.error ? <p className="mt-4 text-center text-[12px] font-semibold text-danger">{state.error}</p> : null}
 
@@ -391,7 +384,7 @@ export function FullPlayerSheet({
                 className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
                 data-open-queue=""
               >
-                Queue{state.queueLength > 0 ? ` · ${state.queueLength}` : ""}
+                {t("Queue")}{state.queueLength > 0 ? ` · ${state.queueLength}` : ""}
               </button>
             ) : null}
             {onShare ? (
@@ -400,17 +393,17 @@ export function FullPlayerSheet({
                 onClick={() => onShare(track)}
                 className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
               >
-                Share to chat
+                <Trans text={"Share to chat"} />
               </button>
             ) : null}
-            {onInvite && track.provider !== "matchat" ? (
+            {onInvite && (track.provider !== "matchat" || track.sourceUrl?.startsWith("/api/music/files/") || track.sourceUrl?.startsWith("/demo-audio/")) ? (
               <button
                 type="button"
                 onClick={() => onInvite(track)}
                 className="rounded-full border border-accent/40 bg-accent/10 px-3 py-1.5 text-[12px] font-semibold text-accent hover:bg-accent/15"
                 data-listen-invite=""
               >
-                Invite to listen
+                <Trans text={"Invite to listen"} />
               </button>
             ) : null}
           </div>

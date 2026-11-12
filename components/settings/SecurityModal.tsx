@@ -1,4 +1,7 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
+import { Trans } from "@/lib/i18n";
 import React, { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -10,12 +13,12 @@ import {
   useRevokeSession,
   useSessions,
 } from "@/lib/chat-queries";
-import { useRouter } from "next/navigation";
-import { signOut, authClient } from "@/lib/auth-client";
+import { signOutAndLeave, authClient } from "@/lib/auth-client";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/validation";
 import type { ActiveSession } from "@/lib/chat-format";
 import { Modal } from "@/components/ui/Modal";
 import { SecretKeyBackupSection } from "./SecretKeyBackupSection";
+import { ModerationSection } from "./ModerationSection";
 import { useRecoveryCodes, useRegenerateRecoveryCodes } from "@/lib/chat-queries";
 
 /**
@@ -26,14 +29,15 @@ import { useRecoveryCodes, useRegenerateRecoveryCodes } from "@/lib/chat-queries
  * listing/revocation reads the real DB session table, never the client cookie.
  */
 export function SecurityModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const translateStaticLabel = usePersianText();
   return (
     <Modal open={open} onClose={onClose} size="sm">
       <div className="flex max-h-[84vh] flex-col overflow-hidden rounded-2xl">
         <div className="flex items-center justify-between border-b border-line/60 px-5 py-3.5">
-          <h2 className="text-[16px] font-bold text-ink">Security</h2>
+          <h2 className="text-[16px] font-bold text-ink"><Trans text={"Security"} /></h2>
           <button
             onClick={onClose}
-            aria-label="Close security"
+            aria-label={translateStaticLabel("Close security")}
             className="flex h-8 w-8 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
           >
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
@@ -47,6 +51,7 @@ export function SecurityModal({ open, onClose }: { open: boolean; onClose: () =>
           <SecretKeyBackupSection />
           <ActiveSessionsSection />
           <LoginHistorySection />
+          <ModerationSection />
           <DeleteAccountSection />
         </div>
       </div>
@@ -56,6 +61,8 @@ export function SecurityModal({ open, onClose }: { open: boolean; onClose: () =>
 
 // ── Change password ──────────────────────────────────────────────────────────
 function ChangePasswordSection() {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const changePassword = useChangePassword();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -95,24 +102,24 @@ function ChangePasswordSection() {
   return (
     <section className="mb-5">
       <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
-        Change password
+        <Trans text={"Change password"} />
       </h3>
       <div className="rounded-2xl border border-line/60 bg-panel-2/80 p-4">
         <div className="space-y-3">
           <label className="block">
-            <span className="mb-1 block text-xs font-medium text-mist">Current password</span>
+            <span className="mb-1 block text-xs font-medium text-mist"><Trans text={"Current password"} /></span>
             <input
               type={type}
               value={current}
               onChange={(e) => setCurrent(e.target.value)}
               autoComplete="current-password"
               className="mc-input"
-              placeholder="Your current password"
+              placeholder={translateStaticLabel("Your current password")}
             />
           </label>
 
           <label className="block">
-            <span className="mb-1 block text-xs font-medium text-mist">New password</span>
+            <span className="mb-1 block text-xs font-medium text-mist"><Trans text={"New password"} /></span>
             <input
               type={type}
               value={next}
@@ -124,14 +131,14 @@ function ChangePasswordSection() {
           </label>
 
           <label className="block">
-            <span className="mb-1 block text-xs font-medium text-mist">Confirm new password</span>
+            <span className="mb-1 block text-xs font-medium text-mist"><Trans text={"Confirm new password"} /></span>
             <input
               type={type}
               value={confirm}
               onChange={(e) => setConfirm(e.target.value.slice(0, PASSWORD_MAX_LENGTH))}
               autoComplete="new-password"
               className="mc-input"
-              placeholder="Repeat your new password"
+              placeholder={translateStaticLabel("Repeat your new password")}
             />
           </label>
 
@@ -142,13 +149,13 @@ function ChangePasswordSection() {
               onChange={(e) => setShow(e.target.checked)}
               className="accent-accent"
             />
-            Show passwords
+            <Trans text={"Show passwords"} />
           </label>
 
           <div className="min-h-[18px] text-xs">
-            {tooShort && <p className="text-danger">New password is too short.</p>}
-            {mismatch && <p className="text-danger">New passwords don&apos;t match.</p>}
-            {sameAsCurrent && <p className="text-danger">New password must differ from the current one.</p>}
+            {tooShort && <p className="text-danger"><Trans text={"New password is too short."} /></p>}
+            {mismatch && <p className="text-danger"><Trans text={"New passwords don't match."} /></p>}
+            {sameAsCurrent && <p className="text-danger"><Trans text={"New password must differ from the current one."} /></p>}
           </div>
 
           <button
@@ -156,7 +163,7 @@ function ChangePasswordSection() {
             disabled={!canSave}
             className="w-full rounded-xl bg-accent py-2.5 text-[15px] font-semibold text-white transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-50"
           >
-            {changePassword.isPending ? "Saving…" : "Save new password"}
+            {changePassword.isPending ? localizedUi("Saving…") : localizedUi("Save new password")}
           </button>
         </div>
       </div>
@@ -183,6 +190,7 @@ type PasskeyRow = {
  * on someone's account outlives the session that planted it.
  */
 function PasskeysSection() {
+  const localizedUi = useUiText();
   const [passkeys, setPasskeys] = useState<PasskeyRow[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -252,11 +260,11 @@ function PasskeysSection() {
 
   return (
     <section>
-      <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">Passkeys</h3>
+      <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Passkeys"} /></h3>
 
       <div className="overflow-hidden rounded-2xl border border-line/60 bg-panel-2/80">
         {passkeys === null ? (
-          <div className="px-4 py-6 text-center text-sm text-fog">Loading passkeys…</div>
+          <div className="px-4 py-6 text-center text-sm text-fog"><Trans text={"Loading passkeys…"} /></div>
         ) : (
           <>
             {loadError && !passkeys.length && (
@@ -268,9 +276,9 @@ function PasskeysSection() {
                 className="flex items-center justify-between gap-3 border-b border-line/40 px-4 py-3 last:border-b-0"
               >
                 <div className="min-w-0">
-                  <div className="truncate text-sm font-medium text-ink">{pk.name || "Passkey"}</div>
+                  <div className="truncate text-sm font-medium text-ink">{pk.name || localizedUi("Passkey")}</div>
                   <div className="truncate text-xs text-fog">
-                    {pk.deviceType === "singleDevice" ? "Device-bound" : "Synced"}
+                    {pk.deviceType === "singleDevice" ? localizedUi("Device-bound") : localizedUi("Synced")}
                     {pk.createdAt ? ` · ${new Date(pk.createdAt).toLocaleDateString()}` : ""}
                   </div>
                 </div>
@@ -278,13 +286,13 @@ function PasskeysSection() {
                   onClick={() => tryDelete(pk.id)}
                   className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-danger transition-colors hover:bg-danger/10"
                 >
-                  {confirmId === pk.id ? "Confirm remove?" : "Remove"}
+                  {confirmId === pk.id ? localizedUi("Confirm remove?") : "Remove"}
                 </button>
               </div>
             ))}
             {!passkeys.length && !loadError && (
               <div className="px-4 py-4 text-center text-sm text-fog">
-                No passkeys yet. Add one and sign in with your face, fingerprint or security key.
+                <PersianText text={"No passkeys yet. Add one and sign in with your face, fingerprint or security key."} />
               </div>
             )}
             <div className="border-t border-line/40 p-2.5">
@@ -293,7 +301,7 @@ function PasskeysSection() {
                 disabled={busy}
                 className="w-full rounded-xl bg-panel py-2.5 text-sm font-semibold text-accent transition-colors hover:bg-elev disabled:opacity-60"
               >
-                {busy ? "Waiting for your device…" : "Add a passkey"}
+                {busy ? localizedUi("Waiting for your device…") : localizedUi("Add a passkey")}
               </button>
             </div>
           </>
@@ -304,6 +312,7 @@ function PasskeysSection() {
 }
 
 function ActiveSessionsSection() {
+  const localizedUi = useUiText();
   const { data, isLoading, isError, refetch } = useSessions();
   const revoke = useRevokeSession();
   const revokeOthers = useRevokeOtherSessions();
@@ -347,21 +356,21 @@ function ActiveSessionsSection() {
   return (
     <section>
       <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
-        Active sessions
+        <Trans text={"Active sessions"} />
       </h3>
 
       <div className="overflow-hidden rounded-2xl border border-line/60 bg-panel-2/80">
         {isLoading ? (
-          <div className="px-4 py-6 text-center text-sm text-fog">Loading sessions…</div>
+          <div className="px-4 py-6 text-center text-sm text-fog"><Trans text={"Loading sessions…"} /></div>
         ) : isError ? (
           <div className="px-4 py-6 text-center text-sm text-fog">
-            Couldn&apos;t load your sessions.{" "}
+            <Trans text={"Couldn't load your sessions."} />{" "}
             <button onClick={() => refetch()} className="text-accent underline">
-              Retry
+              <Trans text={"Retry"} />
             </button>
           </div>
         ) : sessions.length === 0 ? (
-          <div className="px-4 py-6 text-center text-sm text-fog">No active sessions.</div>
+          <div className="px-4 py-6 text-center text-sm text-fog"><Trans text={"No active sessions."} /></div>
         ) : (
           <ul className="divide-y divide-line/60">
             {sessions.map((session) => {
@@ -377,7 +386,7 @@ function ActiveSessionsSection() {
                       <span className="truncate text-[14px] font-medium text-ink">{title}</span>
                       {session.isCurrent && (
                         <span className="rounded-md bg-online/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-online">
-                          Active now
+                          <Trans text={"Active now"} />
                         </span>
                       )}
                     </span>
@@ -396,7 +405,7 @@ function ActiveSessionsSection() {
                           : "text-danger hover:bg-danger/12"
                       }`}
                     >
-                      {confirmId === session.id ? "Confirm?" : "Sign out"}
+                      {confirmId === session.id ? localizedUi("Confirm?") : "Sign out"}
                     </button>
                   )}
                 </li>
@@ -417,10 +426,10 @@ function ActiveSessionsSection() {
           }`}
         >
           {revokeOthers.isPending
-            ? "Signing out…"
+            ? localizedUi("Signing out…")
             : confirmAll
-              ? "Confirm — sign out everywhere else?"
-              : "Log out everywhere else"}
+              ? localizedUi("Confirm — sign out everywhere else?")
+              : localizedUi("Log out everywhere else")}
         </button>
       )}
     </section>
@@ -482,19 +491,19 @@ function LoginHistorySection() {
   return (
     <section className="mb-5">
       <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
-        Login history
+        <Trans text={"Login history"} />
       </h3>
       <div className="overflow-hidden rounded-2xl border border-line/60 bg-panel-2/80">
         {isLoading ? (
-          <div className="px-4 py-6 text-center text-sm text-fog">Loading history…</div>
+          <div className="px-4 py-6 text-center text-sm text-fog"><Trans text={"Loading history…"} /></div>
         ) : isError ? (
           <div className="px-4 py-6 text-center text-sm text-fog">
-            Couldn&apos;t load your history.{" "}
-            <button onClick={() => refetch()} className="text-accent underline">Retry</button>
+            <Trans text={"Couldn't load your history."} />{" "}
+            <button onClick={() => refetch()} className="text-accent underline"><Trans text={"Retry"} /></button>
           </div>
         ) : events.length === 0 ? (
           <div className="px-4 py-6 text-center text-sm text-fog">
-            No sign-ins recorded yet.
+            <Trans text={"No sign-ins recorded yet."} />
           </div>
         ) : (
           <ul className="divide-y divide-line/60">
@@ -531,9 +540,10 @@ function methodLabel(method: string): string {
 
 // ── Delete account ───────────────────────────────────────────────────────────
 function DeleteAccountSection() {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const { data: me } = useMe();
   const del = useDeleteAccount();
-  const router = useRouter();
   const [confirm, setConfirm] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -547,14 +557,11 @@ function DeleteAccountSection() {
     del.mutate(
       { confirmation: confirm, password },
       {
-        onSuccess: async () => {
-          await signOut({ fetchOptions: { cache: "no-store" } }).catch(() => {});
-          router.push("/login");
-          router.refresh();
-        },
+        // The account is gone; so must be everything this tab knew about it.
+        onSuccess: () => signOutAndLeave(),
         onError: (err) => {
           setArm(false);
-          window.alert((err as Error)?.message || "Couldn't delete your account");
+          toast.error((err as Error)?.message || "Couldn't delete your account");
         },
       }
     );
@@ -563,7 +570,7 @@ function DeleteAccountSection() {
   return (
     <section className="mb-2">
       <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-danger">
-        Danger zone
+        <Trans text={"Danger zone"} />
       </h3>
       <div className="overflow-hidden rounded-2xl border border-danger/30 bg-panel-2">
         <div className="p-4">
@@ -572,19 +579,18 @@ function DeleteAccountSection() {
               onClick={() => setArm(true)}
               className="w-full rounded-xl border border-danger/40 py-2.5 text-[14px] font-semibold text-danger transition-colors hover:bg-danger/10"
             >
-              Delete my account
+              <Trans text={"Delete my account"} />
             </button>
           ) : (
             <div className="space-y-3">
               <p className="text-xs text-mist">
-                This permanently deletes your account and data. Type your email{" "}
-                <span className="font-semibold text-ink">{me?.email}</span> and enter your
-                password to confirm.
+                <PersianText text={"This permanently deletes your account and data. Type your email"} />{" "}
+                <span className="font-semibold text-ink">{me?.email}</span> <PersianText text={"and enter your password to confirm."} />
               </p>
               <input
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
-                placeholder="Your email"
+                placeholder={translateStaticLabel("Your email")}
                 autoComplete="off"
                 className="mc-input"
               />
@@ -593,14 +599,14 @@ function DeleteAccountSection() {
                   type={showPassword ? "text" : "password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value.slice(0, PASSWORD_MAX_LENGTH))}
-                  placeholder="Your password"
+                  placeholder={translateStaticLabel("Your password")}
                   autoComplete="current-password"
                   className="mc-input pe-10"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-label={showPassword ? localizedUi("Hide password") : localizedUi("Show password")}
                   className="absolute inset-y-0 end-3 my-auto flex h-6 w-6 items-center justify-center text-mist hover:text-ink"
                 >
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -614,7 +620,7 @@ function DeleteAccountSection() {
                 </button>
               </div>
               {!emailMatches && confirm.length > 0 && (
-                <p className="text-xs text-danger">Email doesn&apos;t match your account.</p>
+                <p className="text-xs text-danger"><PersianText text={"Email doesn't match your account."} /></p>
               )}
               <div className="flex gap-2">
                 <button
@@ -622,14 +628,14 @@ function DeleteAccountSection() {
                   disabled={del.isPending}
                   className="flex-1 rounded-xl py-2 text-sm text-mist transition-colors hover:bg-hover-2 disabled:opacity-50"
                 >
-                  Cancel
+                  <Trans text={"Cancel"} />
                 </button>
                 <button
                   onClick={doDelete}
                   disabled={!canDelete}
                   className="flex-1 rounded-xl bg-danger py-2 text-sm font-semibold text-white transition-colors hover:bg-danger/90 disabled:opacity-50"
                 >
-                  {del.isPending ? "Deleting…" : "Delete permanently"}
+                  {del.isPending ? localizedUi("Deleting…") : localizedUi("Delete permanently")}
                 </button>
               </div>
             </div>
@@ -661,6 +667,7 @@ function HistoryGlyph() {
  * is told plainly that generating a new set invalidates the old one.
  */
 function RecoveryCodesSection() {
+  const localizedUi = useUiText();
   const { data: me } = useMe();
   const enabled = !!me?.twoStepEnabled;
   const status = useRecoveryCodes(enabled);
@@ -693,10 +700,9 @@ function RecoveryCodesSection() {
 
   return (
     <section className="mt-5 border-t border-line pt-5">
-      <h3 className="text-[13px] font-semibold uppercase tracking-wide text-mist">Recovery codes</h3>
+      <h3 className="text-[13px] font-semibold uppercase tracking-wide text-mist"><Trans text={"Recovery codes"} /></h3>
       <p className="mt-1 text-[13px] leading-snug text-mist">
-        Ten single-use codes for the day you cannot unlock MatChat. Store them somewhere that is
-        not this account — a password manager vault, a printed card.
+        <PersianText text={"Ten single-use codes for the day you cannot unlock MatChat. Store them somewhere that is not this account — a password manager vault, a printed card."} />
       </p>
 
       {revealed ? (
@@ -707,20 +713,20 @@ function RecoveryCodesSection() {
             ))}
           </div>
           <p className="mt-2 text-[12px] leading-snug text-danger">
-            These replace every code you had before. Copy them now — they will not be shown again.
+            <PersianText text={"These replace every code you had before. Copy them now — they will not be shown again."} />
           </p>
           <button
             onClick={copyAll}
             className="mt-3 rounded-xl border border-line px-3 py-2 text-[13px] font-semibold text-ink transition-colors hover:bg-hover-2"
           >
-            {copied ? "Copied" : "Copy all 10"}
+            {copied ? localizedUi("Copied") : localizedUi("Copy all 10")}
           </button>
         </>
       ) : (
         <div className="mt-3 flex items-center justify-between gap-3">
           <span className={`text-[13px] ${unused === 0 ? "text-danger" : "text-ink"}`}>
             {unused === 0
-              ? "No unused codes left — generate a new set"
+              ? localizedUi("No unused codes left — generate a new set")
               : `${unused} of ${total} unused`}
           </span>
           <button
@@ -728,7 +734,7 @@ function RecoveryCodesSection() {
             disabled={regenerate.isPending}
             className="rounded-xl border border-line px-3 py-2 text-[13px] font-semibold text-ink transition-colors hover:bg-hover-2 disabled:opacity-50"
           >
-            {regenerate.isPending ? "Generating…" : unused === 0 ? "Generate codes" : "Generate new set"}
+            {regenerate.isPending ? localizedUi("Generating…") : unused === 0 ? localizedUi("Generate codes") : localizedUi("Generate new set")}
           </button>
         </div>
       )}

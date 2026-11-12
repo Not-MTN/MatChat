@@ -22,7 +22,7 @@ import { decryptSecretRow } from "./secret-chat";
 
 /** Frame payload as sent by app/api/events/route.ts (audience stripped). */
 type RealtimeFrame = {
-  type: "message" | "message-update" | "chat" | "typing" | "game";
+  type: "message" | "message-update" | "chat" | "typing" | "game" | "music";
   /** null on the cross-instance fallback tick, which knows only "something". */
   chatId: string | null;
   at: number;
@@ -89,6 +89,83 @@ let lastEventId = 0;
 const listeners = new Set<Listener>();
 const statusListeners = new Set<() => void>();
 
+/*
+ * Reopening a stream the browser has given up on.
+ *
+ * EventSource reconnects by itself after a DROPPED connection (a network blip,
+ * the server ending the response at SSE_MAX_STREAM_MS). It does NOT reconnect
+ * after a REFUSED one: any answer that is not a 200 `text/event-stream` — a 401
+ * because the request raced a sign-in, a 502/503 from a proxy during a deploy, a
+ * 429 — moves it to CLOSED for good, and `onerror` is the only notice.
+ *
+ * Nothing used to act on that, so one bad response cost the tab its realtime
+ * until the next full page load. Every query stayed on its fast fallback
+ * interval — roughly twenty times the request rate of a live tab — with nothing
+ * on screen to say so. The common way in was signing in: the stream was opened
+ * on the login page, answered 401, and was never asked for again.
+ *
+ * So a closed source is replaced: after a capped, jittered backoff, or at once
+ * when the tab becomes visible again or the network returns. It is a one-shot
+ * timer, not a tick — a stream that is open (or connecting) never has one
+ * pending, and a hidden tab does not retry at all until it is looked at.
+ */
+/** `EventSource.CLOSED`. A literal, because a test double has no statics. */
+const SOURCE_CLOSED = 2;
+const REOPEN_BASE_MS = 1_000;
+const REOPEN_MAX_MS = 30_000;
+let reopenTimer: ReturnType<typeof setTimeout> | null = null;
+let reopenAttempt = 0;
+
+function tabHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+function cancelReopen() {
+  if (reopenTimer === null) return;
+  clearTimeout(reopenTimer);
+  reopenTimer = null;
+}
+
+/** Replace a closed source now, if anybody is still listening. */
+function reopenNow() {
+  if (refCount <= 0 || source) return;
+  cancelReopen();
+  open();
+}
+
+function scheduleReopen() {
+  if (reopenTimer !== null || refCount <= 0) return;
+  const ceiling = Math.min(REOPEN_MAX_MS, REOPEN_BASE_MS * 2 ** reopenAttempt);
+  reopenAttempt += 1;
+  // Jitter over the upper half of the window: tabs that lost the same server at
+  // the same moment must not all come back in the same millisecond.
+  const delay = ceiling / 2 + Math.random() * (ceiling / 2);
+  reopenTimer = setTimeout(() => {
+    reopenTimer = null;
+    // Nobody is looking: wait for `visibilitychange` instead of retrying in the
+    // background on behalf of a tab that may never be opened again.
+    if (tabHidden()) return;
+    reopenNow();
+  }, delay);
+}
+
+/** The tab was brought back, or the network returned: do not wait out a backoff. */
+function onWake() {
+  if (!tabHidden()) reopenNow();
+}
+
+function watchForWake() {
+  if (typeof window === "undefined") return;
+  window.addEventListener("online", onWake);
+  document.addEventListener("visibilitychange", onWake);
+}
+
+function stopWatchingForWake() {
+  if (typeof window === "undefined") return;
+  window.removeEventListener("online", onWake);
+  document.removeEventListener("visibilitychange", onWake);
+}
+
 function setConnected(next: boolean) {
   if (connected === next) return;
   connected = next;
@@ -101,12 +178,12 @@ function emit(frame: RealtimeFrame) {
 
 function parse(raw: string, fallbackType: RealtimeFrame["type"], lastEventId?: string): RealtimeFrame | null {
   try {
-    const data = JSON.parse(raw) as Partial<RealtimeFrame>;
+    const data = JSON.parse(raw) as Partial<RealtimeFrame> & { transient?: boolean };
     // `ev.lastEventId` is the SSE `id:` line, which is where the cursor actually
     // lives (the frame body deliberately does not duplicate it).
     const streamId = Number(lastEventId);
     return {
-      streamId: Number.isInteger(streamId) && streamId > 0 ? streamId : undefined,
+      streamId: data.transient !== true && Number.isInteger(streamId) && streamId > 0 ? streamId : undefined,
       type: (data.type as RealtimeFrame["type"]) ?? fallbackType,
       chatId: typeof data.chatId === "string" ? data.chatId : null,
       at: typeof data.at === "number" ? data.at : Date.now(),
@@ -135,9 +212,21 @@ function open() {
   // for it rather than trusting onopen, which can fire for a response that a
   // proxy will then buffer forever — if frames cannot get through we would
   // rather stay in fallback polling than believe we are live.
-  es.addEventListener("ready", () => setConnected(true));
+  es.addEventListener("ready", () => {
+    reopenAttempt = 0;
+    setConnected(true);
+  });
+  // Filtered typing events still advance the server's durable scan. Preserve
+  // that checkpoint across page reloads without notifying application listeners.
+  es.addEventListener("cursor", (ev) => {
+    const id = Number((ev as MessageEvent).lastEventId);
+    if (Number.isInteger(id) && id > lastEventId) {
+      lastEventId = id;
+      writeCursor(id);
+    }
+  });
 
-  for (const type of ["message", "message-update", "chat", "typing", "game"] as const) {
+  for (const type of ["message", "message-update", "music", "chat", "typing", "game"] as const) {
     es.addEventListener(type, (ev) => {
       const event = ev as MessageEvent<string> & { lastEventId?: string };
       const frame = parse(event.data, type, event.lastEventId);
@@ -155,13 +244,23 @@ function open() {
   }
 
   es.onerror = () => {
-    // EventSource reconnects on its own (honouring the server's `retry:`); we
-    // only need to fall back to fast polling until "ready" arrives again.
+    // Fall back to fast polling until "ready" arrives again.
     setConnected(false);
+    // A dropped connection is still CONNECTING here and the browser retries it
+    // on its own (honouring the server's `retry:`). A refused one is CLOSED and
+    // will never be retried — see "Reopening a stream" above.
+    if (source === es && es.readyState === SOURCE_CLOSED) {
+      es.close();
+      source = null;
+      scheduleReopen();
+    }
   };
 }
 
 function close() {
+  cancelReopen();
+  reopenAttempt = 0;
+  stopWatchingForWake();
   source?.close();
   source = null;
   setConnected(false);
@@ -188,6 +287,7 @@ export function resetRealtimeCursor(): void {
 export function subscribeRealtime(listener: Listener): () => void {
   listeners.add(listener);
   refCount += 1;
+  if (refCount === 1) watchForWake();
   open();
   return () => {
     listeners.delete(listener);
@@ -208,20 +308,28 @@ export function subscribeRealtime(listener: Listener): () => void {
  * always renders the polling configuration and hydration cannot mismatch.
  */
 export function useRealtimeStatus(): boolean {
-  return useSyncExternalStore(
-    (cb) => {
-      statusListeners.add(cb);
-      return () => statusListeners.delete(cb);
-    },
-    () => connected,
-    () => false
-  );
+  return useSyncExternalStore(onRealtimeStatusChange, isRealtimeLive, () => false);
+}
+
+/** The same answer for code that is not a component (lib/use-typing.ts). */
+export function isRealtimeLive(): boolean {
+  return connected;
+}
+
+/** Be told when the stream starts or stops delivering. Returns the unsubscribe. */
+export function onRealtimeStatusChange(listener: () => void): () => void {
+  statusListeners.add(listener);
+  return () => {
+    statusListeners.delete(listener);
+  };
 }
 
 /**
  * Mount the stream and translate frames into cache invalidations.
  *
- * Call once, high in the authenticated tree. Invalidation (rather than writing
+ * Call once, high in the authenticated tree (components/AppSessionBridge.tsx).
+ * NOT in the root providers: those also wrap the login screen, where there is
+ * no session and the stream can only be refused. Invalidation (rather than writing
  * server data straight into the cache) is what keeps this safe and simple: the
  * refetch goes through the same endpoints, with the same auth, and TanStack
  * Query dedupes bursts for us — so ten reactions in a second cost one request.
@@ -252,6 +360,7 @@ export function useRealtimeSync(queryClient: QueryClient) {
       // consumes it directly. Invalidating queries for a keystroke would put the
       // chat list on a refetch loop while someone writes a long message.
       if (frame.type === "typing") return;
+      if (frame.type === "music") return;
 
       /*
        * A game frame invalidates the game and NOTHING else — in particular not

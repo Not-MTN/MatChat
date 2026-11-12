@@ -1,5 +1,7 @@
 "use client";
-import { useRef, useState } from "react";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useCancelScheduled, useScheduleMessage, useScheduledMessages } from "@/lib/chat-queries";
 import { TimerIcon, XMini } from "./icons";
@@ -90,10 +92,33 @@ export function ScheduledSend({
   /** Called once the message is queued, so the composer can clear itself. */
   onScheduled: () => void;
 }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const [open, setOpen] = useState(false);
   const [when, setWhen] = useState("");
   const [confirming, setConfirming] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [open]);
 
   const { data } = useScheduledMessages(chatId);
   const schedule = useScheduleMessage(chatId);
@@ -142,11 +167,12 @@ export function ScheduledSend({
   };
 
   return (
-    <div className="relative">
+    <div ref={rootRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
-        aria-label="Send this message later"
+        aria-label={translateStaticLabel("Send this message later")}
         aria-expanded={open}
         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
           open || pending.length > 0 ? "bg-accent/15 text-accent" : "text-mist hover:bg-hover hover:text-ink"
@@ -163,11 +189,11 @@ export function ScheduledSend({
       {open ? (
         <div className="absolute bottom-11 start-0 z-30 w-72 rounded-2xl border border-line/60 bg-panel/95 p-3 shadow-pop backdrop-blur-xl">
           <div className="mb-2 flex items-center justify-between">
-            <h3 className="text-[13px] font-semibold text-ink">Send later</h3>
+            <h3 className="text-[13px] font-semibold text-ink"><PersianText text={"Send later"} /></h3>
             <button
               type="button"
               onClick={() => setOpen(false)}
-              aria-label="Close"
+              aria-label={translateStaticLabel("Close")}
               className="text-mist hover:text-ink"
             >
               <XMini />
@@ -175,7 +201,7 @@ export function ScheduledSend({
           </div>
 
           <label className="mb-1 block text-[11px] text-mist" htmlFor="scheduled-at">
-            When (your local time)
+            <PersianText text={"When (your local time)"} />
           </label>
           <input
             id="scheduled-at"
@@ -193,7 +219,7 @@ export function ScheduledSend({
             className="mb-2 w-full rounded-lg border border-line bg-panel-2 px-2 py-1.5 text-[13px] text-ink outline-none focus:border-accent"
           />
           <p className="mb-2 text-[11px] leading-snug text-mist">
-            Delivered on the first run after that moment, so allow up to a minute.
+            <PersianText text={"Delivered on the first run after that moment, so allow up to a minute."} />
           </p>
           <button
             type="button"
@@ -201,7 +227,7 @@ export function ScheduledSend({
             disabled={confirming || schedule.isPending}
             className="w-full rounded-full bg-accent px-3 py-2 text-[13px] font-semibold text-white disabled:opacity-50"
           >
-            {schedule.isPending ? "Queueing…" : "Queue this message"}
+            {schedule.isPending ? localizedUi("Queueing…") : localizedUi("Queue this message")}
           </button>
 
           {pending.length > 0 ? (
@@ -228,7 +254,7 @@ export function ScheduledSend({
                         onError: (err) => toast("Could not cancel", { description: (err as Error)?.message }),
                       })
                     }
-                    aria-label="Cancel this scheduled message"
+                    aria-label={translateStaticLabel("Cancel this scheduled message")}
                     className="shrink-0 text-mist transition-colors hover:text-danger"
                   >
                     <XMini />

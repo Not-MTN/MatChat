@@ -4,14 +4,16 @@
  * Every read is strictly WHERE user_id = <session user>. The history prune lives
  * in lib/jobs.ts (cleanup job), never on the request path.
  */
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
-import { musicPlayHistory, musicSavedTracks } from "@/db/schema";
+import { musicPlayHistory, musicSavedTracks, musicSongs } from "@/db/schema";
 import {
   snapshotToTrack,
   trackToSnapshot,
   type MusicSnapshot,
 } from "@/lib/music/providers";
+import { rowToSong } from "@/lib/music/catalog";
+import { songToTrack } from "@/lib/music/song-track";
 import type { MusicProvider, MusicTrack } from "@/lib/player";
 
 const HISTORY_KEEP = 500;
@@ -52,6 +54,15 @@ function rowTrack(provider: string, trackId: string, snapshot: unknown): MusicTr
   });
 }
 
+/** Rehydrate catalog entries from the authoritative table, not client snapshots.
+ * Snapshots deliberately strip relative URLs; a deleted song stays unplayable. */
+async function catalogTracks(db: Db, rows: { provider: string; trackId: string }[]) {
+  const ids = [...new Set(rows.filter((r) => r.provider === "matchat" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(r.trackId)).map((r) => r.trackId))];
+  if (!ids.length) return new Map<string, MusicTrack>();
+  const songs = await db.select().from(musicSongs).where(inArray(musicSongs.id, ids));
+  return new Map(songs.map((song) => [song.id, songToTrack(rowToSong(song))]));
+}
+
 /** List the caller's saved tracks, newest first. */
 export async function listSavedTracks(db: Db, userId: string, limit = 100): Promise<SavedRow[]> {
   const rows = await db
@@ -60,11 +71,14 @@ export async function listSavedTracks(db: Db, userId: string, limit = 100): Prom
     .where(eq(musicSavedTracks.userId, userId))
     .orderBy(desc(musicSavedTracks.createdAt))
     .limit(Math.min(200, Math.max(1, limit)));
+  const catalog = await catalogTracks(db, rows);
   return rows.map((r) => ({
     id: r.id,
     provider: asProvider(r.provider),
     trackId: r.trackId,
-    track: rowTrack(r.provider, r.trackId, r.snapshot),
+    track: r.provider === "matchat"
+      ? catalog.get(r.trackId) ?? { ...rowTrack(r.provider, r.trackId, r.snapshot), sourceUrl: undefined, previewUrl: undefined }
+      : rowTrack(r.provider, r.trackId, r.snapshot),
     createdAt: r.createdAt.toISOString(),
   }));
 }
@@ -163,11 +177,14 @@ export async function listPlayHistory(
     .where(eq(musicPlayHistory.userId, userId))
     .orderBy(desc(musicPlayHistory.playedAt))
     .limit(Math.min(HISTORY_KEEP, Math.max(1, limit)));
+  const catalog = await catalogTracks(db, rows);
   return rows.map((r) => ({
     id: r.id,
     provider: asProvider(r.provider),
     trackId: r.trackId,
-    track: rowTrack(r.provider, r.trackId, r.snapshot),
+    track: r.provider === "matchat"
+      ? catalog.get(r.trackId) ?? { ...rowTrack(r.provider, r.trackId, r.snapshot), sourceUrl: undefined, previewUrl: undefined }
+      : rowTrack(r.provider, r.trackId, r.snapshot),
     playedAt: r.playedAt.toISOString(),
   }));
 }

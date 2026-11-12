@@ -55,9 +55,12 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   contact's profile. Messages are encrypted on your device (X25519 → HKDF →
   AES-256-GCM) before they leave it and decrypted only on the recipient's —
   the server relays your public key and stores ciphertext, and never sees the
-  plaintext. Because of that, secret chats are text-only, are excluded from
-  search and export, and can't be forwarded, edited or restored; the chat list
-  and push previews show a fixed lock label instead of a snippet
+  plaintext. Encrypted attachments and optional local encrypted search are
+  supported; forwarding and server-side search/export do not reveal plaintext.
+  The chat list and push previews show a fixed lock label instead of a snippet.
+  Secret chat has not had an independent security review and does not provide
+  forward secrecy against compromise of the stored device keyring. See
+  `docs/SECRET_CHAT_LIMITATIONS.md` before relying on it.
 - **Rich text** inline in any message: `**bold**`, `__italic__`, `~~strikethrough~~`,
   `` `code` `` and `||spoiler||` (tap to reveal). Spoiler text is sealed out of the
   chat-list preview, push previews and search results — the surfaces without the
@@ -172,12 +175,12 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   register/remove passkeys in Settings → Security. Registration requires the
   live session AND a cleared two-step gate, so a locked or stolen shell cannot
   plant a credential on the account — see [`docs/PASSKEYS.md`](docs/PASSKEYS.md)
-- **Reporting**: "Report" on a message or a person files a fixed reason (spam,
-  harassment, hate, violence, sexual content, something else) plus an optional note.
-  An operator works the queue in **Settings → Privacy & security → Moderation**, sees
-  only the reported item, and can dismiss it or mark it actioned. Reports never show
-  the reporter what happened, and MatChat offers no in-app suspend button — see
-  [`docs/MODERATION.md`](docs/MODERATION.md) for what an operator can and cannot do
+- **Reporting and moderation**: people can report users and non-timed messages;
+  admins and owners can review and resolve reports in Settings → Privacy &
+  security → Password & sessions → Moderation. Secret-message content remains
+  unavailable to the server. Admins and owners can separately suspend and
+  reinstate eligible accounts; resolving a report alone does not suspend anyone.
+  See [`docs/MODERATION.md`](docs/MODERATION.md) for enforcement and limits.
 
 ## Sending media & storage
 
@@ -220,6 +223,7 @@ Everything an operator needs, in `docs/`:
 | [`RTL.md`](docs/RTL.md) | Persian interface language: the logical-property mirroring contract, what stays physical on purpose, and what a full translation layer would still add |
 | [`MOTION.md`](docs/MOTION.md) | The motion token layer, the entrance set, press feedback (`mc-press`), reduced-motion interplay, and the dead-CSS policy — all pinned by ui §59 |
 | [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
+| [`LYRICS.md`](docs/LYRICS.md) | LRCLIB lookup, synced lyrics, local caching, privacy and limitations |
 | [`MUSIC.md`](docs/MUSIC.md) | Free music player: providers, zero-cost rules, and what works on iOS / Android / desktop |
 | [`GAMES.md`](docs/GAMES.md) | Turn-based games: the two-table model, one card per session, server-authoritative play, the No-Polling Rule, and the four touches that add a game |
 | [`ESTATES_PLAYABILITY_REVIEW.md`](docs/ESTATES_PLAYABILITY_REVIEW.md) | The Monopoly (Estates) playability pass: what was found and fixed across moves, races, dice, ownership, controls and context, and what still needs a deployed multi-device soak |

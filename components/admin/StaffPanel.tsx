@@ -1,4 +1,6 @@
 "use client";
+import { useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { toast } from "sonner";
 import { formatWhen, userLabel } from "@/lib/chat-format";
@@ -17,6 +19,7 @@ import {
 } from "@/lib/platform-roles";
 import { VerifiedTick } from "@/components/ui/VerifiedTick";
 import { useOverlayBack } from "@/components/use-back-navigation";
+import { useEscapeClose } from "@/components/use-escape-close";
 
 /**
  * Who holds platform power, and the only UI for changing it.
@@ -44,6 +47,8 @@ import { useOverlayBack } from "@/components/use-back-navigation";
  * between an operator understanding the model and filing a bug about a dead button.
  */
 export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const localizedUi = useUiText();
+  const translateStaticLabel = usePersianText();
   const me = useMe();
   const myRole = normalizeRole(me.data?.role);
   const canRead = can(myRole, "staff.read");
@@ -69,6 +74,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
    * for a panel that never rendered is a press the user has to spend twice.
    */
   useOverlayBack(open && canRead, onClose);
+  useEscapeClose(open && canRead, onClose);
 
   if (!open || !canRead) return null;
 
@@ -109,38 +115,37 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Staff and permissions"
+        aria-label={translateStaticLabel("Staff and permissions")}
         className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line bg-pop shadow-modal sm:bottom-auto sm:top-1/2 sm:max-h-[min(760px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
       >
         <div className="flex items-center gap-2 border-b border-line px-4 py-3">
-          <h2 className="min-w-0 flex-1 text-[15px] font-bold text-ink">Staff &amp; permissions</h2>
+          <h2 className="min-w-0 flex-1 text-[15px] font-bold text-ink"><PersianText text={"Staff & permissions"} /></h2>
           <span className="rounded-full bg-inset px-2 py-0.5 text-[11px] font-semibold text-mist">
-            You: {ROLE_LABELS[myRole]}
+            <PersianText text={"You:"} /> {ROLE_LABELS[myRole]}
           </span>
           <button
             type="button"
             onClick={onClose}
             className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist transition-colors hover:bg-hover hover:text-ink"
           >
-            Close
+            <PersianText text={"Close"} />
           </button>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
           {!canGrant ? (
             <p className="mb-3 rounded-xl bg-inset px-3 py-2 text-[12px] leading-relaxed text-mist">
-              Admins see the roster but cannot change it — only the owner can grant or revoke roles,
-              so a single compromised admin can&rsquo;t re-appoint itself.
+              <PersianText text={"Admins see the roster but cannot change it — only the owner can grant or revoke roles, so a single compromised admin can’t re-appoint itself."} />
             </p>
           ) : null}
 
           {canGrant ? (
             <section className="mb-4" data-grant-form="">
               <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-fog">
-                Give someone a role
+                <PersianText text={"Give someone a role"} />
               </h3>
               <label className="mb-2 block">
-                <span className="mb-1 block text-[11px] font-semibold text-mist">Their @handle</span>
+                <span className="mb-1 block text-[11px] font-semibold text-mist"><PersianText text={"Their @handle"} /></span>
                 <input
                   className="mc-input w-full text-[13px]"
                   value={handle}
@@ -171,7 +176,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
               <p className="mb-2 text-[11px] leading-relaxed text-fog">{ROLE_HINTS[role]}</p>
               <label className="mb-2 block">
                 <span className="mb-1 block text-[11px] font-semibold text-mist">
-                  Why (optional — goes in the audit log)
+                  <PersianText text={"Why (optional — goes in the audit log)"} />
                 </span>
                 <input
                   className="mc-input w-full text-[13px]"
@@ -189,7 +194,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
                 className="h-9 w-full rounded-full bg-accent text-[13px] font-bold text-white transition-opacity disabled:opacity-40"
                 data-grant-submit=""
               >
-                {grant.isPending ? "Saving…" : `Make ${ROLE_LABELS[role].toLowerCase()}`}
+                {grant.isPending ? localizedUi("Saving…") : `Make ${ROLE_LABELS[role].toLowerCase()}`}
               </button>
             </section>
           ) : null}
@@ -201,7 +206,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
             {roster.isPending ? (
               <p className="text-[12px] text-fog">Loading…</p>
             ) : staff.length === 0 ? (
-              <p className="text-[12px] text-fog">Nobody yet.</p>
+              <p className="text-[12px] text-fog"><PersianText text={"Nobody yet."} /></p>
             ) : (
               <ul className="space-y-1.5">
                 {staff.map((row) => (
@@ -221,7 +226,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
           </section>
 
           <section className="mb-4">
-            <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-fog">The ladder</h3>
+            <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-fog"><PersianText text={"The ladder"} /></h3>
             <ul className="space-y-1">
               {PLATFORM_ROLES.map((r) => (
                 <li key={r} className="text-[11px] leading-relaxed text-mist">
@@ -237,7 +242,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
           {log.length > 0 ? (
             <section>
               <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-fog">
-                Recent changes
+                <PersianText text={"Recent changes"} />
               </h3>
               <ul className="space-y-1">
                 {log.slice(0, 12).map((g) => (
@@ -391,8 +396,7 @@ function StaffRowView({
             data-nickname-input={row.username}
           />
           <p className="mt-1.5 text-[10px] leading-snug text-fog">
-            The public credit under songs and playlists they add. Leave empty to use their name
-            instead. Unique across staff, {STAFF_NICKNAME_MAX} characters max.
+            <PersianText text={"The public credit under songs and playlists they add. Leave empty to use their name instead. Unique across staff,"} /> {STAFF_NICKNAME_MAX} characters max.
           </p>
           <div className="mt-1.5 flex justify-end gap-2">
             <MiniButton onClick={() => setEditingNick(false)} label="Cancel" />
@@ -406,7 +410,7 @@ function StaffRowView({
               className="rounded-full bg-accent px-3 py-1 text-[11px] font-bold text-white transition-opacity disabled:opacity-40"
               data-nickname-save={row.username}
             >
-              Save
+              <PersianText text={"Save"} />
             </button>
           </div>
         </div>

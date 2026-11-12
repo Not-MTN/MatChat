@@ -1,4 +1,5 @@
 "use client";
+import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { EMOJI_CATEGORIES, searchEmojis } from "@/lib/emoji-data";
 import { clearRecent, mergeQuickReactions, recordRecent, useRecent, type RecentKind } from "@/lib/recent-picks";
@@ -142,6 +143,7 @@ export function EmojiPickerPanel({
   /** When given, a GIFs tab is shown. */
   onPickGif?: (pick: GifPick) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const hasTabs = !!onPickSticker || !!onPickGif;
   const [tab, setTab] = useState<PickerTab>("emoji");
   const [query, setQuery] = useState("");
@@ -246,7 +248,7 @@ export function EmojiPickerPanel({
     <div className="w-full select-none overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-xl">
       {/* Emoji / Stickers / GIFs switcher */}
       {hasTabs && (
-        <div className="flex gap-1 px-2 pt-2" role="tablist" aria-label="Picker sections">
+        <div className="flex gap-1 px-2 pt-2" role="tablist" aria-label={translateStaticLabel("Picker sections")}>
           {(["emoji", "stickers", "gifs"] as PickerTab[])
             .filter((t) => t === "emoji" || (t === "stickers" ? !!onPickSticker : !!onPickGif))
             .map((t) => (
@@ -282,7 +284,7 @@ export function EmojiPickerPanel({
           {query && (
             <button
               onClick={clearSearch}
-              aria-label="Clear search"
+              aria-label={translateStaticLabel("Clear search")}
               className="absolute end-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover-2 hover:text-ink"
             >
               <CloseSmall />
@@ -326,7 +328,7 @@ export function EmojiPickerPanel({
       {tab === "emoji" && quickRow && !searching && (
         <div className="flex items-center gap-0.5 border-y border-line/60 px-2 py-1.5">
           <span className="me-1 shrink-0 text-[11px] font-medium uppercase tracking-wide text-fog">
-            Quick
+            <PersianText text={"Quick"} />
           </span>
           {quickRow.map((e) => (
             <EmojiButton key={e} char={e} size="sm" onClick={pickEmoji} />
@@ -352,7 +354,7 @@ export function EmojiPickerPanel({
             ) : (
               <>
                 <div className="mb-1 px-1 text-[11px] font-medium uppercase tracking-wide text-fog">
-                  Results
+                  <PersianText text={"Results"} />
                 </div>
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(40px,1fr))] justify-items-center gap-0.5">
                   {results.map(({ char }) => (

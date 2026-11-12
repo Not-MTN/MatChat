@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText } from "@/lib/i18n";
 import React from "react";
 
 /** Full-screen branded layout shared by the login / register screens. */
@@ -36,7 +37,7 @@ export function AuthShell({
           <h1 className="fade-up mt-5 text-[34px] font-black tracking-tight" style={{ animationDelay: "60ms" }}>
             MatChat<span className="bg-gradient-to-r from-accent to-[#14B8A6] bg-clip-text text-transparent">.</span>
           </h1>
-          <p className="fade-up mt-1.5 text-[15px] text-mist" style={{ animationDelay: "120ms" }}>Better chats. Closer people.</p>
+          <p className="fade-up mt-1.5 text-[15px] text-mist" style={{ animationDelay: "120ms" }}><PersianText text={"Better chats. Closer people."} /></p>
         </div>
 
         {/* Form card */}
@@ -50,9 +51,9 @@ export function AuthShell({
         {/* Demo info */}
         {showDemo && (
           <div className="fade-up mt-5 rounded-2xl border border-accent/20 bg-accent/[0.06] p-4 text-center text-[13px] leading-relaxed text-mist backdrop-blur-sm" style={{ animationDelay: "300ms" }}>
-            <span className="font-semibold text-ink">This is a demo build.</span>
+            <span className="font-semibold text-ink"><PersianText text={"This is a demo build."} /></span>
             <br />
-            Demo account:
+            <PersianText text={"Demo account:"} />
             <span className="ms-1.5 rounded-md bg-panel-2 px-1.5 py-0.5 font-mono text-[12px] text-accent">
               demo@matchat.app
             </span>

@@ -44,6 +44,7 @@ import {
 import { useRealtimeStatus } from "@/lib/realtime-client";
 import { loadLocalPrefs } from "@/lib/app-prefs";
 import { decryptSecretRow, decryptSecretRows } from "@/lib/secret-chat";
+import { SECRET_DEVICES_CHANGED } from "@/lib/secret-envelope";
 import {
   clearSecretIndex,
   indexSecretMessages,
@@ -435,17 +436,29 @@ export function useSecretChatSession(chatId: string | null, isSecret: boolean): 
   if (state.chatId !== chatId) {
     setState({ chatId, status: isSecret ? "waiting" : "ready" });
   }
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     if (!chatId || !isSecret) return;
     let alive = true;
     let settled = false;
+    let waited = false;
     const establish = () => {
       void import("@/lib/secret-chat").then(({ establishSecretSession }) =>
         establishSecretSession(chatId)
           .then((s) => {
             if (!alive) return;
-            if (s === "ready") settled = true;
+            if (s === "ready") {
+              settled = true;
+              // The identity check ran while this chat was still waiting and was
+              // answered "no safety number yet" — an answer it then keeps for
+              // minutes (see useSecretIdentity). The verification sheet tells
+              // the person it "fills in as soon as they do", so the moment the
+              // other key arrives is the moment to ask again.
+              if (waited) void queryClient.invalidateQueries({ queryKey: chatKeys.secretIdentity(chatId) });
+            } else {
+              waited = true;
+            }
             setState({ chatId, status: s });
           })
           .catch(() => {})
@@ -461,7 +474,7 @@ export function useSecretChatSession(chatId: string | null, isSecret: boolean): 
       alive = false;
       clearInterval(timer);
     };
-  }, [chatId, isSecret]);
+  }, [chatId, isSecret, queryClient]);
 
   return state.status;
 }
@@ -487,14 +500,27 @@ export function useSecretChatSession(chatId: string | null, isSecret: boolean): 
  * open and immediately when the tab comes back, which is what turns "the other
  * person moved to a new device" into a notice within a few minutes instead of
  * the next time the chat happens to be reopened.
+ *
+ * `fresh` is for the screen where two people compare numbers. A minute-old answer
+ * is fine for a banner; on that screen it is the difference between a match and a
+ * false alarm. If the other person opened the chat on a new device forty seconds
+ * ago, the cached number — and the QR code drawn from it — still describes their
+ * old one, their new device scans it against its own, and both are told "this
+ * chat may be intercepted" about a chat nobody touched. So opening that screen
+ * always asks again.
  */
-export function useSecretIdentity(chatId: string | null, enabled = true) {
+export function useSecretIdentity(
+  chatId: string | null,
+  enabled = true,
+  { fresh = false }: { fresh?: boolean } = {}
+) {
   return useQuery({
     queryKey: chatKeys.secretIdentity(chatId ?? ""),
     queryFn: () => import("@/lib/secret-chat").then(({ verifySecretIdentity }) => verifySecretIdentity(chatId!)),
     enabled: !!chatId && enabled,
     staleTime: 60_000,
     gcTime: Infinity,
+    refetchOnMount: fresh ? "always" : true,
     refetchOnWindowFocus: true,
     refetchInterval: 5 * 60_000,
     retry: false,
@@ -907,10 +933,14 @@ export function useOpenTimedMessage(chatId: string | null) {
   return useMutation({
     mutationFn: (messageId: string) =>
       postJson<MessageRow>(`/api/messages/${encodeURIComponent(messageId)}/open-timed`, {}),
-    onSuccess: (row) => {
+    onSuccess: async (row) => {
       if (chatId) {
+        // The server's row for a secret chat is the envelope. Spliced in as it
+        // came, it replaced the words the recipient was reading with a wall of
+        // base64 at the exact moment their timer started.
+        const opened = await decryptSecretRow(chatId, row);
         queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
-          prev ? mergeMessages(prev, [row]) : prev
+          prev ? mergeMessages(prev, [opened]) : prev
         );
       }
       void queryClient.invalidateQueries({ queryKey: chatKeys.chats });
@@ -1015,6 +1045,56 @@ export function sendPayload(chatId: string | null, input: SendMessageInput) {
   return { chatId, ...body };
 }
 
+/** How many times one send may be sealed again before the refusal is shown. */
+const MAX_RESEALS = 2;
+
+/**
+ * POST one send — and, for a secret message the server refused because it was
+ * sealed for an out-of-date list of devices, seal it again and resend.
+ *
+ * The refusal is not the sender's mistake and is not theirs to fix: the other
+ * person opened the chat on a new device after this page last looked. So it is
+ * handled here, under the bubble that is already on screen, instead of being
+ * turned into a failed message with a retry button. It needs the words to do it,
+ * which is why it only applies to a send that carries `secretText`; anything
+ * else that is refused is thrown as it always was.
+ *
+ * Twice, not once: a device can register between the re-read and the resend.
+ * After that the refusal is real and the person should see it.
+ */
+async function postSend(
+  chatId: string | null,
+  input: SendMessageInput,
+  onResealed?: () => void
+): Promise<MessageRow> {
+  let current = input;
+  for (let attempt = 0; ; attempt += 1) {
+    const res = await fetch("/api/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(sendPayload(chatId, current)),
+    });
+    const body = (await res.json().catch(() => null)) as
+      | (MessageRow & { error?: string; code?: string; details?: Record<string, string[]> })
+      | null;
+    if (res.ok) return body as MessageRow;
+    const words = typeof current === "string" ? undefined : current.secretText;
+    if (
+      res.status !== 409 ||
+      body?.code !== SECRET_DEVICES_CHANGED ||
+      !chatId ||
+      typeof current === "string" ||
+      typeof words !== "string" ||
+      attempt >= MAX_RESEALS
+    ) {
+      throw new ApiError(res.status, apiErrorMessage(res.status, body));
+    }
+    const { resealSecretText } = await import("@/lib/secret-chat");
+    current = { ...current, content: await resealSecretText(chatId, words) };
+    onResealed?.();
+  }
+}
+
 /**
  * Send a held message from a page that is on its way out.
  *
@@ -1051,7 +1131,14 @@ export function useSendMessage(
   const queryClient = useQueryClient();
 
   const mutation = useMutation({
-    mutationFn: (input: SendMessageInput) => postJson<MessageRow>("/api/messages", sendPayload(chatId, input)),
+    mutationFn: (input: SendMessageInput) =>
+      postSend(chatId, input, () => {
+        // The other person's devices changed under this chat. The banner's
+        // identity check would notice on its own within minutes; it is asked now
+        // because "they are on a new device" is news the sender should not get
+        // later than the message that found it out.
+        if (chatId) void queryClient.invalidateQueries({ queryKey: chatKeys.secretIdentity(chatId) });
+      }),
     onMutate: async (input) => {
       if (!chatId) return { tempId: undefined as string | undefined, previous: undefined };
       const key = chatKeys.messages(chatId);
@@ -1691,10 +1778,10 @@ export type AdminReportDetail = {
   target: Record<string, unknown> & { kind: string; exists: boolean };
 };
 
-export function useAdminReports(enabled: boolean) {
+export function useAdminReports(enabled: boolean, status: "open" | "dismissed" | "actioned" = "open", offset = 0) {
   return useQuery({
-    queryKey: ["admin-reports"],
-    queryFn: () => getJson<{ reports: AdminReport[]; openCount: number }>("/api/admin/reports?status=open&limit=50"),
+    queryKey: ["admin-reports", status, offset],
+    queryFn: () => getJson<{ reports: AdminReport[]; openCount: number }>(`/api/admin/reports?status=${status}&limit=50&offset=${offset}`),
     enabled,
   });
 }
@@ -1718,6 +1805,15 @@ export function useResolveReport() {
       queryClient.invalidateQueries({ queryKey: ["admin-reports"] });
       queryClient.invalidateQueries({ queryKey: ["admin-report"] });
     },
+  });
+}
+
+export function useReportAccountAction() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (fields: { id: string; action: "suspend" | "reinstate"; reason: string }) =>
+      postJson<{ ok: boolean }>(`/api/admin/reports/${encodeURIComponent(fields.id)}/account`, { action: fields.action, reason: fields.reason }),
+    onSuccess: () => { client.invalidateQueries({ queryKey: ["admin-report"] }); client.invalidateQueries({ queryKey: ["admin-reports"] }); },
   });
 }
 
@@ -2979,7 +3075,9 @@ export function usePostMessageToChat() {
   const queryClient = useQueryClient();
   return useCallback(
     async (chatId: string, input: SendMessageInput) => {
-      const row = await postJson<MessageRow>("/api/messages", sendPayload(chatId, input));
+      // Decrypted for the same reason every other row is: the destination may be
+      // a secret chat, and its cache holds words, never envelopes.
+      const row = await decryptSecretRow(chatId, await postSend(chatId, input));
       queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
         prev ? replaceMessage(prev, row) : prev
       );
@@ -3054,16 +3152,24 @@ export function useDraftPersistence(
   // draft is not written straight back (and the previous chat's state is never
   // written into the new one while the request is in flight).
   const suppressSave = useRef(true);
+  // A slow draft response must not overwrite anything the person has typed,
+  // attached or quoted since the request began, even if they subsequently clear it.
+  const revision = useRef(0);
+  const { content, replyToId, attachments } = snapshot;
+  useEffect(() => {
+    revision.current += 1;
+  }, [content, replyToId, attachments, chatId]);
 
   useEffect(() => {
     suppressSave.current = true;
     if (!chatId) return;
     let cancelled = false;
+    const requestedAt = revision.current;
     getJson<{ content: string | null; replyToId: string | null; attachments: DraftAttachmentMeta[] | null }>(
       `/api/drafts/${encodeURIComponent(chatId)}`
     )
       .then((d) => {
-        if (cancelled) return;
+        if (cancelled || revision.current !== requestedAt) return;
         suppressSave.current = true;
         applyLoaded({
           content: d.content ?? "",
@@ -3086,7 +3192,6 @@ export function useDraftPersistence(
   // Deps are the fields, not the `snapshot` object (which is rebuilt every
   // render), so a keystroke-adjacent re-render does not re-queue a save. The
   // closure's fields are the values of the change that triggered this run.
-  const { content, replyToId, attachments } = snapshot;
   useEffect(() => {
     if (suppressSave.current) {
       suppressSave.current = false;

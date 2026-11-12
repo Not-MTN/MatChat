@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /**
@@ -51,6 +52,7 @@ export function ImageEditor({
   onCancel: () => void;
   onSave: (blob: Blob) => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const displayRef = useRef<HTMLCanvasElement>(null);
   /** Working copy at backing resolution; commit ops mutate this canvas. */
   const workRef = useRef<HTMLCanvasElement | null>(null);
@@ -515,10 +517,10 @@ export function ImageEditor({
           onClick={onCancel}
           className="rounded-full px-3 py-1.5 text-sm font-semibold text-white/85 transition-colors hover:bg-white/10"
         >
-          Cancel
+          <PersianText text={"Cancel"} />
         </button>
         <span className="flex-1 truncate text-center text-sm font-semibold text-white/90">
-          Edit photo
+          <PersianText text={"Edit photo"} />
         </span>
         <button
           type="button"
@@ -526,7 +528,7 @@ export function ImageEditor({
           disabled={!ready || !!loadError}
           className="rounded-full bg-accent px-4 py-1.5 text-sm font-bold text-white transition-transform hover:scale-105 active:scale-95 disabled:opacity-40"
         >
-          Save
+          <PersianText text={"Save"} />
         </button>
       </div>
 
@@ -535,7 +537,7 @@ export function ImageEditor({
         {loadError ? (
           <p className="max-w-sm text-center text-sm text-danger">{loadError}</p>
         ) : !ready ? (
-          <span className="text-sm text-white/60">Loading image…</span>
+          <span className="text-sm text-white/60"><PersianText text={"Loading image…"} /></span>
         ) : (
           <div
             className="relative"
@@ -579,7 +581,7 @@ export function ImageEditor({
               onClick={cancelCrop}
               className="rounded-full bg-white/15 px-4 py-1.5 text-sm font-semibold backdrop-blur transition-colors hover:bg-white/25"
             >
-              Cancel
+              <PersianText text={"Cancel"} />
             </button>
             <button
               type="button"
@@ -587,7 +589,7 @@ export function ImageEditor({
               disabled={!cropRect}
               className="rounded-full bg-accent px-4 py-1.5 text-sm font-bold transition-colors disabled:opacity-40"
             >
-              Apply crop
+              <PersianText text={"Apply crop"} />
             </button>
           </div>
         )}
@@ -609,7 +611,7 @@ export function ImageEditor({
                   setTextDraft("");
                 }
               }}
-              placeholder="Type text…"
+              placeholder={translateStaticLabel("Type text…")}
               maxLength={200}
               className="min-w-0 flex-1 rounded-xl bg-panel-2 px-3 py-2 text-sm text-ink placeholder:text-fog focus:outline-none focus:ring-2 focus:ring-accent/60"
             />
@@ -619,7 +621,7 @@ export function ImageEditor({
               disabled={!textDraft.trim()}
               className="rounded-full bg-accent px-4 py-2 text-sm font-bold text-white disabled:opacity-40"
             >
-              Add
+              <PersianText text={"Add"} />
             </button>
           </div>
         )}
@@ -640,7 +642,7 @@ export function ImageEditor({
                 {em}
               </button>
             ))}
-            <span className="ms-1 text-[11px] text-white/50">Tap the photo to place it</span>
+            <span className="ms-1 text-[11px] text-white/50"><PersianText text={"Tap the photo to place it"} /></span>
           </div>
         )}
       </div>
@@ -697,7 +699,7 @@ export function ImageEditor({
         <div className="ms-auto flex items-center gap-2">
           {!cropping && tool === "brush" && (
             <label className="flex items-center gap-1.5 text-[11px] text-white/60">
-              Size
+              <PersianText text={"Size"} />
               <input
                 type="range"
                 min={1}
@@ -710,7 +712,7 @@ export function ImageEditor({
           )}
           {!cropping && (tool === "text" || tool === "emoji") && (
             <label className="flex items-center gap-1.5 text-[11px] text-white/60">
-              Size
+              <PersianText text={"Size"} />
               <input
                 type="range"
                 min={14}
@@ -721,7 +723,7 @@ export function ImageEditor({
               />
             </label>
           )}
-          {dirty && <span className="text-[11px] text-white/40">Edited — Save to keep</span>}
+          {dirty && <span className="text-[11px] text-white/40"><PersianText text={"Edited — Save to keep"} /></span>}
         </div>
       </div>
     </div>

@@ -100,6 +100,7 @@ of paths where a log line is the wrong tool:
 | `push.key_unusable` | a VAPID pair is set but broken, so push is off until someone fixes the deployment |
 | `storage.write_fallback:<backend>` | whether an object store is failing and the chain is hiding it |
 | `messages.replayed` · `messages.replayed_conflict` | how many sends are retries rather than new messages |
+| `secret.devices_changed` | how often a secret message was sealed for an out-of-date list of the other person's devices and had to be sealed again (the client does this by itself; a steady stream of these means device lists are going stale faster than they should) |
 | `events.replayed` | how much realtime traffic is recovery rather than live delivery |
 | `job.ran` · `job.failed` | did the maintenance sweep run at all |
 

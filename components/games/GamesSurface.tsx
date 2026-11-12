@@ -1,4 +1,5 @@
 "use client";
+import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useCallback, useState } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { useOverlayBack } from "@/components/use-back-navigation";
@@ -41,6 +42,7 @@ export function GamesSurface({
    */
   onStartChat?: () => void;
 }) {
+  const translateStaticLabel = usePersianText();
   const [tab, setTab] = useState<Tab>("playing");
   const [openGameId, setOpenGameId] = useState<string | null>(null);
 
@@ -75,7 +77,7 @@ export function GamesSurface({
           <button
             type="button"
             onClick={onBack}
-            aria-label="Back"
+            aria-label={translateStaticLabel("Back")}
             className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-all hover:bg-hover hover:text-ink active:scale-95"
           >
             <ArrowBack />
@@ -83,7 +85,7 @@ export function GamesSurface({
           <div className="min-w-0 flex-1">
             <h1 className="flex items-center gap-2 text-[16px] font-bold leading-tight">
               <span className="bg-gradient-to-r from-accent to-[#a855f7] bg-clip-text text-transparent">
-                Games
+                <PersianText text={"Games"} />
               </span>
             </h1>
             <p className="truncate text-[11px] text-fog">
@@ -94,7 +96,7 @@ export function GamesSurface({
           </div>
         </div>
 
-        <div className="mt-2 flex gap-1" role="tablist" aria-label="Game lists">
+        <div className="mt-2 flex gap-1" role="tablist" aria-label={translateStaticLabel("Game lists")}>
           {(
             [
               ["playing", "Playing"],
@@ -126,13 +128,13 @@ export function GamesSurface({
             and offers the retry, the way the board sheet already does. */}
         {errored ? (
           <div className="mx-4 mt-4 rounded-lg border border-line bg-panel px-4 py-3 text-center">
-            <p className="text-[13px] text-ink">Couldn&apos;t load your games.</p>
+            <p className="text-[13px] text-ink"><PersianText text={"Couldn't load your games."} /></p>
             <button
               type="button"
               onClick={() => void (tab === "playing" ? mine.refetch() : history.refetch())}
               className="mt-1 text-[13px] font-semibold text-accent hover:underline"
             >
-              Try again
+              <PersianText text={"Try again"} />
             </button>
           </div>
         ) : loading ? (
@@ -217,7 +219,7 @@ function HubEmpty({ tab, onStartChat }: { tab: Tab; onStartChat?: () => void }) 
           onClick={onStartChat}
           className="mt-3 rounded-lg bg-accent px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-accent-strong"
         >
-          Start a chat
+          <PersianText text={"Start a chat"} />
         </button>
       ) : null}
     </div>

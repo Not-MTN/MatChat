@@ -1119,6 +1119,35 @@ export const platformGrants = pgTable(
   })
 );
 
+/** Opt-in, chat-scoped listening sessions; stale rows expire and are pruned. */
+export const listeningSessions = pgTable("listening_sessions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  chatId: uuid("chat_id").notNull().references(() => chats.id, { onDelete: "cascade" }),
+  hostId: uuid("host_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  track: jsonb("track").notNull(),
+  playing: boolean("playing").notNull(),
+  positionMs: integer("position_ms").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (table) => ({
+  hostChat: uniqueIndex("listening_sessions_host_chat_idx").on(table.hostId, table.chatId),
+  expiry: index("listening_sessions_expiry_idx").on(table.expiresAt),
+}));
+
+/** Append-only administrative suspension and reinstatement audit trail. */
+export const moderationActions = pgTable("moderation_actions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+  targetId: uuid("target_id").references(() => users.id, { onDelete: "set null" }),
+  targetUsername: text("target_username").notNull(),
+  action: text("action").notNull(),
+  reason: text("reason").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  targetIdx: index("moderation_actions_target_idx").on(table.targetId, table.createdAt.desc()),
+  createdIdx: index("moderation_actions_created_idx").on(table.createdAt.desc()),
+}));
+
 /**
  * Scheduled sends.
  *

@@ -2,6 +2,7 @@ import { enterRequestScope, logger } from "@/lib/log";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { accountIsActive } from "@/lib/moderation";
 import { emailTaken } from "@/lib/queries";
 import { enforceAuthRateLimit, recordCredentialLogin } from "@/lib/auth-rate-limit";
 import { requireSession, twoStepLocked, twoStepRequired } from "@/lib/api";
@@ -48,6 +49,16 @@ const PASSKEY_MANAGEMENT_PATHS = new Set([
   "/api/auth/passkey/delete-passkey",
   "/api/auth/passkey/update-passkey",
 ]);
+
+/** Better Auth exposes endpoints independently of our normal API gate. */
+async function refuseSuspendedSession(req: NextRequest): Promise<NextResponse | null> {
+  if (new URL(req.url).pathname.endsWith("/sign-out")) return null;
+  const session = await auth.api.getSession({ headers: req.headers });
+  if (session && !(await accountIsActive(db, session.user.id))) {
+    return NextResponse.json({ message: "Account unavailable", error: "Account unavailable" }, { status: 403, headers: NO_STORE });
+  }
+  return null;
+}
 
 /** 423 when the request targets passkey management with a two-step-locked session. */
 async function refuseLockedPasskeyManagement(req: NextRequest): Promise<NextResponse | null> {
@@ -139,8 +150,9 @@ async function verifyEmailGet(req: NextRequest, url: URL): Promise<Response> {
    * successful redemption the account itself owns the destination (and the
    * origin resolves to nobody), so "taken" alone is true for the one case
    * that is not a race. Delegating that one to Better Auth is correct — it
-   * answers USER_NOT_FOUND, which the client renders as "already used, or a
-   * newer request replaced it" — the true story.
+   * refuses the link (INVALID_TOKEN since 1.7, which binds a change link to
+   * the account id; USER_NOT_FOUND before), and the client renders either as
+   * "already used, or a newer one replaced it" — the true story.
    *
    * A token whose destination IS its origin (never issued by Better Auth,
    * which refuses same-address changes) is a no-op: skip the check and let
@@ -234,6 +246,8 @@ export async function GET(req: NextRequest): Promise<NextResponse | Response> {
   // log line you want to be able to follow.
   enterRequestScope(req);
   try {
+    const suspended = await refuseSuspendedSession(req);
+    if (suspended) return suspended;
     // GET /api/auth/passkey/list-user-passkeys reads account-security state; a
     // two-step-locked session is refused the same way the POSTs are (see
     // refuseLockedPasskeyManagement).
@@ -282,6 +296,8 @@ export async function GET(req: NextRequest): Promise<NextResponse | Response> {
 export async function POST(req: NextRequest): Promise<NextResponse | Response> {
   enterRequestScope(req);
   try {
+    const suspended = await refuseSuspendedSession(req);
+    if (suspended) return suspended;
     // Better Auth's own change-email endpoint is enabled for its token machinery
     // (see `user.changeEmail` in lib/auth.ts) but must never be reachable over
     // HTTP: it asks for nothing but a session, and a stolen cookie must not be

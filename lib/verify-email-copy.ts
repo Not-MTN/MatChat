@@ -6,7 +6,8 @@
  * ways, and Better Auth answers each with a two-word machine string:
  *
  *   • `TOKEN_EXPIRED`  — "Token expired"
- *   • `INVALID_TOKEN`  — "Invalid token"
+ *   • `INVALID_TOKEN`  — "Invalid token" (also a spent or superseded change
+ *                        link, since Better Auth 1.7 — see the case below)
  *   • `USER_NOT_FOUND` — "User not found"
  *   • `INVALID_USER`   — "Invalid user"
  *
@@ -63,7 +64,14 @@ export function describeVerifyEmailError(failure: VerifyEmailFailure): string | 
     case "TOKEN_EXPIRED":
       return "This link has expired. Sign in and request a fresh one — Settings → Privacy & security → Login email for a change link, or the Resend button on the confirmation banner for a signup link.";
     case "INVALID_TOKEN":
-      return "This link is not valid — it may have been copied incompletely or altered in transit. Open it straight from the email, or request a fresh one.";
+      // Two different stories share this code. A token that will not parse or
+      // verify is one. The other is far more common: since Better Auth 1.7 a
+      // change link is bound to the account, so a link that was ALREADY USED
+      // (or replaced by a newer request) is refused here too, because the
+      // address it was issued for is no longer the account's login. The
+      // sentence has to be true for both, and must not tell somebody whose
+      // change went through that their link was "altered in transit".
+      return "This link can't be used: it has already been used, a newer one replaced it, or it was copied incompletely. If you have already confirmed, you're done — sign in with your current address. Otherwise open the link straight from the email, or request a fresh one.";
     case "USER_NOT_FOUND":
       // NOT "no such account": on a change link this means the address the
       // link was issued for is no longer this account's login — it was already

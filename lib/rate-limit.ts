@@ -307,6 +307,7 @@ export const LIMITS = {
    * outbound fetch, so an unbounded client would turn us into a free mirror.
    */
   /** Catalog search. Mirrors the iTunes throttle reality. */
+  musicListening: { windowSeconds: 60, max: 60 },
   musicSearch: { windowSeconds: 60, max: 20 },
   /** Batch lookup of up to 20 ids. */
   musicLookup: { windowSeconds: 60, max: 30 },

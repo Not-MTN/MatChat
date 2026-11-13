@@ -262,10 +262,10 @@ Ranked by likely impact.
 | 6.4 | **Images**: every `<img>` is now `loading="lazy"` + `decoding="async"` (37 added). `next/image`/remote resizing still open — see 6.5 | **done** (lazy) / open (optimizer) |
 | 6.5 | **Generated thumbnails + blurhash/dominant-colour placeholders at upload** (none today; biggest media-scroll win) | AI |
 | 6.6 | Kill the **250 ms interval** in `MessageList` (line 1771) that re-renders 4×/s for a countdown | **done** |
-| 6.7 | **`framer-motion` is a full dependency used in one file** (`ChatList`) — use it properly or drop it | AI |
+| 6.7 | **`framer-motion` was a full dependency used in one file** — isolated in `components/chat/PinnedReorderGroup.tsx`, loaded with `next/dynamic`, so the sidebar chunk no longer carries a drag runtime it only needs in reorder mode (**done**) | **done** |
 | 6.8 | `content-visibility: auto` on message rows with an intrinsic size estimate (**done**) | **done** |
-| 6.9 | Split `globals.css` (7,559 lines, 104 keyframes) into cascade layers and prune dead rules | AI |
-| 6.10 | Lazy-load Settings / Profile / Contacts / Discover / New\* — today only Music and Games are `dynamic()` | AI |
+| 6.9 | Split `globals.css` by SUBJECT — the 2,545-line games chrome moved to `app/styles/games.css` (rationale and the reasons cascade layers were rejected in `docs/STYLESHEET.md`) (**done**) | **done** |
+| 6.10 | Lazy-load Settings / Edit Profile / Security / Contacts / Discover — five modals totalling 5,795 lines, now `dynamic({ ssr: false })` in `app/(app)/page.tsx` (**done**) | **done** |
 | 6.11 | `useDeferredValue` + `startTransition` for search and tab switches | AI |
 | 6.12 | Trial React Compiler (available in Next 16) | AI |
 | 6.13 | **Dev-only perf HUD** (FPS, long tasks, in-flight requests, render counts) — do this first, it stops the guessing | AI |

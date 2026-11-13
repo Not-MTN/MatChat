@@ -19342,7 +19342,14 @@ async function main() {
         ),
         "no migration mentions backgammon — a new kind is rows, not schema"
       );
-      const styles = read("app/globals.css");
+      /*
+       * 6.9 split the games chrome into `app/styles/games.css`, imported by the
+       * root sheet. This check reads CSS text and asks \`.bg-bar\` is defined
+       * somewhere" — so it has to see the whole sheet, not the entry file.
+       */
+      const styles =
+        read("app/globals.css") +
+        (existsSync(join(process.cwd(), "app/styles/games.css")) ? read("app/styles/games.css") : "");
       // Every bg- token that appears in a CLASS position. The test ids come out
       // first, or the scanner reads data-testid="bg-bar" as an unstyled class.
       const classSource = boardFile.replace(/data-testid="[^"]+"/g, "");

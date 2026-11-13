@@ -11,7 +11,7 @@
  * the actual components — not a copy of their logic.
  */
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { JSDOM } from "jsdom";
 /*
  * Static, deliberately. tsx resolves a dynamic `await import()` of
@@ -72,6 +72,35 @@ const check = (ok: boolean, label: string, detail = "") => {
   if (!ok) failures++;
 };
 const section = (title: string) => console.log(`\n── ${title} ──`);
+
+/**
+ * The stylesheet, as one string.
+ *
+ * `app/globals.css` is no longer the whole story: 6.9 moved the games chrome
+ * (2,545 lines of board, tile, deed and rack rules) into `app/styles/games.css`
+ * and imports it. Every check below asks "does this rule exist, with these
+ * properties", never "is it in this file", so they must see the concatenation —
+ * otherwise a passing rule looks deleted and the gate lies in the other
+ * direction from the one it is meant to guard.
+ */
+function readStyles(): string {
+  const fs = { readFileSync };
+  const root = resolve(__dirname, "..");
+  const seen = new Set<string>();
+  const load = (rel: string): string => {
+    if (seen.has(rel)) return "";
+    seen.add(rel);
+    const body = fs.readFileSync(join(root, rel), "utf8");
+    const imports = [...body.matchAll(/@import\s+"(\.\/[^"]+)";/g)].map((m) =>
+      rel.replace(/[^/]+$/, m[1].replace(/^\.\//, ""))
+    );
+    // The importing sheet comes FIRST: a few checks find the reduced-motion
+    // block by splitting on its first occurrence, and that must be the global
+    // one, not a scoped game override.
+    return body + "\n" + imports.map(load).join("\n");
+  };
+  return load("app/globals.css");
+}
 
 async function main() {
   const React = (await import("react")).default;
@@ -1108,7 +1137,7 @@ async function main() {
       "the open thread mounts the typing row while the other person is typing"
     );
 
-    const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+    const css = readStyles();
     check(
       css.includes("var(--color-bubble-in)") &&
         css.includes("--color-bubble-in: #ffffff") &&
@@ -11902,7 +11931,7 @@ async function main() {
      * existed failed exactly there.
      */
     {
-      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const css = readStyles();
       const block = (re: RegExp) => re.exec(css)?.[1] ?? "";
       const dark = block(/@theme\s*\{([\s\S]*?)\n\}/);
       const day = block(/html\.day,\s*\nbody\.day-mode\s*\{([\s\S]*?)\n\}/);
@@ -11975,7 +12004,7 @@ async function main() {
 
     // ── focus is visible in the column, and the outline kill has a replacement ──
     {
-      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const css = readStyles();
       check(
         /button:focus-visible[^{]*\{[^}]*outline:\s*2px solid/.test(css),
         "the buttons in the column draw a keyboard focus ring — the outline removal has a replacement"
@@ -12159,7 +12188,7 @@ async function main() {
 
     // ── static: the reduced-motion contract and the skip lane ────────────────
     {
-      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const css = readStyles();
       const block = css.split("@media (prefers-reduced-motion: reduce)")[1]?.split("}")[0] ?? "";
       check(
         block.includes("animation-duration: 0.01ms") &&
@@ -12272,7 +12301,7 @@ async function main() {
         const src = readFileSync(join(process.cwd(), rel), "utf8");
         check(/abs-center-x/.test(src), `${rel} centers with the direction-aware abs-center-x, not a physical translate`);
       }
-      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const css = readStyles();
       check(
         /\.abs-center-x/.test(css) && /\[dir="rtl"\] \.abs-center-x/.test(css) && /translateX\(50%\)/.test(css),
         "abs-center-x is defined with an rtl sign flip — the transform half of logical centering"
@@ -12296,7 +12325,7 @@ async function main() {
         check(/rtl-mirror/.test(block.slice(0, block.indexOf("}\n") + 2)), `the music ${glyph} carries rtl-mirror`);
       }
 
-      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const css = readStyles();
       check(
         /\[dir="rtl"\] \.rtl-mirror/.test(css) && /scaleX\(-1\)/.test(css),
         "the mirror rule exists and is scoped to rtl, so LTR glyphs are untouched"
@@ -12322,7 +12351,7 @@ async function main() {
 
   // ══ §59: motion — tokens, entrance hygiene, press feedback, RTL pairing ══
   {
-    const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+    const css = readStyles();
 
     // ── one timing/easing vocabulary, and it stays inside the clamp ─────────
     const tokens = new Map<string, number>();
@@ -12536,7 +12565,7 @@ async function main() {
       `${animated.filter((m) => /ttt-mark-late/.test(m.cls)).length} late / ${animated.filter((m) => /ttt-mark-slow/.test(m.cls)).length} slow`
     );
     {
-      const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
+      const css = readStyles();
       check(
         /@keyframes tttDraw\s*{\s*from\s*{\s*stroke-dashoffset:\s*1;?\s*}/.test(css) &&
           /\.ttt-mark\s*{[^}]*backwards/.test(css),
@@ -14518,7 +14547,6 @@ async function main() {
 
     // ── motion: a move lands, a capture flashes, a checked king is ringed ──
     {
-      const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
       const afterMove = fold(["e2e4"]) as unknown as Record<string, unknown>;
       const moved = await paint({ state: afterMove, yourSeat: 0 });
       const pawn = moved.host.querySelector("[data-testid='chess-piece'][data-square='36']");
@@ -14598,7 +14626,7 @@ async function main() {
       );
 
       // The stylesheet, and the direction it fails in.
-      const css = read("app/globals.css");
+      const css = readStyles();
       check(
         /@keyframes chessPieceLand\s*{\s*from\s*{\s*transform: translate\(var\(--chess-dx/.test(css) &&
           /\.chess-piece-land\s*{[^}]*backwards/.test(css),
@@ -17209,7 +17237,7 @@ async function main() {
       // down. One missing link and the board looks fine as an invite (the
       // pending sheet never takes this posture) and shrinks to nothing the
       // moment the game starts.
-      const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
+      const css = readStyles();
       check(
         /\.games-sheet-fs-board\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/.test(css) &&
           /\.games-sheet-fs-board\s*>\s*\.estates-shell\s*\{[^}]*flex:\s*1[^}]*min-height:\s*0/.test(css),
@@ -17255,7 +17283,7 @@ async function main() {
         !/\buseEffect\b|\bsetInterval\b|\bsetTimeout\b|\blocalStorage\b|\bfetch\(|\bwindow\./.test(board),
         "the board is pure render: no timers, no effects, no storage, no fetching — the SSE frames do the driving (No-Polling Rule)"
       );
-      const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
+      const css = readStyles();
       check(
         css.includes(".estates-shell") && css.includes(".estates-ring") && css.includes(".estates-tile-band") &&
           css.includes(".estates-runway") && css.includes(".est-cube") && css.includes("perspective:") &&
@@ -18247,7 +18275,7 @@ async function main() {
     check(msgList.includes("<AnimatedEmoji emoji={token} size={customPx} jumbo />"), "a jumbo unicode emoji animates");
     check(msgList.includes("setInterval(tick, 1000)"), "the timed-media countdown ticks at 1 Hz, not 4 Hz");
 
-    const gcss = read("app/globals.css");
+    const gcss = readStyles();
     check(
       gcss.includes('@import "@fontsource-variable/inter/index.css"'),
       "Inter is actually shipped (it was named in --font-sans and never loaded)"
@@ -18387,7 +18415,7 @@ async function main() {
       check(read(file).includes(needle), `${file.split("/").pop()} loads as rows, not as a sentence`);
     }
 
-    const gcssRings = read("app/globals.css");
+    const gcssRings = readStyles();
     check(gcssRings.includes(".mc-story-ring"), "there is ONE story ring, defined once");
     check(
       gcssRings.includes('.mc-story-ring[data-seen="true"]'),
@@ -18454,7 +18482,7 @@ async function main() {
     check(heavy.length === 0, "no pane asks for a 24–40 px gaussian to be legible", heavy.slice(0, 3).join(", "));
 
     // 4.53 — the scrollbar follows the accent, in both themes.
-    const gcss = read("app/globals.css");
+    const gcss = readStyles();
     check(
       /scrollbar-color:\s*color-mix\(in srgb, var\(--color-accent\)/.test(gcss),
       "scrollbars follow the accent token instead of a hardcoded teal"
@@ -18539,7 +18567,7 @@ async function main() {
         reply.includes("pill-count-bump"),
       "the count hops once when it lands, instead of a permanent shimmer"
     );
-    const gcss2 = read("app/globals.css");
+    const gcss2 = readStyles();
     check(
       gcss2.includes(".mc-super-pill::after") && gcss2.includes("@keyframes mcSuperShine"),
       "a super reaction shines once on arrival, then goes still"
@@ -18550,9 +18578,8 @@ async function main() {
   section("63d. Resume chip and accessible-by-default lint");
   {
     const fs = await import("node:fs");
-    const path = await import("node:path");
-    const root = path.resolve(__dirname, "..");
-    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
 
     /*
      * 4.45 — a remembered position is not playback. The old ResumeStrip was a
@@ -18587,14 +18614,52 @@ async function main() {
       read("package.json").includes('"lint": "eslint --max-warnings 61"'),
       "…and a warning budget, so the count can fall but never rise"
     );
+
+    /*
+     * 6.7 / 6.9 / 6.10 — the three "load less" rows. Each is checked by the
+     * thing that would silently regress: a static import back into the sidebar,
+     * a rule left behind in the entry sheet, or a heavy modal back in the route
+     * chunk.
+     */
+    check(
+      !read("components/chat/ChatList.tsx").includes('from "framer-motion"'),
+      "6.7 — the sidebar no longer statically imports the motion runtime"
+    );
+    check(
+      read("components/chat/ChatList.tsx").includes('import("./PinnedReorderGroup")') &&
+        read("components/chat/PinnedReorderGroup.tsx").includes('from "framer-motion"'),
+      "…it is isolated in its own chunk, and the drag still uses a real library"
+    );
+
+    const rootSheet = fs.readFileSync(join(root, "app/globals.css"), "utf8");
+    const gameSheet = fs.readFileSync(join(root, "app/styles/games.css"), "utf8");
+    check(
+      gameSheet.includes(".estates-shell") && !rootSheet.includes(".estates-shell"),
+      "6.9 — the games chrome lives in its own subject sheet"
+    );
+    check(
+      rootSheet.includes('@import "./styles/games.css";'),
+      "…and the entry sheet still pulls it in, so the cascade is unchanged"
+    );
+    check(
+      readStyles().includes(".estates-shell") && readStyles().includes(".estates-ring"),
+      "…and the checks read both, or a rule that moved looks deleted"
+    );
+
+    const route = read("app/(app)/page.tsx");
+    for (const heavy of ["SettingsModal", "EditProfileModal", "SecurityModal", "ContactsModal", "DiscoverChannelsModal"]) {
+      check(
+        new RegExp(`const ${heavy} = dynamic\\(`).test(route) &&
+          !new RegExp(`^import \\{[^}]*${heavy}`, "m").test(route),
+        `6.10 — ${heavy} is code-split, not in the chat route's first chunk`
+      );
+    }
   }
 
   // ══ THE STYLESHEET MUST PARSE ═══════════════════════════════════════════════
-  section("70b. globals.css parses — the sheet a type checker never looks at");
+  section("70b. the stylesheet parses — the sheet a type checker never looks at");
   {
-    const fs = await import("node:fs");
-    const path = await import("node:path");
-    const css = fs.readFileSync(path.join(path.resolve(__dirname, ".."), "app/globals.css"), "utf8");
+    const css = readStyles();
     /*
      * This exists because a stray `}` shipped. Collapsing four ambient keyframes
      * into one left an empty-Seat rule with two closing braces; `tsc` does not

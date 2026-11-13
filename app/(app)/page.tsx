@@ -22,17 +22,42 @@ import { ChannelInfoModal } from "@/components/groups/ChannelInfoModal";
 import { chatTitle, userLabel } from "@/lib/chat-format";
 import { useChatTheme } from "@/lib/chat-themes";
 import { startDirectCall } from "@/lib/voice-room-rtc";
-import { SettingsModal } from "@/components/settings/SettingsModal";
+/*
+ * 6.10 — the five heaviest surfaces nobody needs on first paint.
+ *
+ * They are all MODALS or full-screen routes behind an explicit tap (Settings is
+ * 1,911 lines, Edit Profile 2,412, Security 745, Contacts 612, Discover 115), and
+ * every one of them was in the chat route's initial chunk: the critical path
+ * downloaded a settings form before it could draw a message. `dynamic` with
+ * `ssr: false` keeps them out of the shared bundle and loads the chunk on the
+ * open flag — the same treatment Music and Games already had.
+ */
+const SettingsModal = dynamic(
+  () => import("@/components/settings/SettingsModal").then((m) => m.SettingsModal),
+  { ssr: false }
+);
+const SecurityModal = dynamic(
+  () => import("@/components/settings/SecurityModal").then((m) => m.SecurityModal),
+  { ssr: false }
+);
+const EditProfileModal = dynamic(
+  () => import("@/components/profile/EditProfileModal").then((m) => m.EditProfileModal),
+  { ssr: false }
+);
+const ContactsModal = dynamic(
+  () => import("@/components/contacts/ContactsModal").then((m) => m.ContactsModal),
+  { ssr: false }
+);
+const DiscoverChannelsModal = dynamic(
+  () => import("@/components/channels/DiscoverChannelsModal").then((m) => m.DiscoverChannelsModal),
+  { ssr: false }
+);
 import { CommandPaletteHost } from "@/components/chat/CommandPalette";
 import { ShortcutsHost } from "@/components/ShortcutsSheet";
 import { GlobalSearchHost } from "@/components/GlobalSearchSheet";
 import { InstallPrompt } from "@/components/InstallPrompt";
-import { SecurityModal } from "@/components/settings/SecurityModal";
-import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
 import { ProfileCardProvider } from "@/components/profile/ProfileCardProvider";
-import { ContactsModal } from "@/components/contacts/ContactsModal";
-import { DiscoverChannelsModal } from "@/components/channels/DiscoverChannelsModal";
 import {
   useChats,
   useCreateSecretChat,

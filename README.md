@@ -218,6 +218,7 @@ Everything an operator needs, in `docs/`:
 | [`ADMIN_ROLES.md`](docs/ADMIN_ROLES.md) | The owner / admin / curator ladder, how the first owner is bootstrapped, how roles are granted and audited, and what the official tick does and does not mean |
 | [`PUSH_NOTIFICATIONS_SETUP.md`](docs/PUSH_NOTIFICATIONS_SETUP.md) | VAPID keys and how delivery is tracked |
 | [`CSP.md`](docs/CSP.md) | The nonce-based shell Content-Security-Policy: what it allows, what it forbids, and how to verify it live |
+| [`STYLESHEET.md`](docs/STYLESHEET.md) | How `app/globals.css` is organised, why the games chrome is a subject sheet in `app/styles/`, why cascade layers were rejected, and how a check should read CSS |
 | [`PASSKEYS.md`](docs/PASSKEYS.md) | WebAuthn passkeys: the two-step-gated management model, how the RP id is derived, and the host-binding caveat |
 | [`ACCESSIBILITY.md`](docs/ACCESSIBILITY.md) | The dialog focus contract, the focus-visibility split, reduced-motion behaviour and the skip lane — and what the harness pins |
 | [`RTL.md`](docs/RTL.md) | Persian interface language: the logical-property mirroring contract, what stays physical on purpose, and what a full translation layer would still add |

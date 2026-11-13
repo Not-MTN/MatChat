@@ -1,9 +1,9 @@
 "use client";
 import { useT as usePersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { toast } from "sonner";
-import { Reorder, useDragControls, type DragControls } from "framer-motion";
 import type { ChatSummary } from "@/lib/chat-format";
 import { chatTitle, formatWhen, lastMessagePreview, presenceLabel, unreadBadge } from "@/lib/chat-format";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
@@ -367,15 +367,25 @@ export function ChatList({
     <>
       <PinnedReorderGroup
         chats={pinnedChats}
-        activeId={activeId}
-        three={three}
-        activities={activities}
-        swipeAction={prefs.swipeAction}
-        onSelect={onSelect}
-        onOpen={onOpen}
-        onAction={runAction}
-        onMenu={openMenu}
         onCommitOrder={commitPinnedOrder}
+        // The row is passed IN rather than imported by the reorder module, so
+        // the motion runtime's chunk does not have to carry the whole sidebar
+        // and the two modules never import each other.
+        renderRow={(c, grip) => (
+          <ChatRow
+            chat={c}
+            active={c.id === activeId}
+            activity={activities.get(c.id)}
+            three={three}
+            swipeAction={prefs.swipeAction}
+            onSelect={onSelect}
+            onOpen={onOpen}
+            onAction={runAction}
+            onMenu={openMenu}
+            gripLabel={grip.label}
+            onGripPointerDown={grip.onPointerDown}
+          />
+        )}
       />
       <div className="pb-2" ref={hostRef}>
         {windowedRows}
@@ -387,166 +397,19 @@ export function ChatList({
 }
 
 /**
- * The pinned section, reorderable by dragging its grip (touch or mouse).
+ * 6.7 — the reorder runtime is code-split.
  *
- * This is the ONLY place a chat's order can be rearranged, and it deliberately
- * sits above the ordinary list so the two never share a gesture: dragging a
- * pinned row reorders it, while every other interaction (tap to open, swipe
- * actions, the long-press menu, right-click) still lives on the row and is
- * untouched by the grip. Committing sends the whole pinned arrangement through
- * useReorderPinnedChats, whose optimistic cache write + per-field rollback keep
- * the sidebar in sync with the server.
+ * `framer-motion` is the only third-party animation dependency in the tree and
+ * it is used for exactly one thing: dragging a pinned row. Importing it at the
+ * top of this file put the whole motion runtime in the sidebar's chunk, so the
+ * first paint of a chat list downloaded a drag library. The group now lives in
+ * its own module and is loaded on demand — the sidebar renders plain rows until
+ * reorder mode opens, which is the only moment a drag can start.
  */
-function PinnedReorderGroup({
-  chats,
-  activeId,
-  three,
-  activities,
-  swipeAction,
-  onSelect,
-  onOpen,
-  onAction,
-  onMenu,
-  onCommitOrder,
-}: {
-  chats: ChatSummary[];
-  activeId?: string;
-  three: boolean;
-  activities: ReturnType<typeof useChatActivityMap>;
-  swipeAction: SwipeAction;
-  onSelect: (id: string) => void;
-  onOpen: (chat: ChatSummary) => void;
-  onAction: (chat: ChatSummary, action: SwipeAction) => void;
-  onMenu: (chat: ChatSummary, anchor: RectLike, opener: HTMLElement | null) => void;
-  onCommitOrder: (orderedIds: string[]) => void;
-}) {
-  // Local order during the drag; the authoritative order lives in the server
-  // and arrives back through `chats`. Reset whenever the pinned set itself
-  // changes (a pin/unpin elsewhere) — but never mid-drag.
-  const [order, setOrder] = useState<string[]>(() => chats.map((c) => c.id));
-  const dragging = useRef(false);
-  useEffect(() => {
-    if (dragging.current) return;
-    setOrder((prev) => {
-      const prevSet = new Set(prev);
-      const nextSet = chats.map((c) => c.id);
-      if (prev.length === nextSet.length && nextSet.every((id) => prevSet.has(id))) {
-        return prev; // same members — keep the arrangement the user is making
-      }
-      return nextSet;
-    });
-  }, [chats]);
-
-  const byId = useMemo(() => new Map(chats.map((c) => [c.id, c])), [chats]);
-
-  const handleReorder = useCallback((next: string[]) => {
-    setOrder(next);
-  }, []);
-
-  const handleDragEnd = useCallback(() => {
-    dragging.current = false;
-  }, []);
-
-  const commit = useCallback(() => {
-    onCommitOrder(order);
-  }, [onCommitOrder, order]);
-
-  return (
-    <Reorder.Group
-      axis="y"
-      values={order}
-      onReorder={handleReorder}
-      className="m-0 list-none p-0"
-    >
-      {order.map((id, index) => {
-        const c = byId.get(id);
-        if (!c) return null;
-        return (
-          <PinnedChatItem
-            key={id}
-            chat={c}
-            active={activeId === c.id}
-            activity={activities.get(c.id)}
-            three={three}
-            swipeAction={swipeAction}
-            onSelect={onSelect}
-            onOpen={onOpen}
-            onAction={onAction}
-            onMenu={onMenu}
-            onDragStart={() => {
-              dragging.current = true;
-            }}
-            onDragEnd={() => {
-              handleDragEnd();
-              commit();
-            }}
-            last={index === order.length - 1}
-          />
-        );
-      })}
-    </Reorder.Group>
-  );
-}
-
-function PinnedChatItem({
-  chat,
-  active,
-  activity,
-  three,
-  swipeAction,
-  onSelect,
-  onOpen,
-  onAction,
-  onMenu,
-  onDragStart,
-  onDragEnd,
-  last,
-}: {
-  chat: ChatSummary;
-  active: boolean;
-  activity: ActivityPerson[] | undefined;
-  three: boolean;
-  swipeAction: SwipeAction;
-  onSelect: (id: string) => void;
-  onOpen: (chat: ChatSummary) => void;
-  onAction: (chat: ChatSummary, action: SwipeAction) => void;
-  onMenu: (chat: ChatSummary, anchor: RectLike, opener: HTMLElement | null) => void;
-  onDragStart: () => void;
-  onDragEnd: () => void;
-  last: boolean;
-}) {
-  const controls: DragControls = useDragControls();
-  return (
-    <Reorder.Item
-      value={chat.id}
-      dragListener={false}
-      dragControls={controls}
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
-      className="m-0 list-none p-0"
-      style={{ marginBottom: last ? 4 : 0 }}
-    >
-      <ChatRow
-        chat={chat}
-        active={active}
-        activity={activity}
-        three={three}
-        swipeAction={swipeAction}
-        onSelect={onSelect}
-        onOpen={onOpen}
-        onAction={onAction}
-        onMenu={onMenu}
-        gripLabel={chatTitle(chat)}
-        onGripPointerDown={(e) => {
-          // Starting the drag from the grip only: the rest of the row keeps its
-          // tap/swipe/long-press behaviour untouched. `snapToCursor` keeps the
-          // row under the finger from the very first pixel.
-          controls.start(e, { snapToCursor: true });
-        }}
-      />
-    </Reorder.Item>
-  );
-}
+const PinnedReorderGroup = dynamic(
+  () => import("./PinnedReorderGroup").then((m) => m.PinnedReorderGroup),
+  { ssr: false }
+);
 
 /**
  * One conversation row.

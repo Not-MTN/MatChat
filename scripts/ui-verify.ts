@@ -19005,6 +19005,19 @@ async function main() {
     check(source.includes("ordinaryChat && userId && !activeTopicId") && source.includes("hadOfflineSnapshot ? allCurrent.filter"), "only ordinary non-topic chats persist and a server refresh replaces stale snapshots");
   }
 
+  section("63zq. Honest game replay");
+  {
+    const { reconstructReplay } = await import("../lib/games-arena");
+    const chess = reconstructReplay("chess", { moves: ["e2e4", "e7e5", "g1f3"] }, 2, null, 0);
+    check(chess.length === 4 && chess[3].ply === 3, "chess coordinate history reconstructs each move");
+    const tic = reconstructReplay("tictactoe", { moves: [0, 3, 1, 4, 2] }, 2, null, 0);
+    check(tic.length === 6, "numeric tic-tac-toe moves reconstruct a complete history");
+    check(reconstructReplay("chess", { moves: ["e2e4", "not-a-move"] }, 2, null, 0).length === 0, "invalid history does not masquerade as a complete replay");
+    check(reconstructReplay("uno", { moves: [{ action: "draw" }] }, 2, null, 0).length === 0, "random games without a stored seed are not invented");
+    const source = readFileSync(join(process.cwd(), "components/games/GameBoardSurface.tsx"), "utf8");
+    check(source.includes("Replay is unavailable for this game") && source.includes('aria-label={translateStaticLabel("Replay move")}'), "unavailable replay and scrubber have explicit feedback and labels");
+  }
+
   section("63zp. Durable offline send queue");
   {
     const { listQueuedSends, saveQueuedSend, removeQueuedSend } = await import("../lib/offline-send-queue");

@@ -297,6 +297,9 @@ export function GameBoardSurface({
               <p className={t.noBoard}><PersianText text={"No board to draw for this game."} /></p>
             )}
 
+            {replayOpen && spectateQ.isPending && <p role="status" className={t.loading}>Loading replay…</p>}
+            {replayOpen && spectateQ.isError && <p role="alert" className={t.noBoard}>Replay could not be loaded. Close and reopen it to retry.</p>}
+            {replayOpen && spectateQ.isSuccess && replayFrames.length === 0 && <p role="status" className={t.noBoard}>Replay is unavailable for this game.</p>}
             {replayOpen && replayFrames.length > 0 && (
               <div
                 data-replay-scrubber=""
@@ -311,6 +314,7 @@ export function GameBoardSurface({
                   <button
                     type="button"
                     onClick={() => setReplayPly(0)}
+                    aria-label={translateStaticLabel("First move")}
                     className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
                   >
                     ⏮
@@ -318,12 +322,14 @@ export function GameBoardSurface({
                   <button
                     type="button"
                     onClick={() => setReplayPly((p) => Math.max(0, (p ?? 0) - 1))}
+                    aria-label={translateStaticLabel("Previous move")}
                     className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
                   >
                     ◀
                   </button>
                   <input
                     type="range"
+                    aria-label={translateStaticLabel("Replay move")}
                     min={0}
                     max={Math.max(0, replayFrames.length - 1)}
                     value={replayPly ?? 0}
@@ -337,6 +343,7 @@ export function GameBoardSurface({
                         Math.min(replayFrames.length - 1, (p ?? 0) + 1)
                       )
                     }
+                    aria-label={translateStaticLabel("Next move")}
                     className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
                   >
                     ▶
@@ -344,6 +351,7 @@ export function GameBoardSurface({
                   <button
                     type="button"
                     onClick={() => setReplayPly(replayFrames.length - 1)}
+                    aria-label={translateStaticLabel("Last move")}
                     className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
                   >
                     ⏭

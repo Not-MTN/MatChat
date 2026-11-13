@@ -31,6 +31,38 @@ export type SpectateGameView = {
   replay: ReplayStep[];
 };
 
+/** Reconstruct only complete, reproducible histories. Never display a partial
+ * prefix as if it were the complete game when a legacy move cannot be read. */
+export function reconstructReplay(kind: string, stored: Record<string, unknown>, seats: number, config: Record<string, unknown> | null, viewerSeat: Seat | null): ReplayStep[] {
+  const engine = engineFor(kind);
+  const moves = stored.moves;
+  const seed = stored.seed;
+  if (!engine || !Array.isArray(moves) || moves.length === 0 || moves.length > 200) return [];
+  // Randomized games must carry the original seed; choosing a new seed would
+  // create a convincing but fictional replay of hidden cards or dice.
+  if (typeof seed !== "number" && !["tictactoe", "connect4", "chess"].includes(kind)) return [];
+  try {
+    let current = engine.initialState(typeof seed === "number" ? seed : undefined, { seats, config: config ?? undefined });
+    const snapshot = (state: StateEnvelope) => (engine.redact ? engine.redact(state, viewerSeat) : state) as unknown as Record<string, unknown>;
+    const frames: ReplayStep[] = [{ ply: 0, state: snapshot(current) }];
+    for (const [index, raw] of moves.entries()) {
+      let move: Record<string, unknown>;
+      if (typeof raw === "number") move = kind === "connect4" ? { column: raw } : { cell: raw };
+      else if (kind === "chess" && typeof raw === "string" && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(raw)) {
+        const square = (file: string, rank: string) => (8 - Number(rank)) * 8 + "abcdefgh".indexOf(file);
+        move = { from: square(raw[0], raw[1]), to: square(raw[2], raw[3]), ...(raw[4] ? { promotion: raw[4] } : {}) };
+      } else if (raw && typeof raw === "object" && !Array.isArray(raw)) move = raw as Record<string, unknown>;
+      else return [];
+      const actor = typeof move.seat === "number" ? move.seat as Seat : engine.seatOf(current) ?? ((index % Math.max(2, seats)) as Seat);
+      const applied = engine.applyMove(current, move, actor);
+      if (!applied.ok) return [];
+      current = applied.state;
+      frames.push({ ply: index + 1, state: snapshot(current) });
+    }
+    return frames;
+  } catch { return []; }
+}
+
 export async function spectateGameForChatMember(
   db: Db,
   gameId: string,
@@ -103,49 +135,9 @@ export async function spectateGameForChatMember(
     return found ? (found.seat as Seat) : null;
   };
 
-  // Reconstruct step-by-step replay frames for finished games with deterministic move logs
-  const replay: ReplayStep[] = [];
-  if (game.status === "finished" && engine) {
-    const rawMoves = (game.state as { moves?: unknown[] } | null)?.moves;
-    const rawSeed = (game.state as { seed?: number } | null)?.seed;
-    if (Array.isArray(rawMoves) && rawMoves.length > 0 && rawMoves.length <= 200) {
-      try {
-        let cur = engine.initialState(
-          typeof rawSeed === "number" ? rawSeed : undefined,
-          {
-            seats: players.length,
-            config: game.config ?? undefined,
-          }
-        );
-        const snap = (s: StateEnvelope) =>
-          (engine.redact ? engine.redact(s, yourSeat) : s) as unknown as Record<
-            string,
-            unknown
-          >;
-        replay.push({ ply: 0, state: snap(cur) });
-        for (let i = 0; i < rawMoves.length; i++) {
-          const rawEntry = rawMoves[i];
-          const m = (
-            typeof rawEntry === "number"
-              ? game.kind === "connect4"
-                ? { column: rawEntry }
-                : { cell: rawEntry }
-              : rawEntry
-          ) as Record<string, unknown>;
-          const actor =
-            typeof m?.seat === "number"
-              ? (m.seat as Seat)
-              : (engine.seatOf(cur) ?? ((i % Math.max(2, players.length)) as Seat));
-          const applied = engine.applyMove(cur, m, actor);
-          if (!applied.ok) break;
-          cur = applied.state;
-          replay.push({ ply: i + 1, state: snap(cur) });
-        }
-      } catch {
-        // Fallback: replay unavailable for non-standard move history
-      }
-    }
-  }
+  const replay = game.status === "finished" && game.state && typeof game.state === "object"
+    ? reconstructReplay(game.kind, game.state as Record<string, unknown>, players.length, game.config as Record<string, unknown> | null, yourSeat)
+    : [];
 
   return {
     isSpectator: yourSeat === null,

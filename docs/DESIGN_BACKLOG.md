@@ -333,7 +333,9 @@ Ranked by likely impact.
 | 3 | Fake "NITRO FREE" / sticker badges deleted |
 | 3 | 37 images lazy + async-decode; timed-media countdown 4 Hz → 1 Hz; Estates ambient motion collapsed to one opacity breath (and a cascade-breaking brace fixed) |
 | 3 | Real-time first: stream is the update path, poll demoted to a 20s/30s repair pass (fast intervals only while disconnected) |
+| 4 | Chat cold-open skeleton (`ThreadSkeleton`); emoji status picker de-advertised and animated
 | Gate | ui-verify now parses `globals.css`, bounds the estates motion scan to the estates block, and pins this wave (§60b, §70b) |
+| Fix | The 404 is reachable while signed out (`/_not-found` added to the proxy's public routes) |
 
 ## 9b. Blockers fixed on the way
 

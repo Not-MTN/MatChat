@@ -18324,6 +18324,18 @@ async function main() {
       "…and ⌘K has a row for it, so neither shortcut is a secret"
     );
 
+    const rows = read("components/ui/RowSkeleton.tsx");
+    check(rows.includes('aria-busy="true"'), "a loading list announces itself once, not per row");
+    check(rows.includes("Skeleton"), "…and draws bars, not a centred sentence");
+    for (const [file, needle] of [
+      ["components/contacts/ContactsModal.tsx", "RowSkeletonList"],
+      ["components/channels/DiscoverChannelsModal.tsx", "RowSkeletonList"],
+      ["components/chat/ForwardModal.tsx", "RowSkeletonList"],
+      ["components/groups/GroupMemberSidebar.tsx", "RowSkeletonList"],
+    ] as const) {
+      check(read(file).includes(needle), `${file.split("/").pop()} loads as rows, not as a sentence`);
+    }
+
     const dot = read("components/ConnectionDot.tsx");
     check(dot.includes("useRealtimeStatus()"), "the connection dot reads the live stream state");
     check(dot.includes("if (!visible) return null"), "…and renders nothing at all while the stream delivers");

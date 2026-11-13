@@ -18,6 +18,7 @@ import { MIN_SEARCH_QUERY } from "@/lib/constants";
 import { presenceLabel, userLabel } from "@/lib/chat-format";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { Avatar } from "@/components/ui/Avatar";
+import { RowSkeletonList } from "@/components/ui/RowSkeleton";
 import { Modal } from "@/components/ui/Modal";
 
 /**
@@ -196,7 +197,9 @@ function Body({
       ) : (
         <div className="flex-1 overflow-y-auto p-2">
           {contacts.isLoading ? (
-            <p className="px-3 py-10 text-center text-sm text-fog"><PersianText text={"Loading contacts…"} /></p>
+            // Same geometry as the rows below, so the panel does not jump when
+            // the names land.
+            <RowSkeletonList rows={7} avatarSize={40} />
           ) : list.length === 0 ? (
             <div className="flex flex-col items-center px-6 py-10 text-center">
               <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-accent/15 to-accent/5 text-accent">

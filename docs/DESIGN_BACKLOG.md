@@ -130,7 +130,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | # | Item | Status |
 |---|---|---|
 | 4.1 | One row component, two densities; unread as a saturated pill rather than a number in fog | AI |
-| 4.2 | Skeletons on every loading list (only the chat list and Games have them today) | AI |
+| 4.2 | Skeletons on loading lists — one `RowSkeletonList` (same geometry as the real rows, `aria-busy` once) now used by contacts, discover, forward and the member sidebar; the music and games lists still say "Loading…" | **partial** |
 | 4.3 | Reorderable **folder editor** (manage folders screen: icon, colour, which chats) | AI |
 | 4.4 | Swipe actions + pull-to-refresh with rubber-band | AI |
 
@@ -335,6 +335,7 @@ Ranked by likely impact.
 | 3 | Real-time first: stream is the update path, poll demoted to a 20s/30s repair pass (fast intervals only while disconnected) |
 | 4 | Chat cold-open skeleton (`ThreadSkeleton`); emoji status picker de-advertised and animated
 | 4 | **Connection dot** (`ConnectionDot`): nothing while the stream delivers, one sentence after a 2.5 s grace period, and "offline" is never blamed on the server |
+| 4 | **`RowSkeletonList`**: four lists that said "Loading…" in the middle of a panel now draw the rows they are about to show |
 | 4 | **⌘⇧F global search** (`GlobalSearchSheet`): one box, tabs for chats (in-memory) / messages (server) / people (server, one tap to a chat), counts that explain the ranking |
 | 4 | **Shortcuts**: `j/k` + Enter over the filtered list (`use-list-keys`), `?` → `ShortcutsSheet`, and the palette's "Keyboard shortcuts" row |
 | 4 | **⌘K command palette** (`CommandPalette` + `components/use-jump.ts`): chats from the query cache, every surface, each settings section; arrows/Enter/Escape; ⌘F opens in-thread search. Settings opens on the section the palette named |

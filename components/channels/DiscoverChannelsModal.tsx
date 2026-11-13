@@ -5,6 +5,7 @@ import React, { useState } from "react";
 import { toast } from "sonner";
 import { useDiscoverChannels, useJoinChannel } from "@/lib/chat-queries";
 import { Avatar } from "@/components/ui/Avatar";
+import { RowSkeletonList } from "@/components/ui/RowSkeleton";
 import { Modal } from "@/components/ui/Modal";
 
 /**
@@ -67,7 +68,7 @@ export function DiscoverChannelsModal({
 
         <div className="flex-1 overflow-y-auto p-2">
           {discover.isLoading ? (
-            <p className="px-3 py-10 text-center text-sm text-fog"><PersianText text={"Loading channels…"} /></p>
+            <RowSkeletonList rows={6} avatarSize={42} />
           ) : discover.isError ? (
             <p className="px-3 py-10 text-center text-sm text-danger"><PersianText text={"Couldn't load channels."} /></p>
           ) : channels.length === 0 ? (

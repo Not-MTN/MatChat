@@ -5420,7 +5420,6 @@ html.day *::-webkit-scrollbar-thumb {
 .estates-seat-active {
   animation: estates-breathe 2.7s ease-in-out infinite alternate;
 }
-}
 .estates-seat-you { border-color: rgba(255, 255, 255, 0.14); }
 .estates-seat-out { opacity: 0.5; }
 .estates-seat-avatar {
@@ -6048,7 +6047,6 @@ html.day *::-webkit-scrollbar-thumb {
   box-shadow: 0 5px 14px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.25);
   position: relative;
   animation: estates-breathe 3.4s ease-in-out infinite alternate;
-}
 }
 
 /* Card backs wear a quiet diamond lattice under the deck's own wash. */

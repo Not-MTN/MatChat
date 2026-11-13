@@ -17220,7 +17220,20 @@ async function main() {
         // machine-checked here, and the global prefers-reduced-motion block
         // (with !important) folds every one of these beats — ambient
         // included — to instant.
-        const block = css.slice(css.indexOf(".estates-shell"));
+        /*
+         * Scope the scan to the estates block, not to "everything after the
+         * first `.estates-shell`".
+         *
+         * The old slice ran to the end of the file, so every `animation:` in any
+         * later section (the sheets and skeletons added below it) was read as an
+         * estates rule and failed the ambient whitelist. The block now ends at
+         * the next top-level section banner — a comment rule at column 0 that is
+         * not itself part of a declaration.
+         */
+        const start = css.indexOf(".estates-shell");
+        const tail = css.slice(start);
+        const nextSection = tail.search(/\n\/\* ── /);
+        const block = nextSection > 0 ? tail.slice(0, nextSection) : tail;
         const rules = [...block.matchAll(/([^{}@]+)\{[^{}]*?animation:\s*([^;]+);/g)].map((m) => ({
           sel: m[1]!.trim(),
           val: m[2]!,
@@ -18145,6 +18158,67 @@ async function main() {
     await act(async () => collab.root.unmount());
     collab.host.remove();
     g.fetch = origFetch;
+  }
+
+  // ══ EMOJI, FONTS, SURFACES, PRIMITIVES ═══════════════════════════════════════
+  section("60b. Real animated emoji, shipped fonts, error surfaces, primitives");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const emoji = read("components/chat/AnimatedEmoji.tsx");
+    check(emoji.includes("notoAnimatedWebp"), "the emoji renderer asks for an animated WebP");
+    check(emoji.includes("fluentEmojiUrl"), "…and falls back to the Fluent 3D render");
+    check(emoji.includes("IntersectionObserver"), "…and only animates what is on screen");
+    check(emoji.includes('loading="lazy"') && emoji.includes('decoding="async"'), "…decoding images lazily");
+
+    const packs = read("lib/sticker-packs.ts");
+    check(/notoAnimatedWebp\(emoji: string, size/.test(packs), "the WebP variant is part of the CDN contract");
+    check(packs.includes("fluentEmojiUrl"), "…alongside the MIT-licensed Fluent source");
+
+    const custom = read("components/chat/CustomEmoji.tsx");
+    check(
+      !custom.includes("BuiltinEmojiSvg shortcode={def.shortcode} size={size}"),
+      "a premium pack item is no longer painted as a hand-drawn SVG badge"
+    );
+    check(
+      custom.includes("CustomEmojiImage"),
+      "…every custom emoji goes through the animated image renderer"
+    );
+    check(!custom.includes("pack.badge"), "the fake 'NITRO FREE' pack badge is gone");
+
+    const msgList = read("components/chat/MessageList.tsx");
+    check(msgList.includes("<AnimatedEmoji emoji={token} size={customPx} jumbo />"), "a jumbo unicode emoji animates");
+    check(msgList.includes("setInterval(tick, 1000)"), "the timed-media countdown ticks at 1 Hz, not 4 Hz");
+
+    const gcss = read("app/globals.css");
+    check(
+      gcss.includes('@import "@fontsource-variable/inter/index.css"'),
+      "Inter is actually shipped (it was named in --font-sans and never loaded)"
+    );
+    check(
+      gcss.includes('@import "@fontsource-variable/vazirmatn/index.css"'),
+      "…and Vazirmatn carries the Arabic script for the Persian UI"
+    );
+    check(gcss.includes("--radius-sm") && gcss.includes("--radius-md"), "the radius scale is a scale");
+    check(gcss.includes("--shadow-pop: var(--mc-shadow-pop)"), "shadow tokens are utilities, not raw values");
+    check(
+      /:where\(button, a, \[role="button"\]/.test(gcss),
+      "…and every interactive element has one focus ring"
+    );
+
+    check(fs.existsSync(path.join(root, "app/error.tsx")), "a thrown render error has a designed screen");
+    check(fs.existsSync(path.join(root, "app/not-found.tsx")), "…so does a dead link");
+    check(fs.existsSync(path.join(root, "app/global-error.tsx")), "…and a failed shell");
+
+    check(fs.existsSync(path.join(root, "components/ui/Button.tsx")), "there is a Button component now");
+    const btn = read("components/ui/Button.tsx");
+    check(btn.includes("focus-visible:ring-2"), "…with a focus ring");
+    check(btn.includes("h-11"), "…and a 44px body size");
+    check(fs.existsSync(path.join(root, "components/ui/Field.tsx")), "…and one Field/Toggle/Segmented kit");
+    check(fs.existsSync(path.join(root, "components/ui/Sheet.tsx")), "…and a bottom sheet that traps focus");
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

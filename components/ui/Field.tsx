@@ -57,7 +57,7 @@ export function Field({
   if (htmlFor) {
     return (
       <div className="flex flex-col gap-1.5">
-        <label htmlFor={htmlFor} className="text-[12.5px] font-semibold text-mist">
+        <label htmlFor={htmlFor} className="text-[12px] font-semibold text-mist">
           {caption}
         </label>
         {children}
@@ -67,7 +67,7 @@ export function Field({
   }
   return (
     <label className="flex flex-col gap-1.5">
-      <span className="text-[12.5px] font-semibold text-mist">{caption}</span>
+      <span className="text-[12px] font-semibold text-mist">{caption}</span>
       {children}
       {foot}
     </label>
@@ -184,11 +184,11 @@ export function SettingRow({
           * switch) use a span; rows that point at an input get the real label.
           */}
         {htmlFor ? (
-          <label htmlFor={htmlFor} className="block text-[13.5px] font-medium text-ink">
+          <label htmlFor={htmlFor} className="block text-[13px] font-medium text-ink">
             {title}
           </label>
         ) : (
-          <span className="block text-[13.5px] font-medium text-ink">{title}</span>
+          <span className="block text-[13px] font-medium text-ink">{title}</span>
         )}
         {subtitle ? <p className="mt-0.5 text-[12px] leading-snug text-fog">{subtitle}</p> : null}
       </div>
@@ -224,7 +224,7 @@ export function Slider({
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-baseline justify-between gap-3">
-        <label htmlFor={id} className="text-[12.5px] font-semibold text-mist">
+        <label htmlFor={id} className="text-[12px] font-semibold text-mist">
           {label}
         </label>
         {valueText ? (
@@ -277,7 +277,7 @@ export function Segmented<T extends string>({
             role="radio"
             aria-checked={active}
             onClick={() => onChange(o.value)}
-            className={`rounded-full px-3 py-1.5 text-[12.5px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
+            className={`rounded-full px-3 py-1.5 text-[12px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
               active ? "bg-panel text-ink shadow-sm" : "text-mist hover:text-ink"
             }`}
           >

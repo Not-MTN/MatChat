@@ -168,7 +168,7 @@ function SearchBody({
               role="tab"
               aria-selected={active}
               onClick={() => setTab(item.id)}
-              className={`shrink-0 rounded-full px-2.5 py-1 text-[11.5px] font-bold transition ${
+              className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
                 active ? "bg-accent/15 text-accent" : "text-mist hover:bg-hover-2 hover:text-ink"
               }`}
             >
@@ -263,7 +263,7 @@ function SearchBody({
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="mb-1">
-      <h3 className="px-2 pb-1 pt-2 text-[10.5px] font-bold uppercase tracking-wider text-fog">{title}</h3>
+      <h3 className="px-2 pb-1 pt-2 text-[10px] font-bold uppercase tracking-wider text-fog">{title}</h3>
       {children}
     </section>
   );
@@ -298,7 +298,7 @@ function ResultRow({
     >
       {onProfile ? null : <span className="shrink-0">{leading}</span>}
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13.5px] font-medium text-ink">{title}</span>
+        <span className="block truncate text-[13px] font-medium text-ink">{title}</span>
         {subtitle ? <span className="block truncate text-[12px] text-fog">{subtitle}</span> : null}
       </span>
       {meta ? <span className="max-w-[35%] shrink-0 truncate text-[11px] text-fog">{meta}</span> : null}

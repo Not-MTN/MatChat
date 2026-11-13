@@ -373,7 +373,7 @@ function GameRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-1.5">
           <span className="truncate text-[14px] font-semibold text-ink">{kindLabel(game.kind)}</span>
-          <span className="truncate text-[12.5px] text-mist">{versus}</span>
+          <span className="truncate text-[12px] text-mist">{versus}</span>
         </span>
         <span className={`block truncate text-[12px] ${hot ? "font-semibold text-accent" : "text-mist"}`}>
           {status}

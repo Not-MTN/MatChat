@@ -150,7 +150,7 @@ export function EditProfileModal({
       <div className="flex flex-col overflow-hidden rounded-2xl">
         <div className="flex items-center justify-between border-b border-line/60 px-5 py-3.5">
           <div>
-            <h2 className="text-[17px] font-bold text-ink">
+            <h2 className="text-[16px] font-bold text-ink">
               <PersianText text={"Edit profile"} />
             </h2>
             <p className="text-xs text-fog">
@@ -662,7 +662,7 @@ function Editor({
               */}
               <div className="rounded-[var(--radius-md)] border border-line bg-panel-2 p-3 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
+                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-ink">
                     <CustomEmojiInline shortcode="tg_diamond" size={15} />
                     <span><PersianText text="Emoji status" /></span>
                   </span>

@@ -359,10 +359,10 @@ export function DiscordUserBar({
             cutoutColor="var(--color-panel-2)"
           />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13.5px] font-semibold leading-tight text-ink">
+            <span className="block truncate text-[13px] font-semibold leading-tight text-ink">
               {meName}
             </span>
-            <span className="block truncate text-[11.5px] leading-tight text-mist">
+            <span className="block truncate text-[11px] leading-tight text-mist">
               {me ? subLabel : t("tap to view your profile")}
             </span>
           </span>

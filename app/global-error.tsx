@@ -24,8 +24,8 @@ export default function GlobalError({
               <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
             </svg>
           </span>
-          <h1 className="text-[19px] font-bold">MatChat could not start</h1>
-          <p className="max-w-[46ch] text-[13.5px] leading-relaxed text-mist">
+          <h1 className="text-[18px] font-bold">MatChat could not start</h1>
+          <p className="max-w-[46ch] text-[13px] leading-relaxed text-mist">
             The application shell failed to load. Nothing you sent was lost. Reloading is the
             only action that can help.
           </p>
@@ -35,7 +35,7 @@ export default function GlobalError({
               reset();
               window.location.reload();
             }}
-            className="h-11 rounded-full bg-accent px-5 text-[13.5px] font-semibold text-white"
+            className="h-11 rounded-full bg-accent px-5 text-[13px] font-semibold text-white"
           >
             Reload
           </button>

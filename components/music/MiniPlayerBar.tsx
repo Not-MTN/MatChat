@@ -226,7 +226,7 @@ export function MiniPlayerBar({
           />
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-1.5">
-              <span className={`truncate font-semibold tracking-tight text-ink ${tiny ? "text-[12.5px]" : "text-[13px]"}`}>
+              <span className={`truncate font-semibold tracking-tight text-ink ${tiny ? "text-[12px]" : "text-[13px]"}`}>
                 {track.title}
               </span>
               {playing ? (
@@ -235,7 +235,7 @@ export function MiniPlayerBar({
                 </span>
               ) : null}
             </span>
-            <span className={`mt-0.5 min-w-0 items-center gap-1.5 text-[11.5px] text-mist ${tiny ? "hidden" : "flex"}`}>
+            <span className={`mt-0.5 min-w-0 items-center gap-1.5 text-[11px] text-mist ${tiny ? "hidden" : "flex"}`}>
               <span className="truncate">{track.artist}</span>
               {state.error ? (
                 <span className="shrink-0 text-danger">· {localizedUi("can't play")}</span>
@@ -429,7 +429,7 @@ export function MiniPlayerBar({
                               setSleepTimer(minutes);
                               setSleepMenuOpen(false);
                             }}
-                            className="rounded-full border border-line px-2.5 py-1 text-[11.5px] font-semibold text-mist transition-colors hover:bg-hover-2 hover:text-ink"
+                            className="rounded-full border border-line px-2.5 py-1 text-[11px] font-semibold text-mist transition-colors hover:bg-hover-2 hover:text-ink"
                           >
                             {localizedUi(`${minutes} min`)}
                           </button>
@@ -440,7 +440,7 @@ export function MiniPlayerBar({
                             setSleepTimer("track_end");
                             setSleepMenuOpen(false);
                           }}
-                          className="rounded-full border border-line px-2.5 py-1 text-[11.5px] font-semibold text-mist transition-colors hover:bg-hover-2 hover:text-ink"
+                          className="rounded-full border border-line px-2.5 py-1 text-[11px] font-semibold text-mist transition-colors hover:bg-hover-2 hover:text-ink"
                         >
                           {localizedUi("End of track")}
                         </button>
@@ -451,7 +451,7 @@ export function MiniPlayerBar({
                               setSleepTimer(null);
                               setSleepMenuOpen(false);
                             }}
-                            className="rounded-full px-2.5 py-1 text-[11.5px] font-semibold text-danger transition-colors hover:bg-hover-2"
+                            className="rounded-full px-2.5 py-1 text-[11px] font-semibold text-danger transition-colors hover:bg-hover-2"
                           >
                             {localizedUi("Off")}
                           </button>

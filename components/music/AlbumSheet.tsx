@@ -110,7 +110,7 @@ export function AlbumSheet({
             )}
           </span>
           <div className="min-w-0 flex-1">
-            <h2 className="text-[20px] font-bold leading-tight text-ink">{album.name}</h2>
+            <h2 className="text-[18px] font-bold leading-tight text-ink">{album.name}</h2>
             <p className="mt-0.5 text-[12px] text-mist">{album.artist}</p>
             <p className="mt-0.5 text-[11px] text-fog">
               {songs.length} song{songs.length === 1 ? "" : "s"}

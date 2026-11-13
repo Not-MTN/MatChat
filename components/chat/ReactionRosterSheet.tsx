@@ -89,10 +89,10 @@ export function ReactionRosterSheet({
                 >
                   <Avatar label={userLabel(person)} src={person.image} size={32} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13.5px] font-medium text-ink">
+                    <span className="block truncate text-[13px] font-medium text-ink">
                       {person.displayName || userLabel(person)}
                     </span>
-                    <span className="block truncate text-[11.5px] text-fog">@{person.username}</span>
+                    <span className="block truncate text-[11px] text-fog">@{person.username}</span>
                   </span>
                   {person.isSuper ? (
                     <span className="shrink-0 rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-accent">

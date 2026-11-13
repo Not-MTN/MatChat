@@ -251,17 +251,17 @@ export function GameLibraryHub({
                       <div className="mt-3 flex items-center gap-2">
                         {ks && ks.played > 0 ? (
                           <>
-                            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10.5px] font-bold text-white/80">
+                            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80">
                               {ks.played} played
                             </span>
-                            <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10.5px] font-bold text-emerald-200">
+                            <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
                               {ks.wins}W
                             </span>
-                            <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10.5px] font-bold text-rose-200">
+                            <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-200">
                               {ks.losses}L
                             </span>
                             {ks.draws > 0 && (
-                              <span className="rounded-full bg-amber-300/15 px-2 py-0.5 text-[10.5px] font-bold text-amber-200">
+                              <span className="rounded-full bg-amber-300/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
                                 {ks.draws}D
                               </span>
                             )}
@@ -803,7 +803,7 @@ export function NewGameBody({
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-3 px-1 pb-1">
-        <span className="text-[28px]">{kindIcon(kind)}</span>
+        <span className="text-[24px]">{kindIcon(kind)}</span>
         <div className="min-w-0">
           <h2 className="text-[16px] font-bold text-ink"><PersianText text={"New"} /> {kindLabel(kind)} match</h2>
           <p className="truncate text-[12px] text-mist" data-testid="hub-new-sub">
@@ -835,7 +835,7 @@ export function NewGameBody({
                 <span className="block text-[13px] font-bold text-ink">
                   {BOT_MODE_LABEL[mode]}
                 </span>
-                <span className="mt-0.5 block text-[10.5px] leading-tight text-mist">
+                <span className="mt-0.5 block text-[10px] leading-tight text-mist">
                   {BOT_MODE_BLURB[mode]}
                 </span>
               </button>
@@ -849,7 +849,7 @@ export function NewGameBody({
           <p className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-mist">
             <span aria-hidden>⚙</span> <PersianText text={"Table settings"} />
             {configDirty && (
-              <span className="rounded-full bg-accent/15 px-1.5 py-px text-[9.5px] font-bold text-accent">
+              <span className="rounded-full bg-accent/15 px-1.5 py-px text-[10px] font-bold text-accent">
                 <PersianText text={"customized"} />
               </span>
             )}

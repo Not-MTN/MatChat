@@ -348,7 +348,7 @@ export function FullPlayerSheet({
             <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-fog">
               {t("Now playing")}
             </span>
-            <span className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-white/6 px-2 py-0.5 text-[9.5px] font-semibold text-mist">
+            <span className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-white/6 px-2 py-0.5 text-[10px] font-semibold text-mist">
               {state.buffering ? <Trans text={"Buffering…"} /> : sourceBadge}
             </span>
           </div>
@@ -442,7 +442,7 @@ export function FullPlayerSheet({
           {/* Track Identity + Heart & Studio Quick Triggers */}
           <div className="mt-5 flex w-full items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <h2 className="truncate text-[20px] font-extrabold tracking-tight text-ink">
+              <h2 className="truncate text-[18px] font-extrabold tracking-tight text-ink">
                 {track.title}
               </h2>
               <div className="mt-0.5 flex items-center gap-1.5 truncate">
@@ -776,7 +776,7 @@ export function FullPlayerSheet({
                       }`}
                     >
                       <span className="block text-[11px] font-bold">{opt.label}</span>
-                      <span className="block text-[9.5px] opacity-80">{opt.desc}</span>
+                      <span className="block text-[10px] opacity-80">{opt.desc}</span>
                     </button>
                   ))}
                 </div>

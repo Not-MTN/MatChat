@@ -292,7 +292,7 @@ export function StoriesBar({
               +
             </span>
           </span>
-          <span className="max-w-13 truncate text-[9.5px] font-semibold text-mist sm:max-w-14 sm:text-[10px]">
+          <span className="max-w-13 truncate text-[10px] font-semibold text-mist sm:max-w-14 sm:text-[10px]">
             {t("Your Story")}
           </span>
         </button>
@@ -318,7 +318,7 @@ export function StoriesBar({
                   />
                 </span>
               </span>
-              <span className="max-w-13 truncate text-[9.5px] font-semibold text-ink sm:max-w-14 sm:text-[10px]">
+              <span className="max-w-13 truncate text-[10px] font-semibold text-ink sm:max-w-14 sm:text-[10px]">
                 {ring.userId === currentUserId ? t("My Story") : label}
               </span>
             </button>

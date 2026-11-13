@@ -115,7 +115,7 @@ export function InstallPrompt({ afterMs = 90_000 }: { afterMs?: number }) {
           <path d="M12 3v12M7 10l5 5 5-5M4 21h16" />
         </svg>
       </span>
-      <p className="min-w-0 flex-1 text-[12.5px] leading-snug text-ink">
+      <p className="min-w-0 flex-1 text-[12px] leading-snug text-ink">
         {deferred ? (
           <Trans text="Add MatChat to your home screen — it opens faster and works offline." />
         ) : (

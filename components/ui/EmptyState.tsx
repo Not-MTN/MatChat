@@ -61,7 +61,7 @@ export function EmptyState({
       >
         <EmptyArtwork art={art} size={compact ? 22 : 30} />
       </span>
-      <p className={`font-semibold text-ink ${compact ? "text-[13.5px]" : "text-[15px]"}`}>{title}</p>
+      <p className={`font-semibold text-ink ${compact ? "text-[13px]" : "text-[15px]"}`}>{title}</p>
       {body ? (
         <p className={`max-w-[34ch] leading-relaxed text-fog ${compact ? "text-[12px]" : "text-[13px]"}`}>
           {body}

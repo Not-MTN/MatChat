@@ -18844,6 +18844,75 @@ async function main() {
     );
   }
 
+  // ══ 3.3 · THE TYPE RAMP ═════════════════════════════════════════════════════
+  section("63u. Six type steps, and nothing in between");
+  {
+    const fs = await import("node:fs");
+    const { join: j } = await import("node:path");
+    const ramp = new Set(["9", "10", "11", "12", "13", "14", "15", "16", "18", "22", "24"]);
+    /** Display sizes: a numeral, a glyph, a hero — never a paragraph. */
+    const display = new Set(["30", "34", "36", "54"]);
+
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === "node_modules" || entry.name === ".next" || entry.name === "scripts") continue;
+        const full = j(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith(".tsx")) {
+          const src = fs.readFileSync(full, "utf8");
+          for (const m of src.matchAll(/text-\[([0-9.]+)px\]/g)) {
+            if (!ramp.has(m[1]) && !display.has(m[1])) {
+              offenders.push(`${full.slice(process.cwd().length + 1)} → ${m[0]}`);
+            }
+          }
+        }
+      }
+    };
+    walk(process.cwd());
+    check(
+      offenders.length === 0,
+      "every text size is a step on the ramp or a declared display size",
+      offenders.slice(0, 5).join(", ")
+    );
+
+    const css = readStyles();
+    check(
+      css.includes("The type ramp (3.3)"),
+      "…and the ramp is written down where the tokens live, so the next size is chosen not guessed"
+    );
+
+    // The reader's own size still moves the small steps with it.
+    check(
+      css.includes("--mc-text-xs") && css.includes("--mc-text-sm") && css.includes("--mc-text-size"),
+      "…and the small steps still follow the reader's text-size preference"
+    );
+  }
+
+  // ══ 1.9 · ONE STOP ══════════════════════════════════════════════════════════
+  section("63t. Ending playback is one function, not a second concept");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const player = read("lib/player.ts");
+    const bar = read("components/music/MiniPlayerBar.tsx");
+    const full = read("components/music/FullPlayerSheet.tsx");
+
+    check(
+      (player.match(/^export function stop\(/gm) ?? []).length === 1,
+      "lib/player owns exactly one stop()"
+    );
+    check(
+      bar.includes("stop()") && !/export function stop/.test(bar),
+      "the mini player's Stop calls it rather than reimplementing 'pause and clear'"
+    );
+    check(
+      !/queue\s*=\s*\[\]/.test(bar) && !/queue\s*=\s*\[\]/.test(full),
+      "…and no surface clears the queue by hand — emptying it is stop()'s job"
+    );
+  }
+
   // ══ 4.2 / 4.10 · LOADING SHAPES AND THE WAY BACK ════════════════════════════
   section("63s. A list that is loading looks like the list, and the way back says when");
   {

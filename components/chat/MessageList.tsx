@@ -1095,7 +1095,7 @@ export const Bubble = React.memo(function Bubble({
                         {translated ? (
                           <span
                             data-translated
-                            className="mb-1 flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wide opacity-60"
+                            className="mb-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide opacity-60"
                           >
                             <TranslateGlyph />
                             <Trans text="Translated" />

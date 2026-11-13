@@ -229,7 +229,7 @@ function SettingsPanel({
           value={settingsQuery}
           onChange={(event) => setSettingsQuery(event.target.value)}
           placeholder={t("Search settings")}
-          className="mb-2 w-full rounded-xl border border-line/70 bg-panel-2 px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-fog focus:border-accent/60 focus:outline-none"
+          className="mb-2 w-full rounded-xl border border-line/70 bg-panel-2 px-2.5 py-1.5 text-[12px] text-ink placeholder:text-fog focus:border-accent/60 focus:outline-none"
         />
         {settingsResults.length > 0 ? (
           <ul className="mb-2 space-y-0.5" data-settings-results="">
@@ -244,13 +244,13 @@ function SettingsPanel({
                   className="w-full rounded-lg px-2 py-1.5 text-start text-[12px] text-ink transition-colors hover:bg-hover"
                 >
                   <span className="block truncate font-semibold">{t(hit.label)}</span>
-                  <span className="block truncate text-[10.5px] text-fog">{t(PAGE_TITLES[hit.page])}</span>
+                  <span className="block truncate text-[10px] text-fog">{t(PAGE_TITLES[hit.page])}</span>
                 </button>
               </li>
             ))}
           </ul>
         ) : settingsQuery.trim().length >= 2 ? (
-          <p className="mb-2 px-2 text-[11.5px] text-fog">{t("No setting matches that.")}</p>
+          <p className="mb-2 px-2 text-[11px] text-fog">{t("No setting matches that.")}</p>
         ) : null}
 
         <div className="mb-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider text-fog">
@@ -274,7 +274,7 @@ function SettingsPanel({
                 }`}
               >
                 <span className="text-[13px] font-semibold">{t(item.label)}</span>
-                <span className="truncate text-[10.5px] text-mist">{t(item.hint)}</span>
+                <span className="truncate text-[10px] text-mist">{t(item.hint)}</span>
               </button>
             );
           })}
@@ -1161,7 +1161,7 @@ function ThemesPage() {
             <p className="text-[13px] font-medium text-ink">
               <Trans text="Reset appearance" />
             </p>
-            <p className="text-[11.5px] text-fog">
+            <p className="text-[11px] text-fog">
               <Trans text="Theme, wallpaper, text size, corners and bubble colours." />
             </p>
           </div>

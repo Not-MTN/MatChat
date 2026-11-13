@@ -112,7 +112,7 @@ export function ForwardModal({
       {open && (
         <div className="flex max-h-[80vh] flex-col">
           <div className="border-b border-line/60 px-4 py-3">
-            <h2 className="text-[17px] font-bold text-ink">
+            <h2 className="text-[16px] font-bold text-ink">
               <PersianText text={"Forward"} /> {messages.length > 1 ? `${messages.length} messages` : localizedUi("message")}
             </h2>
             <p className="mt-0.5 text-xs text-mist"><PersianText text={"Choose where to send a copy."} /></p>

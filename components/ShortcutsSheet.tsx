@@ -71,7 +71,7 @@ export function ShortcutsSheet({ open, onClose }: { open: boolean; onClose: () =
       <div className="px-4 pb-4">
         {GROUPS.map((group) => (
           <section key={group.title} className="mb-4 last:mb-0">
-            <h3 className="mb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-fog">
+            <h3 className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-fog">
               {group.title}
             </h3>
             <dl className="overflow-hidden rounded-[var(--radius-sm)] border border-line">
@@ -97,10 +97,10 @@ export function ShortcutsSheet({ open, onClose }: { open: boolean; onClose: () =
           </section>
         ))}
         <section>
-          <h3 className="mb-1.5 text-[10.5px] font-bold uppercase tracking-wider text-fog">
+          <h3 className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-fog">
             <Trans text="Not keys, on purpose" />
           </h3>
-          <ul className="space-y-1 text-[12.5px] text-fog">
+          <ul className="space-y-1 text-[12px] text-fog">
             {NOT_KEYS.map((line) => (
               <li key={line}>{line}</li>
             ))}

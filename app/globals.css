@@ -5319,3 +5319,29 @@ body .music-root .now-playing-ring {
    so the entry point stays a single sheet while the SUBJECT lives in its own
    file. */
 @import "./styles/games.css";
+
+/**
+ * The type ramp (3.3).
+ *
+ * Six steps, and a rule about them: a size that is NOT one of these must be a
+ * display size (an error screen's 54px numeral, a game tile's emoji), never a
+ * paragraph that drifted 0.5px because the file it lives in guessed.
+ *
+ *   9   · counters inside a badge
+ *   10  · uppercase eyebrow labels and meta
+ *   11  · secondary meta, timestamps
+ *   12  · body in dense lists
+ *   13  · body in panels
+ *   14  · body in message content and forms
+ *   15  · the reader's own body size (`--mc-text-size`)
+ *   16  · section headings
+ *   18  · page headings
+ *   22  · screen titles
+ *   24  · hero titles
+ *
+ * This block exists to be read, not to compute: the sizes are Tailwind
+ * arbitrary values (`text-[13px]`), so the ramp is enforced by the gate
+ * (`ui-verify` §63u) rather than by a variable redirection that would make
+ * every file harder to read.
+ */
+

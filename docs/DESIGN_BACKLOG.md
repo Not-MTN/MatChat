@@ -76,7 +76,7 @@ glow; wraps to two rows on narrow phones.
 | 1.11 | Touch devices show prev/next/shuffle permanently (no hover to reveal them); pointer devices on hover | **done** |
 | 1.12 | `Stop and close player` in ⋯ ends playback and clears the queue | **done** |
 | 1.8 | Optional **"tiny bar"** preference: artwork + play/pause + ✕, 44 px (Settings → Other settings, and in the bar's own ⋯ menu) | **done** |
-| 1.9 | `stop()` already exists in `lib/player.ts` — reuse, do not add a second concept | D |
+| 1.9 | `lib/player.ts` has exactly one `stop()` — it pauses, clears the source, empties the queue, resets position and media session. The mini player's ✕ and the full player's Stop both call it, and neither clears a queue by hand (**done**) | **done** |
 
 ---
 
@@ -115,7 +115,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 |---|---|---|
 | 3.1 | Build the missing primitives: `Button` (primary/secondary/ghost/danger × 3 sizes), `Field`, `Toggle`, `Segmented`, `Sheet`, `Skeleton` | **done** |
 | 3.2 | Collapse radii to three tokens (currently `full` ×552, `xl` ×357, `lg` ×215, `2xl` ×193, `md` ×44, plus `[26px]`, `[32px]`, `[10px]`) | **done** |
-| 3.3 | Replace the ad-hoc type scale with a real ramp | AI |
+| 3.3 | Replace the ad-hoc type scale with a real ramp — eleven steps (9/10/11/12/13/14/15/16/18/22/24) written down in `globals.css`, plus four declared display sizes for numerals and glyphs. 34 files snapped to the nearest step (the 10.5/11.5/12.5/13.5 half-pixels and the 8/9.5 micro-sizes all went), and `ui-verify` §63u fails on any size that is neither a step nor a declared display (**done**) | **done** |
 | 3.4 | Load **Inter via `next/font`** (self-hosted, no external request) | **done** |
 | 3.5 | Replace 130 raw `shadow-lg/xl/2xl` with the four existing `--mc-shadow-*` tokens | **done** |
 | 3.6 | A visible focus ring on every interactive element | **done** |

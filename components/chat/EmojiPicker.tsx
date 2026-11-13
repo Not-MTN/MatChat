@@ -94,7 +94,7 @@ const EmojiSection = React.memo(function EmojiSection({
       className="mb-2.5 last:mb-0"
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 240px" }}
     >
-      <h3 className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10.5px] font-bold uppercase tracking-wider text-fog backdrop-blur-sm">
+      <h3 className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10px] font-bold uppercase tracking-wider text-fog backdrop-blur-sm">
         <span>{name}</span>
         {onClear && (
           <button
@@ -529,7 +529,7 @@ export function EmojiPickerPanel({
                   <>
                     {customMatches.length > 0 && (
                       <div className="mb-3">
-                        <div className="mb-1 flex items-center gap-1.5 px-1 text-[10.5px] font-bold uppercase tracking-wider text-accent">
+                        <div className="mb-1 flex items-center gap-1.5 px-1 text-[10px] font-bold uppercase tracking-wider text-accent">
                           <SparklePrismIcon size={12} />
                           <span>Animated Custom Emojis</span>
                         </div>
@@ -558,7 +558,7 @@ export function EmojiPickerPanel({
                     )}
                     {results.length > 0 && (
                       <div>
-                        <div className="mb-1 px-1 text-[10.5px] font-bold uppercase tracking-wider text-fog">
+                        <div className="mb-1 px-1 text-[10px] font-bold uppercase tracking-wider text-fog">
                           <PersianText text={"Results"} />
                         </div>
                         <div className="grid grid-cols-[repeat(auto-fill,minmax(36px,1fr))] justify-items-center gap-0.5">
@@ -682,7 +682,7 @@ export function EmojiPickerPanel({
           <button
             type="button"
             onClick={() => setPackMakerOpen(true)}
-            className="shrink-0 rounded-lg border border-line/70 bg-panel/80 px-2 py-0.5 text-[10.5px] font-semibold text-mist transition hover:border-accent/40 hover:text-accent"
+            className="shrink-0 rounded-lg border border-line/70 bg-panel/80 px-2 py-0.5 text-[10px] font-semibold text-mist transition hover:border-accent/40 hover:text-accent"
           >
             + Studio
           </button>

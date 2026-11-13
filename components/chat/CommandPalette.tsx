@@ -190,7 +190,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
               return (
                 <React.Fragment key={item.id}>
                   {showGroup ? (
-                    <p className="px-3 pb-1 pt-2 text-[10.5px] font-bold uppercase tracking-wider text-fog">
+                    <p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-wider text-fog">
                       {item.group}
                     </p>
                   ) : null}
@@ -205,9 +205,9 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
                       isActive ? "bg-hover-2" : ""
                     }`}
                   >
-                    <span className="min-w-0 flex-1 truncate text-[13.5px] text-ink">{item.label}</span>
+                    <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{item.label}</span>
                     {item.hint ? (
-                      <span className="min-w-0 max-w-[45%] shrink-0 truncate text-[11.5px] text-fog">
+                      <span className="min-w-0 max-w-[45%] shrink-0 truncate text-[11px] text-fog">
                         {item.hint}
                       </span>
                     ) : null}

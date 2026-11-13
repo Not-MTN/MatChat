@@ -961,7 +961,7 @@ function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
       }}
       className="mt-4 space-y-2 border-t border-line pt-3"
     >
-      <p className="text-[12.5px] leading-snug text-mist">
+      <p className="text-[12px] leading-snug text-mist">
         <PersianText text={"Spend one recovery code to choose a new two-step password. Your other devices are signed out, and the reset appears in your security history."} />
       </p>
       <input
@@ -980,7 +980,7 @@ function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
         placeholder={translateStaticLabel("New two-step password")}
         autoComplete="new-password"
       />
-      {error && <p className="text-[12.5px] text-danger">{error}</p>}
+      {error && <p className="text-[12px] text-danger">{error}</p>}
       <button
         type="submit"
         disabled={recover.isPending || code.trim().length < 10 || password.length < 8}

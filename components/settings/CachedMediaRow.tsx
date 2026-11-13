@@ -99,7 +99,7 @@ export function CachedMediaRow() {
         type="button"
         onClick={() => void clear()}
         disabled={busy || !supported}
-        className="shrink-0 rounded-full border border-line px-3 py-1.5 text-[12.5px] font-semibold text-ink transition-colors hover:bg-hover-2 disabled:opacity-50"
+        className="shrink-0 rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink transition-colors hover:bg-hover-2 disabled:opacity-50"
       >
         {busy ? t("Clearing…") : t("Clear")}
       </button>

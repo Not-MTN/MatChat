@@ -36,8 +36,8 @@ const BASE =
   "active:scale-[0.985] disabled:pointer-events-none disabled:opacity-45";
 
 const SIZES: Record<ButtonSize, string> = {
-  sm: "h-9 rounded-full px-3 text-[12.5px]",
-  md: "h-11 rounded-full px-4 text-[13.5px]",
+  sm: "h-9 rounded-full px-3 text-[12px]",
+  md: "h-11 rounded-full px-4 text-[13px]",
   lg: "h-12 rounded-full px-6 text-[15px]",
 };
 

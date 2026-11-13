@@ -79,7 +79,7 @@ function StickerGrid({ items, onPick }: { items: Sticker[]; onPick: (s: Sticker)
 
 function SectionTitle({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
-    <div className="sticky -top-1.5 z-[1] mb-1.5 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10.5px] font-bold uppercase tracking-wider text-fog backdrop-blur-sm">
+    <div className="sticky -top-1.5 z-[1] mb-1.5 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10px] font-bold uppercase tracking-wider text-fog backdrop-blur-sm">
       <span>{children}</span>
       {action}
     </div>
@@ -251,7 +251,7 @@ export function StickerPanel({
           <button
             type="button"
             onClick={() => setPackMakerOpen(true)}
-            className="mc-press shrink-0 rounded-xl bg-accent/15 px-2.5 py-1.5 text-[10.5px] font-bold text-accent transition hover:bg-accent/25"
+            className="mc-press shrink-0 rounded-xl bg-accent/15 px-2.5 py-1.5 text-[10px] font-bold text-accent transition hover:bg-accent/25"
           >
             + Studio
           </button>

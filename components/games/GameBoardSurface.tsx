@@ -195,7 +195,7 @@ export function GameBoardSurface({
                   {view.aiMode && (
                     <span
                       data-testid="board-ai-mode"
-                      className={`shrink-0 rounded-full px-1.5 py-px text-[9.5px] font-bold uppercase tracking-wide ${
+                      className={`shrink-0 rounded-full px-1.5 py-px text-[10px] font-bold uppercase tracking-wide ${
                         dark ? "bg-white/15 text-white/80" : "bg-inset text-mist"
                       }`}
                     >

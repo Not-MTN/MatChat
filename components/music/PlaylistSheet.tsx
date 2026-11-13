@@ -200,7 +200,7 @@ export function PlaylistSheet({
             )}
           </span>
           <div className="min-w-0 flex-1">
-            <h2 className="text-[20px] font-bold leading-tight text-ink">{detail?.title}</h2>
+            <h2 className="text-[18px] font-bold leading-tight text-ink">{detail?.title}</h2>
             {detail?.description ? (
               <p className="mt-1 line-clamp-3 text-[12px] leading-snug text-mist">{detail.description}</p>
             ) : null}

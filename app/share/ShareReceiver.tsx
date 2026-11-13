@@ -118,7 +118,7 @@ export function ShareReceiver() {
           ) : null}
           {draft ? (
             <div className="rounded-2xl border border-line bg-panel p-3">
-              <p dir="auto" className="whitespace-pre-wrap break-words text-[13.5px] text-ink">
+              <p dir="auto" className="whitespace-pre-wrap break-words text-[13px] text-ink">
                 {draft}
               </p>
             </div>

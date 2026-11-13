@@ -437,7 +437,10 @@ export function ListeningBridge() {
           ...payload,
         }),
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        toast.error(t("Could not update the listening party"));
+        return null;
+      }
       const data = (await res.json()) as {
         poppedTrack?: MusicTrack | null;
         session?: Presence;
@@ -451,6 +454,7 @@ export function ListeningBridge() {
       }
       return data;
     } catch {
+      toast.error(t("Could not update the listening party"));
       return null;
     }
   };
@@ -481,12 +485,11 @@ export function ListeningBridge() {
   return (
     <div
       className="fixed bottom-4 end-4 z-[65] flex max-w-[92vw] flex-col items-end gap-2"
-      role="status"
       data-live-listening=""
     >
       {/* Interactive Party Room Drawer */}
       {drawerOpen && activePartyChatId && (
-        <div className="w-80 max-w-[90vw] rounded-2xl border border-line bg-panel/95 p-3.5 text-xs shadow-2xl backdrop-blur">
+        <section id="listening-party-panel" aria-label={t("Listening Party")} data-party-panel="" className="w-80 max-w-[90vw] rounded-2xl border border-line bg-panel p-3.5 text-xs shadow-modal">
           <div className="flex items-center justify-between border-b border-line/60 pb-2">
             <span className="inline-flex items-center gap-1.5 font-bold text-ink">
               <HeadphonesPartyIcon size={14} className="text-accent" />
@@ -501,12 +504,20 @@ export function ListeningBridge() {
             </button>
           </div>
 
+          {current && !isVoiceMessageTrack(current) && (
+            <p className="mt-2 truncate text-mist">{t("Now playing")}: <span className="font-semibold text-ink">{current.title}</span> · {current.artist}</p>
+          )}
+          <p className="mt-2 text-fog" data-party-listeners="">
+            {partyState.listeners.length ? partyState.listeners.map((listener) => listener.name).join(", ") : t("No other listeners yet")}
+          </p>
+
           {/* Beat-Drop Reactions */}
           <div className="mt-2.5 flex items-center justify-between gap-1">
             {PARTY_REACTIONS.map((item) => (
               <button
                 key={item.code}
                 type="button"
+                aria-label={`${t("React")} ${item.code.replace(/_/g, " ")}`}
                 onClick={() => void sendPartyAction({ action: "react", emoji: item.token })}
                 className="flex flex-1 items-center justify-center rounded-xl border border-line bg-inset/50 py-1.5 transition hover:scale-110 hover:bg-hover"
               >
@@ -578,6 +589,8 @@ export function ListeningBridge() {
                       </div>
                       <button
                         type="button"
+                        aria-pressed={voted}
+                        aria-label={`${t("Vote")} ${item.track.title}`}
                         onClick={() =>
                           void sendPartyAction({ action: "vote", itemId: item.id })
                         }
@@ -610,7 +623,7 @@ export function ListeningBridge() {
               </button>
             )}
           </div>
-        </div>
+        </section>
       )}
 
       {/* Compact Status Pill */}
@@ -632,6 +645,8 @@ export function ListeningBridge() {
           <button
             type="button"
             onClick={() => setDrawerOpen((v) => !v)}
+            aria-expanded={drawerOpen}
+            aria-controls="listening-party-panel"
             className="rounded-lg bg-accent/15 px-2 py-1 text-[11px] font-bold text-accent hover:bg-accent/25"
           >
             {t("Party")}

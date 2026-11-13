@@ -18965,6 +18965,16 @@ async function main() {
     );
   }
 
+  section("63zc. Listening party room");
+  {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/music/ListeningBridge.tsx"), "utf8");
+    check(src.includes('data-party-panel=""') && src.includes('data-party-listeners=""'), "party panel shows its listeners");
+    check(src.includes("aria-expanded={drawerOpen}") && src.includes("aria-pressed={voted}"), "party panel and votes expose their state");
+    check(src.includes('toast.error(t("Could not update the listening party"))'), "failed party actions do not silently disappear");
+    check(src.includes('action: "react"') && src.includes('action: "enqueue"') && src.includes('action: "popNext"'), "reactions, shared queue and host playback reach the party API");
+  }
+
   section("63zb. Voice waveform uses actual audio and accessible seeking");
   {
     const fs = await import("node:fs");

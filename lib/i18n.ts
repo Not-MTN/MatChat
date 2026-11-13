@@ -6,6 +6,7 @@ import { usePrefs } from "@/components/providers";
 /** Only explicit interface strings use this dictionary; user content is never translated. */
 const FA: Record<string, string> = {
   ...EXTRA_FA,
+  "Listening Party": "دورهمی شنیداری", "Could not update the listening party": "به‌روزرسانی دورهمی شنیداری ناموفق بود", "No other listeners yet": "هنوز شنونده دیگری وجود ندارد", "Vote": "رأی",
   "Offline — new messages cannot be loaded": "آفلاین هستید — پیام‌های جدید بارگیری نمی‌شوند",
   "Add MatChat to your home screen for quick access.": "برای دسترسی سریع، مت‌چت را به صفحه اصلی اضافه کنید.",
   "Anywhere": "همه‌جا", "In the conversation list": "در فهرست گفت‌وگوها", "In a conversation": "در گفت‌وگو", "Not keys, on purpose": "میانبرهای تعمداً وجودندارنده",

@@ -206,7 +206,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.41 | Full player: giant artwork, lyric focus mode, queue drag-reorder | AI |
 | 4.42 | Listening-party room panel (logic exists in `ListeningBridge`) | AI |
 | 4.43 | Present "Made for you" / mood playlists as designed shelves, not lists | AI |
-| 4.44 | **Sleep timer** — one row in ⋯ ("15/30/60 min / end of track") | AI |
+| 4.44 | Sleep timer — one row in ⋯ with 15 / 30 / 60 min and "end of track", reading and writing the DSP state the full player uses. No countdown label: that needs a clock, and a clock in the player bar is a render every few seconds for one word | **done** |
 | 4.45 | Resume chip instead of a whole `ResumeStrip` bar | AI |
 | 4.46 | Crossfade / gapless / "continue where you left off" toast | AI |
 
@@ -335,6 +335,7 @@ Ranked by likely impact.
 | 3 | Real-time first: stream is the update path, poll demoted to a 20s/30s repair pass (fast intervals only while disconnected) |
 | 4 | Chat cold-open skeleton (`ThreadSkeleton`); emoji status picker de-advertised and animated
 | 4 | **Connection dot** (`ConnectionDot`): nothing while the stream delivers, one sentence after a 2.5 s grace period, and "offline" is never blamed on the server |
+| 4 | **Sleep timer** in the mini player's ⋯ — the DSP already faded the last four seconds, but only the full player could reach it |
 | 4 | **Reset appearance** — one button on Themes, not nine switches to hunt |
 | 4 | **Menu drawer: six rows + "More"** — a native disclosure, so the extras keep working without React state |
 | 4 | **Jump to latest** (`JumpToLatest`): appears only when the reader is away from the bottom, and never steals the composer's focus |

@@ -22,6 +22,7 @@ import {
 } from "@/lib/player";
 import { useIsTrackSaved, useToggleSave } from "@/lib/music/client";
 import { usePrefs } from "@/components/providers";
+import { setSleepTimer, useDspState } from "@/lib/audio-dsp";
 
 /**
  * The global player bar — now deliberately small.
@@ -74,6 +75,7 @@ export function MiniPlayerBar({
   const translateStaticLabel = usePersianText();
   const skin = inMusicSection ? "music-root " : "";
   const state = usePlayerState();
+  const dspState = useDspState();
   const { positionMs, durationMs } = usePlayerPosition();
   const barRef = useRef<HTMLDivElement>(null);
   const scrubbing = useRef(false);
@@ -81,6 +83,8 @@ export function MiniPlayerBar({
   const toggleSave = useToggleSave();
   const saved = !!savedQ.data?.saved;
   const [menuOpen, setMenuOpen] = useState(false);
+  // The sleep timer's options are a disclosure inside ⋯, not a second sheet.
+  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
   /** The owner's "it should not take much space" setting: strip it to the bone. */
   const { prefs, setPrefs } = usePrefs();
   const tiny = prefs.compactPlayer;
@@ -383,6 +387,81 @@ export function MiniPlayerBar({
                 {state.shuffle ? localizedUi("Shuffle on") : localizedUi("Shuffle off")}
               </MenuRow>
 
+              {(() => {
+                /*
+                 * One row, four answers, no dialog — and no timer of its own:
+                 * the minutes come from the DSP state the bar already
+                 * subscribes to, so a sleep timer set in the full player shows
+                 * here and setting one here is the same call.
+                 */
+                /*
+                 * No countdown: a minutes-remaining label needs a clock, and a
+                 * clock ticking in a player bar is a render every few seconds
+                 * to redraw one word. "On" and "End of track" are the two
+                 * states that change what happens; the exact minute does not.
+                 */
+                const label = dspState.sleepStopAtTrackEnd
+                  ? localizedUi("End of track")
+                  : dspState.sleepTimerEndsAt
+                    ? localizedUi("On")
+                    : null;
+                return (
+                  <>
+                    <MenuRow
+                      onClick={() => setSleepMenuOpen((v) => !v)}
+                      icon={<MoonGlyph />}
+                      keepOpen
+                      accent={!!label}
+                    >
+                      {label ? localizedUi(`Sleep timer · ${label}`) : localizedUi("Sleep timer")}
+                    </MenuRow>
+                    {sleepMenuOpen ? (
+                      <div
+                        className="flex flex-wrap gap-1 px-3 pb-2"
+                        role="group"
+                        aria-label={localizedUi("Sleep timer")}
+                      >
+                        {([15, 30, 60] as const).map((minutes) => (
+                          <button
+                            key={minutes}
+                            type="button"
+                            onClick={() => {
+                              setSleepTimer(minutes);
+                              setSleepMenuOpen(false);
+                            }}
+                            className="rounded-full border border-line px-2.5 py-1 text-[11.5px] font-semibold text-mist transition-colors hover:bg-hover-2 hover:text-ink"
+                          >
+                            {localizedUi(`${minutes} min`)}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSleepTimer("track_end");
+                            setSleepMenuOpen(false);
+                          }}
+                          className="rounded-full border border-line px-2.5 py-1 text-[11.5px] font-semibold text-mist transition-colors hover:bg-hover-2 hover:text-ink"
+                        >
+                          {localizedUi("End of track")}
+                        </button>
+                        {label ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSleepTimer(null);
+                              setSleepMenuOpen(false);
+                            }}
+                            className="rounded-full px-2.5 py-1 text-[11.5px] font-semibold text-danger transition-colors hover:bg-hover-2"
+                          >
+                            {localizedUi("Off")}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </>
+                );
+              })()}
+
               {/* Volume: a slider here rather than a permanent control in the strip. */}
               <div className="mt-1 flex items-center gap-2 border-t border-line px-3 py-2">
                 <button
@@ -672,6 +751,15 @@ function CompactGlyph() {
     </svg>
   );
 }
+/** A crescent — the sleep timer's one row. */
+function MoonGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8Z" />
+    </svg>
+  );
+}
+
 function MoreGlyph() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

@@ -8626,7 +8626,16 @@ async function main() {
 
     // ── wiring: the entry points, and what must never be in the bundle ──────────
     {
-      const settingsSrc = read("components/settings/SettingsModal.tsx");
+      const mini = read("components/music/MiniPlayerBar.tsx");
+    check(mini.includes("setSleepTimer(15)") || mini.includes("setSleepTimer(minutes)"), "the sleep timer is reachable from the minimised bar");
+    check(mini.includes('setSleepTimer("track_end")'), "…including \"stop at the end of this track\"");
+    check(mini.includes("setSleepTimer(null)"), "…and it can be turned off again");
+    check(
+      !/Date\.now\(\)/.test(mini),
+      "…without a clock ticking inside render (no Date.now in the component)"
+    );
+
+    const settingsSrc = read("components/settings/SettingsModal.tsx");
     check(settingsSrc.includes('"Reset appearance"'), "appearance has one reset, not nine switches to hunt");
     check(
       settingsSrc.includes("DEFAULT_CHAT_PREFS[key]"),

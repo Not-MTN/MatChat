@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
@@ -11,15 +11,30 @@ import { playQueue, type MusicTrack } from "@/lib/player";
 import { useT } from "@/lib/i18n";
 import { toast } from "sonner";
 import type { StoryRingDto } from "@/lib/stories";
+import {
+  CameraStoryIcon,
+  CloseXIcon,
+  CommentBubbleIcon,
+  EyeViewsIcon,
+  MusicNoteIcon,
+  PenComposeIcon,
+  SparklePrismIcon,
+  StarBadgeIcon,
+} from "@/components/ui/AppIcons";
 
 const STORY_GRADIENTS = [
   "linear-gradient(135deg, #6366f1 0%, #a855f7 50%, #ec4899 100%)",
   "linear-gradient(135deg, #10b981 0%, #06b6d4 50%, #3b82f6 100%)",
   "linear-gradient(135deg, #f59e0b 0%, #ef4444 55%, #db2777 100%)",
   "linear-gradient(135deg, #0f172a 0%, #312e81 55%, #06b6d4 100%)",
+  "linear-gradient(135deg, #ec4899 0%, #8b5cf6 55%, #06b6d4 100%)",
+  "linear-gradient(135deg, #065f46 0%, #0d9488 55%, #1e293b 100%)",
+  "linear-gradient(135deg, #7c2d12 0%, #ea580c 50%, #facc15 100%)",
+  "linear-gradient(135deg, #1e1b4b 0%, #4c1d95 50%, #be185d 100%)",
 ] as const;
 
 const STORY_REACTIONS = ["🔥", "❤️", "😂", "😍", "👏"] as const;
+const STORY_DURATION_MS = 6_500;
 
 export function StoriesBar({
   currentUserId,
@@ -35,6 +50,10 @@ export function StoriesBar({
   const [composerOpen, setComposerOpen] = useState(false);
   const [viewerRingIndex, setViewerRingIndex] = useState<number | null>(null);
   const [viewerStoryIndex, setViewerStoryIndex] = useState(0);
+  const [storyProgress, setStoryProgress] = useState(0);
+  const [viewerPaused, setViewerPaused] = useState(false);
+  const [replyDraft, setReplyDraft] = useState("");
+  const [sendingReply, setSendingReply] = useState(false);
 
   // Composer state
   const [kind, setKind] = useState<"text" | "photo" | "music">("text");
@@ -58,55 +77,95 @@ export function StoriesBar({
     },
   });
 
-  if (!currentUserId) return null;
-
-  const rings = storiesQ.data?.rings ?? [];
+  const rings = useMemo(() => storiesQ.data?.rings ?? [], [storiesQ.data?.rings]);
   const activeRing = viewerRingIndex != null ? rings[viewerRingIndex] ?? null : null;
   const activeStory = activeRing?.stories[viewerStoryIndex] ?? null;
 
-  const markViewed = async (storyId: string, reaction?: string) => {
-    try {
-      await fetch(`/api/stories/${encodeURIComponent(storyId)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(reaction ? { reaction } : {}),
-      });
-      void qc.invalidateQueries({ queryKey: ["stories", currentUserId] });
-      if (reaction) toast.success(`${t("Sent")} ${reaction}`);
-    } catch {}
-  };
+  const markViewed = useCallback(
+    async (storyId: string, reaction?: string) => {
+      try {
+        await fetch(`/api/stories/${encodeURIComponent(storyId)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(reaction ? { reaction } : {}),
+        });
+        void qc.invalidateQueries({ queryKey: ["stories", currentUserId] });
+        if (reaction) toast.success(`${t("Sent")} ${reaction}`);
+      } catch {}
+    },
+    [qc, currentUserId, t]
+  );
 
-  const openRing = (idx: number) => {
-    const ring = rings[idx];
-    if (!ring || ring.stories.length === 0) return;
-    setViewerRingIndex(idx);
-    setViewerStoryIndex(0);
-    const first = ring.stories[0]!;
-    void markViewed(first.id);
-    if (first.musicTrack) {
-      void playQueue([first.musicTrack], 0, "library");
-    }
-  };
-
-  const stepStory = (delta: 1 | -1) => {
-    if (!activeRing || viewerRingIndex == null) return;
-    const nextIdx = viewerStoryIndex + delta;
-    if (nextIdx >= 0 && nextIdx < activeRing.stories.length) {
-      setViewerStoryIndex(nextIdx);
-      const st = activeRing.stories[nextIdx]!;
-      void markViewed(st.id);
-      if (st.musicTrack) {
-        void playQueue([st.musicTrack], 0, "library");
+  const openRing = useCallback(
+    (idx: number) => {
+      const ring = rings[idx];
+      if (!ring || ring.stories.length === 0) return;
+      setViewerRingIndex(idx);
+      setViewerStoryIndex(0);
+      setStoryProgress(0);
+      setReplyDraft("");
+      const first = ring.stories[0]!;
+      void markViewed(first.id);
+      if (first.musicTrack) {
+        void playQueue([first.musicTrack], 0, "library");
       }
-      return;
-    }
-    const nextRingIdx = viewerRingIndex + delta;
-    if (nextRingIdx >= 0 && nextRingIdx < rings.length) {
-      openRing(nextRingIdx);
-    } else {
-      setViewerRingIndex(null);
-    }
-  };
+    },
+    [rings, markViewed]
+  );
+
+  const stepStory = useCallback(
+    (delta: 1 | -1) => {
+      if (!activeRing || viewerRingIndex == null) return;
+      const nextIdx = viewerStoryIndex + delta;
+      if (nextIdx >= 0 && nextIdx < activeRing.stories.length) {
+        setViewerStoryIndex(nextIdx);
+        setStoryProgress(0);
+        setReplyDraft("");
+        const st = activeRing.stories[nextIdx]!;
+        void markViewed(st.id);
+        if (st.musicTrack) {
+          void playQueue([st.musicTrack], 0, "library");
+        }
+        return;
+      }
+      const nextRingIdx = viewerRingIndex + delta;
+      if (nextRingIdx >= 0 && nextRingIdx < rings.length) {
+        openRing(nextRingIdx);
+      } else {
+        setViewerRingIndex(null);
+      }
+    },
+    [activeRing, viewerRingIndex, viewerStoryIndex, rings.length, markViewed, openRing]
+  );
+
+  // Auto-advance story timer + keyboard Left/Right navigation
+  useEffect(() => {
+    if (!activeStory) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (document.activeElement?.tagName === "INPUT") return;
+      if (e.key === "ArrowRight") stepStory(1);
+      else if (e.key === "ArrowLeft") stepStory(-1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeStory, stepStory]);
+
+  useEffect(() => {
+    if (!activeStory || viewerPaused || replyDraft.trim().length > 0) return;
+    const interval = window.setInterval(() => {
+      setStoryProgress((prev) => {
+        const next = prev + 100 / (STORY_DURATION_MS / 100);
+        if (next >= 100) {
+          queueMicrotask(() => stepStory(1));
+          return 0;
+        }
+        return next;
+      });
+    }, 100);
+    return () => window.clearInterval(interval);
+  }, [activeStory, viewerPaused, replyDraft, stepStory]);
+
+  if (!currentUserId) return null;
 
   const handlePhotoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -171,30 +230,69 @@ export function StoriesBar({
     } catch {}
   };
 
+  const handleSendStoryReply = async () => {
+    if (!activeStory || !activeRing || !replyDraft.trim() || sendingReply) return;
+    setSendingReply(true);
+    try {
+      const chatRes = await fetch("/api/chats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: activeStory.userId }),
+      });
+      if (!chatRes.ok) {
+        toast.error(t("Could not open DM for story reply"));
+        return;
+      }
+      const { id: dmChatId } = (await chatRes.json()) as { id: string };
+      const storySummary =
+        activeStory.caption?.slice(0, 60) ||
+        activeStory.musicTrack?.title ||
+        t("24h Story");
+      const msgRes = await fetch("/api/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId: dmChatId,
+          content: `> **${t("Replied to Story")}:** ${storySummary}\n\n${replyDraft.trim()}`,
+        }),
+      });
+      if (!msgRes.ok) {
+        toast.error(t("Could not send story reply"));
+        return;
+      }
+      toast.success(t("Reply sent to Direct Messages!"));
+      setReplyDraft("");
+      void qc.invalidateQueries({ queryKey: ["chats"] });
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
   return (
     <>
+      {/* Compact Phone-First Story Tray */}
       <div
-        className="flex items-center gap-2.5 overflow-x-auto px-3 pb-2 pt-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="flex items-center gap-2 overflow-x-auto px-3 pb-1.5 pt-0.5 sm:gap-2.5 sm:pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         data-stories-bar=""
       >
         {/* Add Story Button */}
         <button
           type="button"
           onClick={() => setComposerOpen(true)}
-          className="group flex shrink-0 flex-col items-center gap-1"
+          className="group flex shrink-0 flex-col items-center gap-0.5 sm:gap-1"
           data-add-story=""
         >
-          <span className="relative flex h-12 w-12 items-center justify-center rounded-full border-2 border-dashed border-accent/60 bg-panel-2 p-0.5 transition group-hover:border-accent">
+          <span className="relative flex h-11 w-11 items-center justify-center rounded-full border-2 border-dashed border-accent/60 bg-panel-2 p-0.5 transition group-hover:border-accent sm:h-12 sm:w-12">
             <Avatar
               label={currentUserLabel || "Me"}
               src={currentUserImage}
-              size={40}
+              size={36}
             />
-            <span className="absolute -bottom-0.5 -end-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-xs font-black text-white shadow">
+            <span className="absolute -bottom-0.5 -end-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-accent text-[11px] font-black text-white shadow sm:h-5 sm:w-5 sm:text-xs">
               +
             </span>
           </span>
-          <span className="max-w-14 truncate text-[10px] font-semibold text-mist">
+          <span className="max-w-13 truncate text-[9.5px] font-semibold text-mist sm:max-w-14 sm:text-[10px]">
             {t("Your Story")}
           </span>
         </button>
@@ -207,11 +305,11 @@ export function StoriesBar({
               key={ring.userId}
               type="button"
               onClick={() => openRing(idx)}
-              className="flex shrink-0 flex-col items-center gap-1"
+              className="flex shrink-0 flex-col items-center gap-0.5 sm:gap-1"
               data-story-ring={ring.username}
             >
               <span
-                className={`rounded-full p-[2.5px] transition ${
+                className={`rounded-full p-[2px] transition sm:p-[2.5px] ${
                   ring.hasUnseen
                     ? "bg-gradient-to-tr from-amber-400 via-rose-500 to-fuchsia-600 shadow-sm"
                     : "bg-line"
@@ -221,12 +319,12 @@ export function StoriesBar({
                   <Avatar
                     label={label}
                     src={ring.image}
-                    size={40}
+                    size={36}
                     decoration={ring.avatarDecoration}
                   />
                 </span>
               </span>
-              <span className="max-w-14 truncate text-[10px] font-semibold text-ink">
+              <span className="max-w-13 truncate text-[9.5px] font-semibold text-ink sm:max-w-14 sm:text-[10px]">
                 {ring.userId === currentUserId ? t("My Story") : label}
               </span>
             </button>
@@ -243,17 +341,18 @@ export function StoriesBar({
           abovePlayer
           size="md"
         >
-          <div className="space-y-4 p-5">
+          <div className="max-h-[86dvh] space-y-3.5 overflow-y-auto p-4 sm:space-y-4 sm:p-5">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-ink">
-                ✨ {t("Post 24-Hour Story")}
+              <h3 className="inline-flex items-center gap-2 text-base font-extrabold text-ink">
+                <SparklePrismIcon size={17} className="text-accent" />
+                <span>{t("Post 24-Hour Story")}</span>
               </h3>
               <button
                 type="button"
                 onClick={() => setComposerOpen(false)}
-                className="rounded-full p-1 text-mist hover:text-ink"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
               >
-                ✕
+                <CloseXIcon size={15} />
               </button>
             </div>
 
@@ -263,20 +362,35 @@ export function StoriesBar({
                   key={k}
                   type="button"
                   onClick={() => setKind(k)}
-                  className={`flex-1 rounded-xl py-2 text-xs font-bold capitalize transition ${
+                  className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold capitalize transition ${
                     kind === k
                       ? "bg-accent text-white"
                       : "border border-line bg-inset/40 text-mist hover:text-ink"
                   }`}
                 >
-                  {k === "text" ? `✍️ ${t("Text")}` : k === "photo" ? `📷 ${t("Photo")}` : `🎵 ${t("Music")}`}
+                  {k === "text" ? (
+                    <>
+                      <PenComposeIcon size={13} />
+                      <span>{t("Text")}</span>
+                    </>
+                  ) : k === "photo" ? (
+                    <>
+                      <CameraStoryIcon size={14} />
+                      <span>{t("Photo")}</span>
+                    </>
+                  ) : (
+                    <>
+                      <MusicNoteIcon size={13} />
+                      <span>{t("Music")}</span>
+                    </>
+                  )}
                 </button>
               ))}
             </div>
 
             {/* Live Preview Card */}
             <div
-              className="relative flex min-h-56 flex-col items-center justify-center overflow-hidden rounded-3xl p-5 text-center text-white shadow-lg"
+              className="relative flex min-h-48 flex-col items-center justify-center overflow-hidden rounded-3xl p-4 text-center text-white shadow-lg sm:min-h-56 sm:p-5"
               style={{ background: bgGradient }}
             >
               {kind === "photo" && mediaUrl && (
@@ -284,12 +398,12 @@ export function StoriesBar({
                 <img
                   src={mediaUrl}
                   alt=""
-                  className="max-h-56 rounded-2xl object-contain"
+                  className="max-h-48 rounded-2xl object-contain sm:max-h-56"
                 />
               )}
               {kind === "music" && pickedTrack && (
                 <div className="flex items-center gap-3 rounded-2xl bg-black/45 p-3 text-start backdrop-blur-md">
-                  <Artwork track={pickedTrack} size={52} />
+                  <Artwork track={pickedTrack} size={50} />
                   <div className="min-w-0">
                     <div className="truncate text-sm font-bold text-white">
                       {pickedTrack.title}
@@ -308,14 +422,14 @@ export function StoriesBar({
             </div>
 
             {/* Background Gradient Swatches */}
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {STORY_GRADIENTS.map((g) => (
                 <button
                   key={g}
                   type="button"
                   onClick={() => setBgGradient(g)}
-                  className={`h-7 w-7 rounded-full border-2 ${
-                    bgGradient === g ? "border-white scale-110" : "border-transparent"
+                  className={`h-7 w-7 rounded-full border-2 transition ${
+                    bgGradient === g ? "scale-110 border-white" : "border-transparent"
                   }`}
                   style={{ background: g }}
                   aria-label={t("Story background")}
@@ -352,11 +466,14 @@ export function StoriesBar({
                 <button
                   type="button"
                   onClick={() => setShowMusicPicker((v) => !v)}
-                  className="w-full rounded-xl border border-line bg-inset/50 py-2 text-xs font-bold text-ink hover:bg-hover"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-line bg-inset/50 px-3 py-2 text-xs font-bold text-ink hover:bg-hover"
                 >
-                  {pickedTrack
-                    ? `🎵 ${pickedTrack.title} — ${pickedTrack.artist}`
-                    : t("Choose Song from Library")}
+                  <MusicNoteIcon size={14} className="text-accent" />
+                  <span className="truncate">
+                    {pickedTrack
+                      ? `${pickedTrack.title} — ${pickedTrack.artist}`
+                      : t("Choose Song from Library")}
+                  </span>
                 </button>
                 {showMusicPicker && (
                   <div className="mt-2 flex justify-center">
@@ -393,7 +510,7 @@ export function StoriesBar({
         </Modal>
       )}
 
-      {/* Story Viewer Modal */}
+      {/* Stories 2.0 Viewer Modal (Auto-advance + Hold-to-Pause + Edge Tap + Direct DM Reply) */}
       {activeRing && activeStory && (
         <Modal
           open={Boolean(activeStory)}
@@ -403,76 +520,165 @@ export function StoriesBar({
           size="md"
         >
           <div
-            className="relative flex min-h-[420px] flex-col justify-between overflow-hidden rounded-2xl p-4 text-white"
+            onPointerDown={() => setViewerPaused(true)}
+            onPointerUp={() => setViewerPaused(false)}
+            onPointerCancel={() => setViewerPaused(false)}
+            className="relative flex max-h-[86dvh] min-h-[390px] flex-col justify-between overflow-hidden rounded-2xl p-3.5 text-white select-none sm:min-h-[440px] sm:p-4"
             style={{
               background: activeStory.bgGradient || STORY_GRADIENTS[0],
             }}
           >
-            {/* Top Progress Segments + Author */}
-            <div className="space-y-3">
+            {/* Top Animated Progress Segments + Author */}
+            <div className="relative z-10 space-y-2.5">
               <div className="flex gap-1">
-                {activeRing.stories.map((s, idx) => (
-                  <span
-                    key={s.id}
-                    className={`h-1 flex-1 rounded-full ${
-                      idx <= viewerStoryIndex ? "bg-white" : "bg-white/30"
-                    }`}
-                  />
-                ))}
+                {activeRing.stories.map((s, idx) => {
+                  const fill =
+                    idx < viewerStoryIndex
+                      ? 100
+                      : idx === viewerStoryIndex
+                        ? storyProgress
+                        : 0;
+                  return (
+                    <span
+                      key={s.id}
+                      className="h-1 flex-1 overflow-hidden rounded-full bg-white/30"
+                    >
+                      <span
+                        className="block h-full rounded-full bg-white transition-[width] duration-100"
+                        style={{ width: `${fill}%` }}
+                      />
+                    </span>
+                  );
+                })}
               </div>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <Avatar
                     label={activeRing.displayName || activeRing.username}
                     src={activeRing.image}
-                    size={34}
+                    size={32}
                     decoration={activeRing.avatarDecoration}
                   />
-                  <div>
-                    <div className="text-xs font-extrabold">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-extrabold">
                       {activeRing.displayName || activeRing.username}
                     </div>
                     {activeStory.userId === currentUserId && (
-                      <div className="text-[10px] text-white/75">
-                        👁 {activeStory.viewCount} {t("views")}
+                      <div className="inline-flex items-center gap-1 text-[10px] text-white/75">
+                        <EyeViewsIcon size={11} />
+                        <span>
+                          {activeStory.viewCount} {t("views")}
+                        </span>
                       </div>
                     )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+
+                <div className="flex shrink-0 items-center gap-1.5">
                   {activeStory.userId === currentUserId && (
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteStory(activeStory.id)}
-                      className="rounded-lg bg-black/40 px-2.5 py-1 text-xs font-bold text-rose-300 hover:bg-black/60"
-                    >
-                      {t("Delete")}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const meRes = await fetch("/api/me");
+                            if (!meRes.ok) return;
+                            const meData = (await meRes.json()) as {
+                              profileStyle?: {
+                                storyHighlights?: Array<{
+                                  id: string;
+                                  title: string;
+                                  emoji?: string | null;
+                                  mediaUrl?: string | null;
+                                  caption?: string | null;
+                                }>;
+                              };
+                            };
+                            const existing = meData.profileStyle?.storyHighlights ?? [];
+                            if (existing.length >= 8) {
+                              toast.error("Maximum 8 highlights pinned");
+                              return;
+                            }
+                            const nextStyle = {
+                              ...(meData.profileStyle ?? {}),
+                              storyHighlights: [
+                                ...existing,
+                                {
+                                  id: `st_${activeStory.id.slice(0, 8)}`,
+                                  title:
+                                    activeStory.caption?.slice(0, 24) ||
+                                    activeStory.musicTrack?.title?.slice(0, 24) ||
+                                    "Story",
+                                  emoji: activeStory.musicTrack ? "🎵" : "✨",
+                                  mediaUrl:
+                                    activeStory.mediaUrl ||
+                                    activeStory.musicTrack?.artworkUrl ||
+                                    null,
+                                  caption: activeStory.caption || null,
+                                },
+                              ],
+                            };
+                            const saveRes = await fetch("/api/me", {
+                              method: "PATCH",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ profileStyle: nextStyle }),
+                            });
+                            if (saveRes.ok) {
+                              toast.success("Pinned permanently to Profile Highlights!");
+                              void qc.invalidateQueries({ queryKey: ["me"] });
+                              void qc.invalidateQueries({ queryKey: ["user-profile"] });
+                            }
+                          } catch {
+                            toast.error("Couldn't pin highlight");
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-amber-500/30 px-2 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/45"
+                      >
+                        <StarBadgeIcon size={12} />
+                        <span className="hidden sm:inline">Pin Highlight</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteStory(activeStory.id)}
+                        className="rounded-lg bg-black/40 px-2 py-1 text-[11px] font-bold text-rose-300 hover:bg-black/60"
+                      >
+                        {t("Delete")}
+                      </button>
+                    </>
                   )}
                   <button
                     type="button"
                     onClick={() => setViewerRingIndex(null)}
-                    className="rounded-full bg-black/40 px-2.5 py-1 text-xs font-bold text-white"
+                    className="flex h-7 w-7 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/60"
                   >
-                    ✕
+                    <CloseXIcon size={14} />
                   </button>
                 </div>
               </div>
             </div>
 
-            {/* Story Body */}
-            <div className="my-4 flex flex-1 flex-col items-center justify-center gap-3 text-center">
+            {/* Edge-Tap Navigation Zones + Story Body */}
+            <div
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
+                if (ratio < 0.3) stepStory(-1);
+                else if (ratio > 0.7) stepStory(1);
+              }}
+              className="my-3 flex flex-1 cursor-pointer flex-col items-center justify-center gap-3 overflow-y-auto text-center"
+            >
               {activeStory.mediaUrl && (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={activeStory.mediaUrl}
                   alt=""
-                  className="max-h-64 rounded-2xl object-contain shadow-xl"
+                  className="max-h-56 rounded-2xl object-contain shadow-xl sm:max-h-64"
                 />
               )}
               {activeStory.musicTrack && (
-                <div className="flex items-center gap-3 rounded-2xl bg-black/50 p-3 text-start backdrop-blur-md">
-                  <Artwork track={activeStory.musicTrack} size={54} />
+                <div className="flex max-w-full items-center gap-3 rounded-2xl bg-black/50 p-3 text-start backdrop-blur-md">
+                  <Artwork track={activeStory.musicTrack} size={48} />
                   <div className="min-w-0">
                     <div className="truncate text-sm font-bold text-white">
                       {activeStory.musicTrack.title}
@@ -484,44 +690,76 @@ export function StoriesBar({
                 </div>
               )}
               {activeStory.caption && (
-                <p className="max-w-sm break-words text-lg font-extrabold drop-shadow">
+                <p className="max-w-sm break-words px-2 text-base font-extrabold drop-shadow sm:text-lg">
                   {activeStory.caption}
                 </p>
               )}
             </div>
 
-            {/* Prev / Next + Emoji Reactions */}
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => stepStory(-1)}
-                className="rounded-full bg-black/40 px-3 py-1.5 text-xs font-bold text-white hover:bg-black/60"
-              >
-                ← {t("Prev")}
-              </button>
+            {/* Reactions + Direct Story Reply Input */}
+            <div className="relative z-10 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => stepStory(-1)}
+                  className="rounded-full bg-black/40 px-2.5 py-1 text-xs font-bold text-white hover:bg-black/60"
+                >
+                  ← {t("Prev")}
+                </button>
+                {activeStory.userId !== currentUserId && (
+                  <div className="flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 backdrop-blur-md">
+                    {STORY_REACTIONS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => void markViewed(activeStory.id, em)}
+                        className={`rounded-full px-1.5 py-0.5 text-base transition hover:scale-125 ${
+                          activeStory.myReaction === em ? "bg-white/25" : ""
+                        }`}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => stepStory(1)}
+                  className="rounded-full bg-black/40 px-2.5 py-1 text-xs font-bold text-white hover:bg-black/60"
+                >
+                  {t("Next")} →
+                </button>
+              </div>
+
               {activeStory.userId !== currentUserId && (
-                <div className="flex items-center gap-1 rounded-full bg-black/45 px-2.5 py-1 backdrop-blur-md">
-                  {STORY_REACTIONS.map((em) => (
+                <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1.5 backdrop-blur-md">
+                  <input
+                    value={replyDraft}
+                    onChange={(e) => setReplyDraft(e.target.value.slice(0, 240))}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && replyDraft.trim()) {
+                        e.preventDefault();
+                        void handleSendStoryReply();
+                      }
+                    }}
+                    placeholder={`${t("Reply to")} ${
+                      activeRing.displayName || activeRing.username
+                    }…`}
+                    className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder:text-white/65 focus:outline-none"
+                  />
+                  {replyDraft.trim() && (
                     <button
-                      key={em}
                       type="button"
-                      onClick={() => void markViewed(activeStory.id, em)}
-                      className={`rounded-full px-1.5 py-0.5 text-base transition hover:scale-125 ${
-                        activeStory.myReaction === em ? "bg-white/25" : ""
-                      }`}
+                      disabled={sendingReply}
+                      onClick={() => void handleSendStoryReply()}
+                      className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-1 text-[11px] font-bold text-white"
                     >
-                      {em}
+                      <CommentBubbleIcon size={11} />
+                      <span>{t("Send")}</span>
                     </button>
-                  ))}
+                  )}
                 </div>
               )}
-              <button
-                type="button"
-                onClick={() => stepStory(1)}
-                className="rounded-full bg-black/40 px-3 py-1.5 text-xs font-bold text-white hover:bg-black/60"
-              >
-                {t("Next")} →
-              </button>
             </div>
           </div>
         </Modal>

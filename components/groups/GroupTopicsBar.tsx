@@ -8,6 +8,12 @@ import { subscribeRealtime } from "@/lib/realtime-client";
 import { setActiveChatTopic, useActiveChatTopic } from "@/lib/active-topic-store";
 import { toast } from "sonner";
 import type { GroupEventDto, GroupTopicDto } from "@/lib/group-platform";
+import {
+  CalendarEventIcon,
+  CloseXIcon,
+  LockClosedIcon,
+  ShieldModIcon,
+} from "@/components/ui/AppIcons";
 
 export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
   const t = useT();
@@ -218,7 +224,11 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
               >
                 <span>{tp.icon || "#"}</span>
                 <span>{tp.name}</span>
-                {tp.adminOnly && <span title={t("Announcement topic")}>🔒</span>}
+                {tp.adminOnly && (
+                  <span title={t("Announcement topic")} className="inline-flex opacity-85">
+                    <LockClosedIcon size={11} />
+                  </span>
+                )}
               </button>
             );
           })}
@@ -237,19 +247,23 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
           <button
             type="button"
             onClick={() => setEventsOpen(true)}
-            className="rounded-full border border-line bg-panel-2 px-2.5 py-1 text-[11px] font-bold text-ink hover:bg-hover"
+            className="inline-flex items-center gap-1 rounded-full border border-line bg-panel-2 px-2.5 py-1 text-[11px] font-bold text-ink hover:bg-hover"
           >
-            📅 {t("Events")}
-            {events.length > 0 ? ` (${events.length})` : ""}
+            <CalendarEventIcon size={12} className="text-accent" />
+            <span>
+              {t("Events")}
+              {events.length > 0 ? ` (${events.length})` : ""}
+            </span>
           </button>
           {canManage && (
             <button
               type="button"
               onClick={() => setModOpen(true)}
-              className="rounded-full border border-line bg-panel-2 px-2.5 py-1 text-[11px] font-bold text-ink hover:bg-hover"
+              className="inline-flex items-center gap-1 rounded-full border border-line bg-panel-2 px-2.5 py-1 text-[11px] font-bold text-ink hover:bg-hover"
               title={t("Slowmode & AutoMod")}
             >
-              🛡 {t("Mod")}
+              <ShieldModIcon size={12} className="text-amber-400" />
+              <span>{t("Mod")}</span>
             </button>
           )}
         </div>
@@ -334,15 +348,16 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
         >
           <div className="space-y-4 p-5">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-ink">
-                📅 {t("Scheduled Group Events")}
+              <h3 className="inline-flex items-center gap-2 text-base font-extrabold text-ink">
+                <CalendarEventIcon size={17} className="text-accent" />
+                <span>{t("Scheduled Group Events")}</span>
               </h3>
               <button
                 type="button"
                 onClick={() => setEventsOpen(false)}
-                className="text-mist hover:text-ink"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
               >
-                ✕
+                <CloseXIcon size={15} />
               </button>
             </div>
 
@@ -365,10 +380,10 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
                   onChange={(e) => setEventKind(e.target.value as typeof eventKind)}
                   className="mc-input text-xs"
                 >
-                  <option value="hangout">🎉 {t("Hangout")}</option>
-                  <option value="voice">🎙 {t("Voice Lounge")}</option>
-                  <option value="listening">🎧 {t("Listening Party")}</option>
-                  <option value="game">🎮 {t("Game Night")}</option>
+                  <option value="hangout">{t("Hangout")}</option>
+                  <option value="voice">{t("Voice Lounge")}</option>
+                  <option value="listening">{t("Listening Party")}</option>
+                  <option value="game">{t("Game Night")}</option>
                 </select>
                 <select
                   value={eventStartsInHours}

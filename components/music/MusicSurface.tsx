@@ -5,6 +5,7 @@ import { Trans } from "@/lib/i18n";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { useOverlayBack } from "@/components/use-back-navigation";
+import { BlendNodesIcon, DaypartIcon, VinylDiscIcon } from "@/components/ui/AppIcons";
 import {
   playMusicBatch,
   playMusicTrack,
@@ -39,6 +40,12 @@ import { AdminMusicSheet } from "./AdminMusicSheet";
 import { StaffPanel } from "@/components/admin/StaffPanel";
 import { NewPlaylistDialog, PlaylistSheet } from "./PlaylistSheet";
 import { MusicBlendModal } from "./MusicBlendModal";
+import {
+  CrateDiggingModal,
+  GroupMixtapesShelf,
+  HeavyRotationShelf,
+  MoodBpmFilterShelf,
+} from "./MusicDiscoveryExtras";
 import { AlbumSheet, type AlbumView } from "./AlbumSheet";
 import { useCurrentUserId } from "@/lib/current-user";
 import { useMusicSectionClaim } from "./music-section";
@@ -93,6 +100,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
   const [adminOpen, setAdminOpen] = useState(false);
   const [newPlOpen, setNewPlOpen] = useState(false);
   const [blendOpen, setBlendOpen] = useState(false);
+  const [crateOpen, setCrateOpen] = useState(false);
   const currentUserId = useCurrentUserId();
   const online = useOnline();
 
@@ -182,11 +190,22 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
           <div className="ms-auto flex items-center gap-2 sm:ms-0 sm:justify-self-end">
             <button
               type="button"
+              onClick={() => {
+                unlockAudio();
+                setCrateOpen(true);
+              }}
+              data-crate-dig-button=""
+              className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 text-[12px] font-bold text-amber-300 transition-all hover:bg-amber-500/25 active:scale-95"
+            >
+              <VinylDiscIcon size={14} /> <Trans text={"Hooks"} />
+            </button>
+            <button
+              type="button"
               onClick={() => setBlendOpen(true)}
               data-music-blend-button=""
-              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 text-[12px] font-bold text-emerald-300 transition-all hover:bg-emerald-500/25 active:scale-95"
+              className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 text-[12px] font-bold text-emerald-300 transition-all hover:bg-emerald-500/25 active:scale-95"
             >
-              🤝 <Trans text={"Blend"} />
+              <BlendNodesIcon size={14} /> <Trans text={"Blend"} />
             </button>
             <button
               type="button"
@@ -243,6 +262,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
           onSearch={() => setTab("search")}
           onOpenPlaylist={(id) => setOpenPlaylistId(id)}
           onNewPlaylist={() => setNewPlOpen(true)}
+          onShare={setShareTrack}
         />
       ) : tab === "search" ? (
         <SearchTab onShare={setShareTrack} />
@@ -278,6 +298,14 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
         open={blendOpen}
         onClose={() => setBlendOpen(false)}
         onOpenPlaylist={(id) => setOpenPlaylistId(id)}
+      />
+      <CrateDiggingModal
+        open={crateOpen}
+        onClose={() => setCrateOpen(false)}
+        onShare={(tr) => {
+          setCrateOpen(false);
+          setShareTrack(tr);
+        }}
       />
     </div>
   );
@@ -334,12 +362,12 @@ function WaveformLogo() {
 
 /* ── Home ─────────────────────────────────────────────────────────────────── */
 
-function greeting(): { text: string; emoji: string } {
+function greeting(): { text: string; hour: number } {
   const h = new Date().getHours();
-  if (h < 5) return { text: "Night owl session", emoji: "🌙" };
-  if (h < 12) return { text: "Good morning", emoji: "🌤️" };
-  if (h < 18) return { text: "Good afternoon", emoji: "☀️" };
-  return { text: "Good evening", emoji: "🌆" };
+  if (h < 5) return { text: "Night owl session", hour: h };
+  if (h < 12) return { text: "Good morning", hour: h };
+  if (h < 18) return { text: "Good afternoon", hour: h };
+  return { text: "Good evening", hour: h };
 }
 
 /**
@@ -382,11 +410,13 @@ function HomeTab({
   onSearch,
   onOpenPlaylist,
   onNewPlaylist,
+  onShare,
 }: {
   isAdmin: boolean;
   onSearch: () => void;
   onOpenPlaylist: (id: string) => void;
   onNewPlaylist: () => void;
+  onShare: (track: MusicTrack) => void;
 }) {
   const localizedUi = useUiText();
   const translateStaticLabel = usePersianText();
@@ -445,9 +475,9 @@ function HomeTab({
           <span className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/45 to-black/15" aria-hidden="true" />
           <div className="relative flex min-h-[200px] flex-col justify-between gap-4 p-4 sm:flex-row sm:items-end sm:p-5">
             <div className="min-w-0 flex-1">
-              <h2 className="text-[24px] font-extrabold leading-tight text-white sm:text-[30px]">
-                {greeting().text}{" "}
-                <span className="emoji-text">{greeting().emoji}</span>
+              <h2 className="inline-flex items-center gap-2.5 text-[24px] font-extrabold leading-tight text-white sm:text-[30px]">
+                <span>{greeting().text}</span>
+                <DaypartIcon hour={greeting().hour} size={24} className="text-amber-300" />
               </h2>
               <p className="mt-0.5 text-[13px] text-white/70"><Trans text={"Your music, your way."} /></p>
               {featured ? (
@@ -492,6 +522,11 @@ function HomeTab({
         <LikedCard liked={liked} loading={saved.isLoading} />
         <RecentCard recent={recent} loading={history.isLoading} onSearch={onSearch} />
       </div>
+
+      {/* #15 Contacts' Heavy Rotation + #12 Auto-Collected Group Mixtapes + #10 BPM/Key/Mood Filter */}
+      <HeavyRotationShelf />
+      <GroupMixtapesShelf />
+      <MoodBpmFilterShelf onShare={onShare} />
 
       <Shelf
         title={translateStaticLabel("Jump back in")}

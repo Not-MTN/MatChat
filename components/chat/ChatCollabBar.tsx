@@ -5,8 +5,19 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Modal } from "@/components/ui/Modal";
 import { useT } from "@/lib/i18n";
 import { subscribeRealtime } from "@/lib/realtime-client";
-import { playQueue } from "@/lib/player";
 import { toast } from "sonner";
+import {
+  ArcadePadIcon,
+  ChecklistSquareIcon,
+  CheckMarkIcon,
+  CloseXIcon,
+  CrownOwnerIcon,
+  MusicNoteIcon,
+  PaletteBoardIcon,
+  PenComposeIcon,
+  SlidersFxIcon,
+  TrophyCupIcon,
+} from "@/components/ui/AppIcons";
 import type { ChatChecklistDto, WhiteboardStroke } from "@/lib/chat-collab";
 import type {
   TournamentPlayer,
@@ -42,9 +53,11 @@ const BOARD_COLORS = ["#10b981", "#38bdf8", "#f43f5e", "#facc15", "#a855f7", "#f
 export function ChatCollabBar({
   chatId,
   currentUserId,
+  isDirect = false,
 }: {
   chatId: string | null;
   currentUserId: string | null;
+  isDirect?: boolean;
 }) {
   const t = useT();
   const qc = useQueryClient();
@@ -68,6 +81,8 @@ export function ChatCollabBar({
   const [tourSize, setTourSize] = useState<4 | 8>(4);
 
   const [partyGuess, setPartyGuess] = useState("");
+  const [partyBrushColor, setPartyBrushColor] = useState<string>("#38bdf8");
+  const [triedWrongOptions, setTriedWrongOptions] = useState<Record<string, string[]>>({});
   const partyCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const partyPtsRef = useRef<[number, number][] | null>(null);
 
@@ -275,17 +290,30 @@ export function ChatCollabBar({
 
   const actParty = async (
     roomId: string,
-    action: "join" | "guess" | "draw" | "next_round",
+    action: "join" | "guess" | "draw" | "clear_canvas" | "next_round",
     extra?: {
       guess?: string;
       stroke?: { color: string; width: number; points: [number, number][] };
     }
   ) => {
-    await fetch("/api/party-games", {
+    const res = await fetch("/api/party-games", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ roomId, chatId, action, ...extra }),
     });
+    if (res.ok && action === "guess" && extra?.guess) {
+      const data = (await res.json().catch(() => null)) as { room?: PartyRoomData } | null;
+      const solvedNow = Boolean(
+        currentUserId && data?.room?.state.solvedBy.includes(currentUserId)
+      );
+      if (data?.room?.kind === "music_quiz" && !solvedNow) {
+        const key = `${roomId}:${data.room.round}`;
+        setTriedWrongOptions((prev) => ({
+          ...prev,
+          [key]: [...(prev[key] ?? []), extra.guess!],
+        }));
+      }
+    }
     void qc.invalidateQueries({ queryKey: ["chat-party-games", chatId] });
   };
 
@@ -298,31 +326,49 @@ export function ChatCollabBar({
         <button
           type="button"
           onClick={() => setChecklistsOpen(true)}
-          className="shrink-0 rounded-full border border-line/70 bg-panel-2 px-2.5 py-0.5 text-[11px] font-bold text-mist transition hover:text-ink"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line/70 bg-panel-2 px-2.5 py-0.5 text-[11px] font-bold text-mist transition hover:text-ink"
         >
-          ☑️ {t("Checklists")}
+          <ChecklistSquareIcon size={13} className="text-emerald-400" />
+          <span>{t("Checklists")}</span>
         </button>
         <button
           type="button"
           onClick={() => setWhiteboardOpen(true)}
-          className="shrink-0 rounded-full border border-line/70 bg-panel-2 px-2.5 py-0.5 text-[11px] font-bold text-mist transition hover:text-ink"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line/70 bg-panel-2 px-2.5 py-0.5 text-[11px] font-bold text-mist transition hover:text-ink"
         >
-          🎨 {t("Whiteboard")}
+          <PaletteBoardIcon size={13} className="text-sky-400" />
+          <span>{t("Whiteboard")}</span>
         </button>
         <button
           type="button"
           onClick={() => setTournamentsOpen(true)}
-          className="shrink-0 rounded-full border border-line/70 bg-panel-2 px-2.5 py-0.5 text-[11px] font-bold text-mist transition hover:text-ink"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line/70 bg-panel-2 px-2.5 py-0.5 text-[11px] font-bold text-mist transition hover:text-ink"
         >
-          🏆 {t("Brackets")}
+          <TrophyCupIcon size={13} className="text-amber-400" />
+          <span>{t("Brackets")}</span>
         </button>
         <button
           type="button"
           onClick={() => setPartyOpen(true)}
-          className="shrink-0 rounded-full border border-fuchsia-500/30 bg-fuchsia-500/10 px-2.5 py-0.5 text-[11px] font-bold text-fuchsia-300 transition hover:bg-fuchsia-500/20"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-fuchsia-500/30 bg-fuchsia-500/10 px-2.5 py-0.5 text-[11px] font-bold text-fuchsia-300 transition hover:bg-fuchsia-500/20"
         >
-          🕹 {t("Party Arcade")}
+          <ArcadePadIcon size={13} />
+          <span>{t("Party Arcade")}</span>
         </button>
+        {isDirect && (
+          <button
+            type="button"
+            onClick={() => {
+              window.dispatchEvent(
+                new window.CustomEvent("matchat:open-start-game", { detail: { chatId } })
+              );
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 transition hover:bg-emerald-500/20"
+          >
+            <ArcadePadIcon size={13} />
+            <span>{t("1v1 Games")}</span>
+          </button>
+        )}
       </div>
 
       {/* Collaborative Checklists Modal */}
@@ -336,15 +382,16 @@ export function ChatCollabBar({
         >
           <div className="space-y-4 p-5">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-ink">
-                ☑️ {t("Collaborative Checklists")}
+              <h3 className="inline-flex items-center gap-2 text-base font-extrabold text-ink">
+                <ChecklistSquareIcon size={17} className="text-emerald-400" />
+                <span>{t("Collaborative Checklists")}</span>
               </h3>
               <button
                 type="button"
                 onClick={() => setChecklistsOpen(false)}
-                className="text-mist hover:text-ink"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
               >
-                ✕
+                <CloseXIcon size={15} />
               </button>
             </div>
 
@@ -450,8 +497,9 @@ export function ChatCollabBar({
         >
           <div className="space-y-3 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-base font-extrabold text-ink">
-                🎨 {t("Real-Time Shared Whiteboard")}
+              <h3 className="inline-flex items-center gap-2 text-base font-extrabold text-ink">
+                <PaletteBoardIcon size={17} className="text-sky-400" />
+                <span>{t("Real-Time Shared Whiteboard")}</span>
               </h3>
               <div className="flex items-center gap-1.5">
                 {BOARD_COLORS.map((c) => (
@@ -558,15 +606,16 @@ export function ChatCollabBar({
         >
           <div className="space-y-4 p-5">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-ink">
-                🏆 {t("4/8-Player Bracket Tournaments")}
+              <h3 className="inline-flex items-center gap-2 text-base font-extrabold text-ink">
+                <TrophyCupIcon size={17} className="text-amber-400" />
+                <span>{t("4/8-Player Bracket Tournaments")}</span>
               </h3>
               <button
                 type="button"
                 onClick={() => setTournamentsOpen(false)}
-                className="text-mist hover:text-ink"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
               >
-                ✕
+                <CloseXIcon size={15} />
               </button>
             </div>
 
@@ -582,11 +631,11 @@ export function ChatCollabBar({
                 onChange={(e) => setTourGameKind(e.target.value)}
                 className="mc-input text-xs"
               >
-                <option value="chess">♟ Chess</option>
-                <option value="backgammon">🎲 Backgammon</option>
-                <option value="eightball">🎱 8-Ball</option>
-                <option value="connect4">🔴 Connect 4</option>
-                <option value="tictactoe">❌ Tic-Tac-Toe</option>
+                <option value="chess">Chess</option>
+                <option value="backgammon">Backgammon</option>
+                <option value="eightball">8-Ball</option>
+                <option value="connect4">Connect 4</option>
+                <option value="tictactoe">Tic-Tac-Toe</option>
               </select>
               <select
                 value={tourSize}
@@ -649,10 +698,12 @@ export function ChatCollabBar({
                             </button>
                           )}
                         {champId && (
-                          <span className="rounded-full bg-amber-500/20 px-2.5 py-1 text-xs font-extrabold text-amber-300">
-                            👑{" "}
-                            {entrants.find((e) => e.userId === champId)?.name ||
-                              t("Champion")}
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-1 text-xs font-extrabold text-amber-300">
+                            <CrownOwnerIcon size={13} />
+                            <span>
+                              {entrants.find((e) => e.userId === champId)?.name ||
+                                t("Champion")}
+                            </span>
                           </span>
                         )}
                       </div>
@@ -726,197 +777,469 @@ export function ChatCollabBar({
           abovePlayer
           size="lg"
         >
-          <div className="space-y-4 p-5">
+          <div className="max-h-[86dvh] space-y-3.5 overflow-y-auto p-3.5 sm:space-y-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-base font-extrabold text-ink">
-                  🕹 {t("Multiplayer Party Arcade")}
+              <div className="min-w-0">
+                <h3 className="inline-flex items-center gap-2 text-sm font-extrabold text-ink sm:text-base">
+                  <ArcadePadIcon size={17} className="text-fuchsia-300" />
+                  <span>{t("Multiplayer Party Arcade")}</span>
                 </h3>
-                <p className="text-xs text-fog">
+                <p className="text-[11px] text-fog sm:text-xs">
                   {t("Live multi-round party games right inside this chat")}
                 </p>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void startPartyGame("music_quiz")}
-                  className="rounded-xl bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/30"
-                >
-                  🎵 {t("Guess the Song")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void startPartyGame("word_duel")}
-                  className="rounded-xl bg-indigo-500/20 px-3 py-1.5 text-xs font-bold text-indigo-300 hover:bg-indigo-500/30"
-                >
-                  🔤 {t("Word Duel")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void startPartyGame("sketch_guess")}
-                  className="rounded-xl bg-fuchsia-500/20 px-3 py-1.5 text-xs font-bold text-fuchsia-300 hover:bg-fuchsia-500/30"
-                >
-                  ✏️ {t("Sketch & Guess")}
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setPartyOpen(false)}
+                aria-label={t("Close")}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
+              >
+                <CloseXIcon size={15} />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => void startPartyGame("music_quiz")}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/30"
+              >
+                <MusicNoteIcon size={13} />
+                <span>{t("Guess the Song")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void startPartyGame("word_duel")}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/20 px-3 py-1.5 text-xs font-bold text-indigo-300 hover:bg-indigo-500/30"
+              >
+                <span className="font-mono text-[11px] font-black">AZ</span>
+                <span>{t("Word Duel")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void startPartyGame("sketch_guess")}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-fuchsia-500/20 px-3 py-1.5 text-xs font-bold text-fuchsia-300 hover:bg-fuchsia-500/30"
+              >
+                <PenComposeIcon size={13} />
+                <span>{t("Sketch & Guess")}</span>
+              </button>
             </div>
 
             {!activeParty ? (
               <p className="rounded-2xl border border-line bg-inset/40 p-6 text-center text-xs text-fog">
                 {t("Pick a Party Arcade game above to open a live room for everyone in this chat!")}
               </p>
+            ) : activeParty.status === "finished" ? (
+              <div className="space-y-4 rounded-2xl border border-amber-500/30 bg-gradient-to-br from-amber-500/10 via-panel to-fuchsia-500/10 p-4 text-center sm:p-5">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
+                  <TrophyCupIcon size={24} />
+                </div>
+                <div>
+                  <div className="text-base font-extrabold text-ink">
+                    {t("Final Arcade Standings")}
+                  </div>
+                  {activeParty.state.revealedAnswer && (
+                    <p className="mt-0.5 text-xs text-mist">
+                      {t("Final answer")}:{" "}
+                      <span className="font-bold text-ink">
+                        {activeParty.state.revealedAnswer}
+                      </span>
+                    </p>
+                  )}
+                </div>
+                <div className="mx-auto max-w-sm space-y-1.5">
+                  {Object.entries(activeParty.scores)
+                    .sort(([, a], [, b]) => b.points - a.points)
+                    .map(([uid, pl], rank) => (
+                      <div
+                        key={uid}
+                        className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold ${
+                          rank === 0
+                            ? "border-amber-400/50 bg-amber-500/15 text-amber-200"
+                            : "border-line bg-panel text-ink"
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          {rank === 0 && <CrownOwnerIcon size={13} className="text-amber-300" />}
+                          <span>
+                            #{rank + 1} {pl.name}
+                          </span>
+                        </span>
+                        <span>{pl.points} pts</span>
+                      </div>
+                    ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void startPartyGame(activeParty.kind)}
+                  className="rounded-xl bg-accent px-5 py-2 text-xs font-extrabold text-white shadow hover:brightness-110"
+                >
+                  {t("Play Again")}
+                </button>
+              </div>
             ) : (
-              <div className="space-y-3 rounded-2xl border border-line bg-panel p-4">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-extrabold uppercase text-accent">
-                    {activeParty.kind.replace("_", " ")} · {t("Round")}{" "}
-                    {activeParty.round}/{activeParty.totalRounds}
-                  </span>
+              <div className="space-y-3 rounded-2xl border border-line bg-panel p-3 sm:p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="font-extrabold uppercase text-accent">
+                      {activeParty.kind.replace("_", " ")} · {t("Round")}{" "}
+                      {activeParty.round}/{activeParty.totalRounds}
+                    </span>
+                    {currentUserId && !activeParty.scores[currentUserId] && (
+                      <button
+                        type="button"
+                        onClick={() => void actParty(activeParty.id, "join")}
+                        className="rounded-lg bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/30"
+                      >
+                        + {t("Join Room")}
+                      </button>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => void actParty(activeParty.id, "next_round")}
                     className="rounded-lg border border-line bg-panel-2 px-2.5 py-1 font-bold text-ink hover:bg-hover"
                   >
-                    {t("Next Round")} →
+                    {activeParty.round >= activeParty.totalRounds
+                      ? t("Finish Game")
+                      : `${t("Next Round")} →`}
                   </button>
                 </div>
 
+                {/* Round Prompt & Mode-Specific Stage */}
                 <div className="rounded-xl bg-inset/60 p-3 text-center">
                   <div className="text-sm font-extrabold text-ink">
                     {activeParty.state.drawerPrompt
-                      ? `${t("Draw")}: ${activeParty.state.drawerPrompt}`
+                      ? `${t("Your word to draw")}: ${activeParty.state.drawerPrompt}`
                       : activeParty.state.revealedAnswer
-                        ? `${t("Answer")}: ${activeParty.state.revealedAnswer}`
-                        : `${activeParty.state.hintLength} ${t("letters")}`}
+                        ? `${t("Solved")}: ${activeParty.state.revealedAnswer}`
+                        : activeParty.kind === "word_duel"
+                          ? t("Guess the secret 5-letter word!")
+                          : activeParty.kind === "music_quiz"
+                            ? t("Play the clip & pick the matching track")
+                            : `${t("Hint")}: ${activeParty.state.hintLength} ${t("letters")}`}
                   </div>
+
+                  {/* Guess the Song Options + Audio Controls */}
                   {activeParty.state.options.length > 0 && (
-                    <div className="mt-2 flex flex-wrap justify-center gap-1.5">
-                      {activeParty.state.options.map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() =>
-                            void actParty(activeParty.id, "guess", { guess: opt })
-                          }
-                          className="rounded-lg border border-line bg-panel px-2.5 py-1 text-xs font-bold text-ink hover:bg-hover"
-                        >
-                          {opt}
-                        </button>
-                      ))}
+                    <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      {activeParty.state.options.map((opt) => {
+                        const wrongList =
+                          triedWrongOptions[`${activeParty.id}:${activeParty.round}`] ?? [];
+                        const isWrong = wrongList.includes(opt);
+                        const isRevealedCorrect =
+                          activeParty.state.revealedAnswer === opt;
+                        return (
+                          <button
+                            key={opt}
+                            type="button"
+                            disabled={isWrong || Boolean(activeParty.state.revealedAnswer)}
+                            onClick={() =>
+                              void actParty(activeParty.id, "guess", { guess: opt })
+                            }
+                            className={`truncate rounded-xl border px-3 py-2 text-start text-xs font-bold transition ${
+                              isRevealedCorrect
+                                ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
+                                : isWrong
+                                  ? "border-rose-500/30 bg-rose-500/10 text-rose-300 line-through opacity-60"
+                                  : "border-line bg-panel text-ink hover:border-accent/50 hover:bg-hover"
+                            }`}
+                          >
+                            {opt}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
+
                   {activeParty.kind === "music_quiz" && activeParty.state.audioUrl && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void playQueue(
-                          [
-                            {
-                              provider: "matchat",
-                              trackId: activeParty.id,
-                              title: "Mystery Song Clip",
-                              artist: "Guess the Song!",
-                              previewUrl: activeParty.state.audioUrl!,
-                            },
-                          ],
-                          0,
-                          "library"
-                        )
-                      }
-                      className="mt-2 rounded-full bg-emerald-500 px-4 py-1.5 text-xs font-bold text-white"
-                    >
-                      ▶ {t("Play Mystery Song Clip")}
-                    </button>
+                    <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const startAt = Math.max(
+                            0,
+                            activeParty.state.chorusStartMs || 2_000
+                          );
+                          void import("@/lib/audio-dsp").then((m) =>
+                            m.setMuffledQuizMode(false)
+                          );
+                          void import("@/lib/player").then((p) =>
+                            p.play(
+                              {
+                                provider: "matchat",
+                                trackId: activeParty.id,
+                                title: "Mystery 5s Clip",
+                                artist: "Guess the Song!",
+                                sourceUrl: activeParty.state.audioUrl!,
+                                clipStopAtMs: startAt + 5_500,
+                              },
+                              startAt,
+                              "library"
+                            )
+                          );
+                        }}
+                        className="rounded-full bg-emerald-500 px-4 py-1.5 text-xs font-bold text-white hover:brightness-105"
+                      >
+                        ▶ {t("Play 5s Clip")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const startAt = Math.max(
+                            0,
+                            activeParty.state.chorusStartMs || 2_000
+                          );
+                          void import("@/lib/audio-dsp").then((m) =>
+                            m.setMuffledQuizMode(true)
+                          );
+                          void import("@/lib/player").then((p) =>
+                            p.play(
+                              {
+                                provider: "matchat",
+                                trackId: `${activeParty.id}-muffled`,
+                                title: "Muffled Mystery Clip",
+                                artist: "Outside-the-Club Mode",
+                                sourceUrl: activeParty.state.audioUrl!,
+                                clipStopAtMs: startAt + 7_000,
+                              },
+                              startAt,
+                              "library"
+                            )
+                          );
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-fuchsia-400/50 bg-fuchsia-500/20 px-3.5 py-1.5 text-xs font-bold text-fuchsia-200 hover:bg-fuchsia-500/30"
+                      >
+                        <SlidersFxIcon size={13} />
+                        <span>{t("Play Muffled Mode")}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Word Duel 5-Tile Colored Grid */}
+                  {activeParty.kind === "word_duel" && (
+                    <div className="mt-3 space-y-1.5">
+                      {activeParty.state.guesses.length === 0 ? (
+                        <div className="flex justify-center gap-1.5 py-2">
+                          {[0, 1, 2, 3, 4].map((idx) => (
+                            <span
+                              key={idx}
+                              className="flex h-9 w-9 items-center justify-center rounded-lg border border-dashed border-line bg-panel/60 font-mono text-sm font-black text-mist"
+                            >
+                              {partyGuess.toUpperCase()[idx] ?? ""}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="max-h-44 space-y-1.5 overflow-y-auto py-1">
+                          {activeParty.state.guesses.map((g, gIdx) => (
+                            <div
+                              key={gIdx}
+                              className="flex items-center justify-center gap-1.5"
+                            >
+                              <span className="w-16 truncate text-end text-[10px] font-semibold text-mist">
+                                {g.name}
+                              </span>
+                              <div className="flex gap-1">
+                                {g.guess.split("").map((ch, cIdx) => {
+                                  const fb = g.feedback?.[cIdx] ?? "absent";
+                                  return (
+                                    <span
+                                      key={cIdx}
+                                      className={`flex h-8 w-8 items-center justify-center rounded-md font-mono text-xs font-black text-white sm:h-9 sm:w-9 sm:text-sm ${
+                                        fb === "correct"
+                                          ? "bg-emerald-500"
+                                          : fb === "present"
+                                            ? "bg-amber-500"
+                                            : "bg-slate-700"
+                                      }`}
+                                    >
+                                      {ch}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
 
+                {/* Sketch & Guess Interactive Canvas + Brush Toolbar */}
                 {activeParty.kind === "sketch_guess" && (
-                  <canvas
-                    ref={partyCanvasRef}
-                    width={460}
-                    height={220}
-                    onPointerDown={(e) => {
-                      if (activeParty.state.drawerId !== currentUserId) return;
-                      e.currentTarget.setPointerCapture?.(e.pointerId);
-                      const r = e.currentTarget.getBoundingClientRect();
-                      partyPtsRef.current = [
-                        [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height],
-                      ];
-                    }}
-                    onPointerMove={(e) => {
-                      if (!partyPtsRef.current) return;
-                      const r = e.currentTarget.getBoundingClientRect();
-                      const pt: [number, number] = [
-                        Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
-                        Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
-                      ];
-                      partyPtsRef.current.push(pt);
-                      const ctx = e.currentTarget.getContext("2d");
-                      const prev = partyPtsRef.current[partyPtsRef.current.length - 2];
-                      if (ctx && prev) {
-                        ctx.strokeStyle = "#38bdf8";
-                        ctx.lineWidth = 4;
-                        ctx.lineCap = "round";
-                        ctx.beginPath();
-                        ctx.moveTo(prev[0] * 460, prev[1] * 220);
-                        ctx.lineTo(pt[0] * 460, pt[1] * 220);
-                        ctx.stroke();
-                      }
-                    }}
-                    onPointerUp={(e) => {
-                      e.currentTarget.releasePointerCapture?.(e.pointerId);
-                      const pts = partyPtsRef.current;
-                      partyPtsRef.current = null;
-                      if (pts && pts.length > 0) {
-                        void actParty(activeParty.id, "draw", {
-                          stroke: { color: "#38bdf8", width: 4, points: pts.slice(0, 180) },
-                        });
-                      }
-                    }}
-                    onPointerCancel={() => {
-                      partyPtsRef.current = null;
-                    }}
-                    className="w-full touch-none select-none rounded-xl border border-line bg-slate-950"
-                  />
+                  <div className="space-y-2">
+                    {activeParty.state.drawerId === currentUserId && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-inset/40 px-2.5 py-1.5">
+                        <div className="flex items-center gap-1.5">
+                          {BOARD_COLORS.map((c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              onClick={() => setPartyBrushColor(c)}
+                              className={`h-5 w-5 rounded-full border-2 ${
+                                partyBrushColor === c
+                                  ? "scale-110 border-white"
+                                  : "border-transparent"
+                              }`}
+                              style={{ backgroundColor: c }}
+                              aria-label={c}
+                            />
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void actParty(activeParty.id, "clear_canvas")
+                          }
+                          className="rounded-lg bg-danger/20 px-2 py-0.5 text-[11px] font-bold text-danger hover:bg-danger/30"
+                        >
+                          {t("Clear")}
+                        </button>
+                      </div>
+                    )}
+                    <canvas
+                      ref={partyCanvasRef}
+                      width={460}
+                      height={220}
+                      onPointerDown={(e) => {
+                        if (activeParty.state.drawerId !== currentUserId) return;
+                        e.currentTarget.setPointerCapture?.(e.pointerId);
+                        const r = e.currentTarget.getBoundingClientRect();
+                        partyPtsRef.current = [
+                          [
+                            (e.clientX - r.left) / r.width,
+                            (e.clientY - r.top) / r.height,
+                          ],
+                        ];
+                      }}
+                      onPointerMove={(e) => {
+                        if (!partyPtsRef.current) return;
+                        const r = e.currentTarget.getBoundingClientRect();
+                        const pt: [number, number] = [
+                          Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+                          Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
+                        ];
+                        partyPtsRef.current.push(pt);
+                        const ctx = e.currentTarget.getContext("2d");
+                        const prev =
+                          partyPtsRef.current[partyPtsRef.current.length - 2];
+                        if (ctx && prev) {
+                          ctx.strokeStyle = partyBrushColor;
+                          ctx.lineWidth = 4;
+                          ctx.lineCap = "round";
+                          ctx.beginPath();
+                          ctx.moveTo(prev[0] * 460, prev[1] * 220);
+                          ctx.lineTo(pt[0] * 460, pt[1] * 220);
+                          ctx.stroke();
+                        }
+                      }}
+                      onPointerUp={(e) => {
+                        e.currentTarget.releasePointerCapture?.(e.pointerId);
+                        const pts = partyPtsRef.current;
+                        partyPtsRef.current = null;
+                        if (pts && pts.length > 0) {
+                          void actParty(activeParty.id, "draw", {
+                            stroke: {
+                              color: partyBrushColor,
+                              width: 4,
+                              points: pts.slice(0, 180),
+                            },
+                          });
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        partyPtsRef.current = null;
+                      }}
+                      className="w-full touch-none select-none rounded-xl border border-line bg-slate-950"
+                    />
+                    {activeParty.state.guesses.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 text-[11px]">
+                        {activeParty.state.guesses.slice(-6).map((g, i) => (
+                          <span
+                            key={i}
+                            className="rounded-full bg-inset/60 px-2 py-0.5 text-mist"
+                          >
+                            <strong className="text-ink">{g.name}:</strong> {g.guess}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
 
-                <div className="flex gap-2">
-                  <input
-                    value={partyGuess}
-                    onChange={(e) => setPartyGuess(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && partyGuess.trim()) {
-                        void actParty(activeParty.id, "guess", { guess: partyGuess.trim() });
-                        setPartyGuess("");
+                {/* Guess Input Row */}
+                {!(
+                  activeParty.kind === "sketch_guess" &&
+                  activeParty.state.drawerId === currentUserId &&
+                  Object.keys(activeParty.scores).length > 1
+                ) && (
+                  <div className="flex gap-2">
+                    <input
+                      value={partyGuess}
+                      maxLength={activeParty.kind === "word_duel" ? 5 : 60}
+                      onChange={(e) => setPartyGuess(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && partyGuess.trim()) {
+                          if (
+                            activeParty.kind === "word_duel" &&
+                            partyGuess.trim().length !== 5
+                          ) {
+                            toast.error(t("Enter a 5-letter word"));
+                            return;
+                          }
+                          void actParty(activeParty.id, "guess", {
+                            guess: partyGuess.trim(),
+                          });
+                          setPartyGuess("");
+                        }
+                      }}
+                      placeholder={
+                        activeParty.kind === "word_duel"
+                          ? t("5-letter word (e.g. MUSIC)…")
+                          : t("Type your guess and press Enter…")
                       }
-                    }}
-                    placeholder={t("Type your guess and press Enter…")}
-                    className="mc-input flex-1"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!partyGuess.trim()) return;
-                      void actParty(activeParty.id, "guess", { guess: partyGuess.trim() });
-                      setPartyGuess("");
-                    }}
-                    className="rounded-xl bg-accent px-4 text-xs font-bold text-white"
-                  >
-                    {t("Guess")}
-                  </button>
-                </div>
+                      className="mc-input flex-1 text-xs sm:text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!partyGuess.trim()) return;
+                        if (
+                          activeParty.kind === "word_duel" &&
+                          partyGuess.trim().length !== 5
+                        ) {
+                          toast.error(t("Enter a 5-letter word"));
+                          return;
+                        }
+                        void actParty(activeParty.id, "guess", {
+                          guess: partyGuess.trim(),
+                        });
+                        setPartyGuess("");
+                      }}
+                      className="rounded-xl bg-accent px-3.5 text-xs font-bold text-white sm:px-4"
+                    >
+                      {t("Guess")}
+                    </button>
+                  </div>
+                )}
 
                 {/* Live Scoreboard */}
-                <div className="flex flex-wrap gap-2 pt-1">
+                <div className="flex flex-wrap gap-1.5 pt-1">
                   {Object.entries(activeParty.scores)
                     .sort(([, a], [, b]) => b.points - a.points)
                     .map(([uid, pl]) => (
                       <span
                         key={uid}
-                        className="rounded-full border border-line bg-inset/50 px-2.5 py-1 text-xs font-bold text-ink"
+                        className="inline-flex items-center gap-1 rounded-full border border-line bg-inset/50 px-2.5 py-1 text-xs font-bold text-ink"
                       >
-                        {activeParty.state.solvedBy.includes(uid) ? "✅ " : ""}
-                        {pl.name}: {pl.points} pts
+                        {activeParty.state.solvedBy.includes(uid) ? (
+                          <CheckMarkIcon size={12} className="text-emerald-400" />
+                        ) : null}
+                        <span>
+                          {pl.name}: {pl.points} pts
+                        </span>
                       </span>
                     ))}
                 </div>

@@ -4880,6 +4880,130 @@ body .music-root .now-playing-ring {
 .mini-eq > span:nth-child(3) { height: 55%; animation-delay: 0.05s; }
 .mini-eq > span:nth-child(4) { height: 100%; animation-delay: 0.25s; }
 
+/* ── v4 Profile Decorations, Entrance Effects, Free Nitro/TG Emojis & Super Reactions ── */
+@keyframes mcDecoSpin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+@keyframes mcDecoPulse {
+  0%, 100% { transform: scale(1); opacity: 0.96; }
+  50% { transform: scale(1.045); opacity: 1; }
+}
+@keyframes mcDecoShimmer {
+  0%, 100% { filter: brightness(1) saturate(1); }
+  50% { filter: brightness(1.22) saturate(1.25); }
+}
+@keyframes mcDecoFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-2px); }
+}
+@keyframes mcEmojiShake {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  25% { transform: rotate(-8deg) scale(1.06); }
+  75% { transform: rotate(8deg) scale(1.06); }
+}
+@keyframes mcEmojiSparkle {
+  0%, 100% { transform: scale(1) rotate(0deg); filter: brightness(1); }
+  50% { transform: scale(1.12) rotate(5deg); filter: brightness(1.25); }
+}
+@keyframes mcSuperGlow {
+  0%, 100% { box-shadow: 0 0 8px rgba(251, 191, 36, 0.35), inset 0 0 6px rgba(251, 191, 36, 0.2); }
+  50% { box-shadow: 0 0 16px rgba(244, 114, 182, 0.55), inset 0 0 10px rgba(251, 191, 36, 0.35); }
+}
+@keyframes mcBurstFly {
+  0% { transform: translate(0, 0) scale(0.5); opacity: 1; }
+  100% { transform: translate(var(--tx, 0px), var(--ty, -42px)) scale(1.25) rotate(var(--rot, 25deg)); opacity: 0; }
+}
+@keyframes mcFxFall {
+  0% { transform: translateY(-18px) translateX(0px) rotate(0deg); opacity: 0; }
+  15% { opacity: 0.85; }
+  85% { opacity: 0.7; }
+  100% { transform: translateY(150px) translateX(var(--fx-drift, 24px)) rotate(220deg); opacity: 0; }
+}
+@keyframes mcFxTwinkle {
+  0%, 100% { opacity: 0.15; transform: scale(0.75); }
+  50% { opacity: 0.95; transform: scale(1.2); }
+}
+
+.mc-deco-spin { animation: mcDecoSpin 11s linear infinite; }
+.mc-deco-pulse { animation: mcDecoPulse 3.2s ease-in-out infinite; }
+.mc-deco-shimmer { animation: mcDecoShimmer 2.8s ease-in-out infinite; }
+.mc-deco-float { animation: mcDecoFloat 3s ease-in-out infinite; }
+
+.mc-emoji-float { animation: mcDecoFloat 2.4s ease-in-out infinite; }
+.mc-emoji-pulse { animation: mcDecoPulse 2s ease-in-out infinite; }
+.mc-emoji-spin { animation: mcDecoSpin 5.5s linear infinite; }
+.mc-emoji-sparkle { animation: mcEmojiSparkle 2.2s ease-in-out infinite; }
+.mc-emoji-shake { animation: mcEmojiShake 1.8s ease-in-out infinite; }
+.mc-emoji-glow { animation: mcDecoShimmer 2.2s ease-in-out infinite; }
+
+.mc-super-pill {
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.22), rgba(236, 72, 153, 0.22), rgba(139, 92, 246, 0.22)) !important;
+  border-color: rgba(251, 191, 36, 0.65) !important;
+  animation: mcSuperGlow 2.6s ease-in-out infinite;
+}
+.mc-burst-particle {
+  pointer-events: none;
+  animation: mcBurstFly 720ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.mc-fx-fall {
+  pointer-events: none;
+  animation: mcFxFall var(--fx-dur, 3.2s) ease-in forwards;
+}
+.mc-fx-twinkle {
+  pointer-events: none;
+  animation: mcFxTwinkle var(--fx-dur, 2.2s) ease-in-out 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mc-deco-spin,
+  .mc-deco-pulse,
+  .mc-deco-shimmer,
+  .mc-deco-float,
+  .mc-emoji-float,
+  .mc-emoji-pulse,
+  .mc-emoji-spin,
+  .mc-emoji-sparkle,
+  .mc-emoji-shake,
+  .mc-emoji-glow,
+  .mc-super-pill,
+  .mc-burst-particle,
+  .mc-fx-fall,
+  .mc-fx-twinkle,
+  .msg-fx-slam,
+  .msg-fx-loud,
+  .msg-fx-gentle {
+    animation: none !important;
+  }
+}
+
+/* ── Message Send Effects (iMessage × Telegram, pinned ≤280ms per motion budget) ── */
+@keyframes mc-fx-slam {
+  0% { transform: scale(1.22) translateY(-6px); }
+  65% { transform: scale(0.96) translateY(2px); }
+  100% { transform: scale(1) translateY(0); }
+}
+@keyframes mc-fx-loud {
+  0% { transform: scale(0.9); }
+  55% { transform: scale(1.07); }
+  100% { transform: scale(1); }
+}
+@keyframes mc-fx-gentle {
+  0% { opacity: 0.35; transform: translateY(5px) scale(0.97); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+.msg-fx-slam {
+  animation: mc-fx-slam 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.msg-fx-loud {
+  animation: mc-fx-loud 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.msg-fx-gentle {
+  animation: mc-fx-gentle 280ms ease-out both;
+}
+.msg-fx-laser {
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.55), 0 0 18px rgba(236, 72, 153, 0.28);
+}
 
 /* ── MatChat Estates – the living city edition ────────────────────────────
    One dark gaming chrome around one classic table, dressed like the
@@ -7431,3 +7555,5 @@ body .music-root .now-playing-ring {
 .estates-portfolio-picker [aria-pressed="true"] { background: #334155; border-color: #e2e8f0; color: white; }
 .estates-deed-link { background: none; border: 0; padding: 6px 0; text-align: left; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .estates-deed-link:focus-visible { outline: 2px solid #e2e8f0; outline-offset: 2px; border-radius: 3px; }
+
+

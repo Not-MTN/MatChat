@@ -895,9 +895,17 @@ export function useGameActions(view: GameView | undefined) {
 
   const answer = (action: "accept" | "decline") => {
     if (!view) return;
+    const acceptedId = view.id;
     respond.mutate(
-      { gameId: view.id, action },
+      { gameId: acceptedId, action },
       {
+        onSuccess: () => {
+          if (action === "accept" && typeof window !== "undefined") {
+            window.dispatchEvent(
+              new window.CustomEvent("matchat:open-game", { detail: { gameId: acceptedId } })
+            );
+          }
+        },
         onError: (err) => {
           toast.error(err instanceof Error ? err.message : "Couldn't answer the invite");
         },

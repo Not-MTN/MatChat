@@ -343,16 +343,30 @@ function updateMessageLocally(
   return existing.map((message) => (message.id === messageId ? updater(message) : message));
 }
 
-function toggleReactionLocally(message: MessageRow, emoji: string): MessageRow {
+function toggleReactionLocally(
+  message: MessageRow,
+  emoji: string,
+  isSuper?: boolean
+): MessageRow {
   const reactions = [...message.reactions];
   const idx = reactions.findIndex((r) => r.emoji === emoji);
   if (idx === -1) {
-    reactions.push({ emoji, count: 1, reactedByMe: true });
+    reactions.push({ emoji, count: 1, reactedByMe: true, ...(isSuper ? { isSuper: true } : {}) });
   } else {
     const current = reactions[idx];
-    const nextCount = current.reactedByMe ? current.count - 1 : current.count + 1;
-    if (nextCount <= 0) reactions.splice(idx, 1);
-    else reactions[idx] = { ...current, count: nextCount, reactedByMe: !current.reactedByMe };
+    if (isSuper && !current.isSuper && current.reactedByMe) {
+      reactions[idx] = { ...current, isSuper: true };
+    } else {
+      const nextCount = current.reactedByMe ? current.count - 1 : current.count + 1;
+      if (nextCount <= 0) reactions.splice(idx, 1);
+      else
+        reactions[idx] = {
+          ...current,
+          count: nextCount,
+          reactedByMe: !current.reactedByMe,
+          ...(isSuper ? { isSuper: true } : {}),
+        };
+    }
   }
   return { ...message, reactions };
 }
@@ -1529,15 +1543,28 @@ export function useToggleReaction(chatId: string | null) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ messageId, emoji }: { messageId: string; emoji: string }) =>
-      postJson<MessageRow>(`/api/messages/${encodeURIComponent(messageId)}/reactions`, { emoji }),
-    onMutate: async ({ messageId, emoji }) => {
+    mutationFn: ({
+      messageId,
+      emoji,
+      isSuper,
+    }: {
+      messageId: string;
+      emoji: string;
+      isSuper?: boolean;
+    }) =>
+      postJson<MessageRow>(`/api/messages/${encodeURIComponent(messageId)}/reactions`, {
+        emoji,
+        ...(isSuper ? { isSuper: true } : {}),
+      }),
+    onMutate: async ({ messageId, emoji, isSuper }) => {
       if (!chatId) return { previous: undefined };
       const key = chatKeys.messages(chatId);
       await queryClient.cancelQueries({ queryKey: key });
       const previous = queryClient.getQueryData<MessageRow[]>(key);
       queryClient.setQueryData<MessageRow[]>(key, (prev) =>
-        updateMessageLocally(prev, messageId, (message) => toggleReactionLocally(message, emoji))
+        updateMessageLocally(prev, messageId, (message) =>
+          toggleReactionLocally(message, emoji, isSuper)
+        )
       );
       return { previous };
     },
@@ -1573,6 +1600,9 @@ export type UpdateMeFields = {
   themePrimary?: string | null;
   themeAccent?: string | null;
   avatarDecoration?: AvatarDecorationId | null;
+  emojiStatus?: string | null;
+  profileStyle?: unknown;
+  anthemTrack?: unknown;
   presenceStatus?: PresenceMode;
   status?: string | null;
   statusEmoji?: string | null;
@@ -2332,10 +2362,15 @@ export function useSetBlocked() {
   });
 }
 
-export function useUserProfile(userId: string | null) {
+export function useUserProfile(userId: string | null, chatId?: string | null) {
   return useQuery({
-    queryKey: chatKeys.userProfile(userId ?? ""),
-    queryFn: () => getJson<ProfileSummary>(`/api/users/${encodeURIComponent(userId!)}`),
+    queryKey: [...chatKeys.userProfile(userId ?? ""), chatId ?? ""],
+    queryFn: () =>
+      chatId
+        ? getJson<ProfileSummary>(
+            `/api/users/${encodeURIComponent(userId!)}?chatId=${encodeURIComponent(chatId)}`
+          )
+        : getJson<ProfileSummary>(`/api/users/${encodeURIComponent(userId!)}`),
     enabled: !!userId,
   });
 }

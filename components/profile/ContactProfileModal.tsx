@@ -14,11 +14,15 @@ import {
   useUserProfile,
 } from "@/lib/chat-queries";
 import { userLabel } from "@/lib/chat-format";
-import { computeDiscordThemeStyles } from "@/lib/discord-profile";
+import {
+  computeDiscordThemeStyles,
+  computeDisplayNameStyle,
+} from "@/lib/discord-profile";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 import { VerifiedTick } from "@/components/ui/VerifiedTick";
 import { useOfficialCheck } from "@/lib/staff";
+import { EmojiStatusBadge } from "@/components/chat/CustomEmoji";
 import {
   DiscordActivityCard,
   DiscordBadgeRow,
@@ -26,6 +30,13 @@ import {
   DiscordGameTrophyCase,
   DiscordMusicShowcase,
   DiscordThoughtBubble,
+  FormattedBioBlock,
+  ProfileEntranceEffect,
+  ProfileExtendedShowcase,
+  ProfileGuestbookCard,
+  ProfileLocalTimeBadge,
+  SocialLinksRack,
+  VoiceIntroPill,
 } from "@/components/profile/DiscordProfilePrimitives";
 import {
   formatPresenceLabel,
@@ -102,11 +113,13 @@ export function ContactProfileModal({
   const isSaved = !!userId && !!contacts?.some((c) => c.userId === userId);
   const toggling = addContact.isPending || removeContact.isPending;
 
+  const pStyle = profile?.profileStyle ?? null;
   const theme = computeDiscordThemeStyles({
     themePrimary: profile?.themePrimary,
     themeAccent: profile?.themeAccent,
     bannerColor: profile?.bannerColor,
     seed: profile?.id,
+    style: pStyle,
   });
   const cutout = theme.hasCustomTheme ? "#16171d" : "var(--color-panel)";
 
@@ -164,15 +177,22 @@ export function ContactProfileModal({
     <Modal open={open && !!userId} onClose={handleClose} size="lg">
       <div
         data-discord-full-modal=""
-        className={`rounded-2xl ${theme.hasCustomTheme ? "text-[#f2f3f5]" : "text-ink"}`}
-        style={theme.hasCustomTheme ? theme.outerFrameStyle : undefined}
+        className={`relative rounded-2xl ${theme.hasCustomTheme ? "text-[#f2f3f5]" : "text-ink"}`}
+        style={{
+          borderRadius: theme.outerFrameStyle.borderRadius,
+          ...(theme.hasCustomTheme ? theme.outerFrameStyle : {}),
+        }}
       >
+        <ProfileEntranceEffect effect={pStyle?.profileEffect} />
         <div
-          className="overflow-hidden rounded-[12px]"
+          className="overflow-hidden"
           style={
             theme.hasCustomTheme
               ? theme.cardSurfaceStyle
-              : { backgroundColor: "var(--color-panel)" }
+              : {
+                  backgroundColor: "var(--color-panel)",
+                  borderRadius: theme.cardSurfaceStyle.borderRadius,
+                }
           }
         >
           {/* Banner + Top Controls */}
@@ -181,6 +201,9 @@ export function ContactProfileModal({
             bannerColor={profile?.bannerColor}
             themePrimary={profile?.themePrimary}
             themeAccent={profile?.themeAccent}
+            bannerPattern={pStyle?.bannerPattern}
+            bannerGradientPreset={pStyle?.bannerGradientPreset}
+            cardBlend={Boolean(pStyle?.cardBlend)}
             heightClass="h-36 sm:h-40"
           >
             <div className="absolute end-3 top-3 flex items-center gap-2">
@@ -252,8 +275,16 @@ export function ContactProfileModal({
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="-mt-12 flex min-w-0 flex-wrap items-end gap-3">
                 <div
-                  className="shrink-0 rounded-full p-[6px]"
-                  style={{ backgroundColor: cutout }}
+                  className="shrink-0 p-[6px]"
+                  style={{
+                    backgroundColor: cutout,
+                    borderRadius:
+                      pStyle?.avatarShape === "squircle"
+                        ? "26%"
+                        : pStyle?.avatarShape === "hexagon" || pStyle?.avatarShape === "diamond"
+                          ? "20px"
+                          : "9999px",
+                  }}
                 >
                   <Avatar
                     label={name}
@@ -263,15 +294,20 @@ export function ContactProfileModal({
                     presence={profile ? resolveBadgePresence(profile) : "offline"}
                     showOfflinePresence
                     decoration={profile?.avatarDecoration}
+                    shape={pStyle?.avatarShape}
+                    animateDecoration={pStyle?.animateDecoration !== false}
                     cutoutColor={cutout}
                   />
                 </div>
 
                 {profile && (profile.status || profile.statusEmoji) ? (
-                  <div className="mb-1.5 max-w-[260px]">
+                  <div className="mb-1.5 max-w-[280px]">
                     <DiscordThoughtBubble
                       status={profile.status}
                       emoji={profile.statusEmoji}
+                      expiresAt={profile.statusExpiresAt}
+                      statusColor={pStyle?.statusColor}
+                      bubbleStyle={pStyle?.statusBubbleStyle}
                       surfaceStyle={theme.hasCustomTheme ? theme.innerPanelStyle : undefined}
                     />
                   </div>
@@ -342,10 +378,19 @@ export function ContactProfileModal({
               <div className="mt-3 flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="max-w-[320px] truncate text-[22px] font-bold leading-tight">
+                    <h2
+                      style={computeDisplayNameStyle(pStyle)}
+                      className="max-w-[320px] truncate text-[22px] font-bold leading-tight"
+                    >
                       {name}
                     </h2>
+                    <EmojiStatusBadge emojiStatus={profile.emojiStatus} size={18} />
                     {official ? <VerifiedTick size={18} className="text-accent" /> : null}
+                    <VoiceIntroPill
+                      voiceIntroUrl={pStyle?.voiceIntroUrl}
+                      label={pStyle?.voiceIntroLabel}
+                      fallbackSpeakName={name}
+                    />
                     {profile.pronouns ? (
                       <span className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium opacity-85">
                         {profile.pronouns}
@@ -368,6 +413,11 @@ export function ContactProfileModal({
                     <span>•</span>
                     <span>{formatPresenceLabel(profile, localizedUi)}</span>
                   </div>
+                  <ProfileLocalTimeBadge
+                    showLocalTime={pStyle?.showLocalTime}
+                    timeZone={pStyle?.timeZone}
+                    quietHoursActive={profile.quietHoursActive}
+                  />
                 </div>
 
                 <DiscordBadgeRow
@@ -466,15 +516,30 @@ export function ContactProfileModal({
                         {localizedUi("Bio")}
                       </div>
                       {profile.bio ? (
-                        <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed opacity-95">
-                          {profile.bio}
-                        </p>
+                        <FormattedBioBlock bio={profile.bio} />
                       ) : (
                         <p className="text-sm opacity-60">
                           <PersianText text={"No bio yet"} />
                         </p>
                       )}
+                      {pStyle?.socialLinks && pStyle.socialLinks.length > 0 && (
+                        <div className="mt-2.5">
+                          <SocialLinksRack style={pStyle} />
+                        </div>
+                      )}
                     </div>
+
+                    {pStyle &&
+                      ((pStyle.showcase?.length ?? 0) > 0 ||
+                        (pStyle.storyHighlights?.length ?? 0) > 0 ||
+                        pStyle.lyricQuote) && (
+                        <div className="border-t border-white/10 pt-3">
+                          <ProfileExtendedShowcase
+                            style={pStyle}
+                            anthemTrack={profile.anthemTrack}
+                          />
+                        </div>
+                      )}
 
                     {/* Metadata Grid */}
                     <div className="grid gap-3 border-t border-white/10 pt-3 sm:grid-cols-2">
@@ -528,18 +593,42 @@ export function ContactProfileModal({
                       ) : null}
                     </div>
 
-                    {/* Profile Anthem / Pinned Playlist + Arena Trophy Case */}
-                    {(profile.anthemTrack || profile.pinnedPlaylist) && (
+                    {/* Profile Anthem / Pinned Playlist / 1-Tap Blend + Arena Trophy Case */}
+                    {(profile.anthemTrack || profile.pinnedPlaylist || !profile.isSelf) && (
                       <div className="border-t border-white/10 pt-3">
                         <DiscordMusicShowcase
                           anthemTrack={profile.anthemTrack}
+                          anthemStartMs={pStyle?.anthemStartMs}
                           pinnedPlaylist={profile.pinnedPlaylist}
+                          peerUserId={profile.id}
+                          isSelf={profile.isSelf}
                         />
                       </div>
                     )}
                     {profile.gameStats && profile.gameStats.played > 0 && (
                       <div className="border-t border-white/10 pt-3">
-                        <DiscordGameTrophyCase stats={profile.gameStats} />
+                        <DiscordGameTrophyCase
+                          stats={profile.gameStats}
+                          onChallengeGame={
+                            !profile.isSelf
+                              ? () => {
+                                  handleOpenDm();
+                                  toast.success("Opened DM — launch your game challenge from the + bar!");
+                                }
+                              : undefined
+                          }
+                        />
+                      </div>
+                    )}
+
+                    {/* #26 Profile Vibe Check & Mini Guestbook */}
+                    {pStyle?.guestbookEnabled !== false && (
+                      <div className="border-t border-white/10 pt-3">
+                        <ProfileGuestbookCard
+                          profileUserId={profile.id}
+                          initialEntries={profile.guestbookEntries}
+                          enabled={true}
+                        />
                       </div>
                     )}
 

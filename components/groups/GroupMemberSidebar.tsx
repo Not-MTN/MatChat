@@ -7,8 +7,14 @@ import { useT } from "@/lib/i18n";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 import { useProfileCard } from "@/components/profile/ProfileCardProvider";
+import { EmojiStatusBadge } from "@/components/chat/CustomEmoji";
+import {
+  computeDisplayNameStyle,
+  computeNameplateStyle,
+} from "@/lib/discord-profile";
 import { subscribeRealtime } from "@/lib/realtime-client";
 import type { GroupCustomRole, GroupRosterPayload, GroupSidebarMember } from "@/lib/group-roles";
+import { CrownOwnerIcon } from "@/components/ui/AppIcons";
 
 const ROLE_SWATCHES = [
   "#5865f2",
@@ -34,6 +40,7 @@ export function GroupMemberSidebar({
   const qc = useQueryClient();
   const { openPopout } = useProfileCard();
   const [manageOpen, setManageOpen] = useState(false);
+  const [myGroupProfileOpen, setMyGroupProfileOpen] = useState(false);
 
   const queryKey = ["group-roster", chatId];
   const { data, isLoading } = useQuery({
@@ -94,6 +101,14 @@ export function GroupMemberSidebar({
             </p>
           </div>
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setMyGroupProfileOpen(true)}
+              title="Customize your nickname, avatar & bio in this group"
+              className="rounded-lg border border-accent/30 bg-accent/10 px-2 py-1 text-[11px] font-semibold text-accent hover:bg-accent/20"
+            >
+              My Card
+            </button>
             {data?.canManageRoles && (
               <button
                 type="button"
@@ -138,7 +153,7 @@ export function GroupMemberSidebar({
                       <MemberRow
                         key={m.userId}
                         member={m}
-                        onSelect={(el) => openPopout(m.userId, el)}
+                        onSelect={(el) => openPopout(m.userId, el, chatId)}
                       />
                     ))}
                   </div>
@@ -155,7 +170,7 @@ export function GroupMemberSidebar({
                       <MemberRow
                         key={m.userId}
                         member={m}
-                        onSelect={(el) => openPopout(m.userId, el)}
+                        onSelect={(el) => openPopout(m.userId, el, chatId)}
                       />
                     ))}
                   </div>
@@ -172,7 +187,7 @@ export function GroupMemberSidebar({
                       <MemberRow
                         key={m.userId}
                         member={m}
-                        onSelect={(el) => openPopout(m.userId, el)}
+                        onSelect={(el) => openPopout(m.userId, el, chatId)}
                       />
                     ))}
                   </div>
@@ -182,6 +197,17 @@ export function GroupMemberSidebar({
           )}
         </div>
       </aside>
+
+      {myGroupProfileOpen && (
+        <EditMyGroupProfileModal
+          chatId={chatId}
+          onClose={() => setMyGroupProfileOpen(false)}
+          onSaved={() => {
+            void qc.invalidateQueries({ queryKey: ["group-roster", chatId] });
+            void qc.invalidateQueries({ queryKey: ["user-profile"] });
+          }}
+        />
+      )}
 
       {manageOpen && data ? (
         <ManageGroupRolesModal
@@ -205,12 +231,18 @@ function MemberRow({
   member: GroupSidebarMember;
   onSelect: (el: HTMLElement) => void;
 }) {
-  const label = member.displayName || member.name || member.username;
+  const label = member.groupNickname || member.displayName || member.name || member.username;
+  const nameplate = computeNameplateStyle(
+    member.profileStyle?.nameplateStyle,
+    member.themePrimary,
+    member.themeAccent
+  );
   return (
     <button
       type="button"
       onClick={(e) => onSelect(e.currentTarget)}
-      className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-start transition hover:bg-hover"
+      style={nameplate}
+      className="flex w-full items-center gap-2.5 rounded-xl border border-transparent px-2 py-1.5 text-start transition hover:bg-hover"
     >
       <Avatar
         label={label}
@@ -219,18 +251,24 @@ function MemberRow({
         online={member.isOnline}
         presence={member.presence}
         decoration={member.avatarDecoration}
+        shape={member.profileStyle?.avatarShape}
+        animateDecoration={member.profileStyle?.animateDecoration !== false}
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1">
           <span
             className="truncate text-[13px] font-semibold leading-tight"
-            style={{ color: member.topColor ?? "var(--color-ink)" }}
+            style={{
+              color: member.topColor ?? "var(--color-ink)",
+              ...computeDisplayNameStyle(member.profileStyle),
+            }}
           >
             {label}
           </span>
+          <EmojiStatusBadge emojiStatus={member.emojiStatus} size={13} />
           {member.groupRole === "owner" && (
-            <span title="Group Owner" className="text-[11px]">
-              👑
+            <span title="Group Owner" className="inline-flex text-amber-400">
+              <CrownOwnerIcon size={13} />
             </span>
           )}
         </div>
@@ -242,6 +280,144 @@ function MemberRow({
         )}
       </div>
     </button>
+  );
+}
+
+function EditMyGroupProfileModal({
+  chatId,
+  onClose,
+  onSaved,
+}: {
+  chatId: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [nickname, setNickname] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState("");
+  const [bannerUrl, setBannerUrl] = useState("");
+  const [bio, setBio] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch(`/api/groups/${encodeURIComponent(chatId)}/my-profile`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { profile?: { nickname?: string | null; avatarUrl?: string | null; bannerUrl?: string | null; bio?: string | null } } | null) => {
+        if (cancelled) return;
+        if (d?.profile) {
+          setNickname(d.profile.nickname ?? "");
+          setAvatarUrl(d.profile.avatarUrl ?? "");
+          setBannerUrl(d.profile.bannerUrl ?? "");
+          setBio(d.profile.bio ?? "");
+        }
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chatId]);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/groups/${encodeURIComponent(chatId)}/my-profile`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          nickname: nickname.trim() || null,
+          avatarUrl: avatarUrl.trim() || null,
+          bannerUrl: bannerUrl.trim() || null,
+          bio: bio.trim() || null,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to save group profile");
+      toast.success("Per-group profile saved!");
+      onSaved();
+      onClose();
+    } catch (err) {
+      toast.error((err as Error)?.message || "Could not save");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal open onClose={onClose} size="md">
+      <form onSubmit={submit} className="space-y-3.5 p-5">
+        <div>
+          <h3 className="text-base font-bold text-ink">Per-Group Profile Override</h3>
+          <p className="text-xs text-fog">
+            Customize how you appear inside this group only (global profile is untouched).
+          </p>
+        </div>
+        {loading ? (
+          <p className="py-6 text-center text-xs text-fog">Loading…</p>
+        ) : (
+          <>
+            <div>
+              <label className="block text-xs font-medium text-mist">Group Nickname</label>
+              <input
+                value={nickname}
+                onChange={(e) => setNickname(e.target.value.slice(0, 60))}
+                placeholder="Leave blank to use global display name"
+                className="mc-input mt-1"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-medium text-mist">Group Avatar URL</label>
+                <input
+                  value={avatarUrl}
+                  onChange={(e) => setAvatarUrl(e.target.value.slice(0, 1000))}
+                  placeholder="https://..."
+                  className="mc-input mt-1 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-mist">Group Banner URL</label>
+                <input
+                  value={bannerUrl}
+                  onChange={(e) => setBannerUrl(e.target.value.slice(0, 1000))}
+                  placeholder="https://..."
+                  className="mc-input mt-1 text-xs"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-mist">Group Bio</label>
+              <textarea
+                rows={2}
+                value={bio}
+                onChange={(e) => setBio(e.target.value.slice(0, 240))}
+                placeholder="Role or intro specific to this group…"
+                className="mc-textarea mt-1 resize-none text-xs"
+              />
+            </div>
+          </>
+        )}
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl border border-line px-3.5 py-2 text-xs font-semibold text-mist hover:text-ink"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving || loading}
+            className="rounded-xl bg-accent px-4 py-2 text-xs font-bold text-white hover:brightness-110 disabled:opacity-50"
+          >
+            {saving ? "Saving…" : "Save Group Profile"}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

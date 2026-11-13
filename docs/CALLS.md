@@ -1,14 +1,19 @@
-# Voice and video calls — design and infrastructure requirements
+# Voice and video calls — P2P WebRTC architecture & TURN notes
 
-**Status: not implemented.** This document exists because Phase 13 of the
-production-readiness plan investigated 1:1 WebRTC calling, found two
-infrastructure prerequisites the project does not currently satisfy, and
-deliberately chose to specify the work rather than ship a feature that would
-fail for a large minority of users.
+**Status: implemented (P2P WebRTC Voice & Video for Direct & Group Chats).**
+Direct 1:1 chats (`chats.type = "direct"`) and group lounges (`chats.type = "group"`)
+use persisted Postgres signaling (`voice_room_participants` + `voice_room_signals`)
+woken via `notifyChat` SSE ticks, paired with isolated browser-to-browser
+`RTCPeerConnection` media in `lib/voice-room-rtc.ts` (audio, camera video, and
+`getDisplayMedia` screen sharing). Secret chats (`chats.type = "secret"`) and
+blocked peers are strictly excluded.
 
-The call buttons in the chat header are inert. They appear only in direct chats
-and say plainly that calling is unavailable. They are not a placeholder for an
-imminent feature.
+> **Network / NAT note (`TURN_SHARED_SECRET`):** Out of the box, MatChat uses
+> zero-cost public STUN servers (`buildVoiceIceServers`). When both peers sit
+> behind strict symmetric NAT/firewalls without a TURN relay, the UI surfaces an
+> explicit `nat_blocked` diagnostic banner rather than hanging silently. Operators
+> who want 100% enterprise/symmetric-NAT relay coverage can add `TURN_URLS` and
+> `TURN_SHARED_SECRET` as described in §2 below.
 
 ---
 

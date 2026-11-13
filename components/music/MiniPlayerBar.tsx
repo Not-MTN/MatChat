@@ -124,21 +124,25 @@ export function MiniPlayerBar({
             className="group flex min-w-0 flex-1 items-center gap-2.5 text-start transition-opacity hover:opacity-90 sm:gap-3"
             aria-label={translateStaticLabel("Open full player")}
           >
-            <Artwork track={track} size={48} className={playing ? "now-playing-ring rounded-lg" : "rounded-lg"} />
+            <Artwork track={track} size={46} className={playing ? "now-playing-ring rounded-xl shadow-md" : "rounded-xl shadow-sm"} />
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate text-[13px] font-bold text-ink">{track.title}</span>
+                <span className="truncate text-[13px] font-bold tracking-tight text-ink">{track.title}</span>
                 {playing ? (
                   <span className="mini-eq" aria-hidden="true">
                     <span /><span /><span /><span />
                   </span>
                 ) : null}
               </span>
-              <span className="block truncate text-[11px] text-mist">
-                {track.artist}
-                {state.error ? " · can't play" : ""}
-                {state.buffering ? " · buffering…" : state.bufferedAheadSec > 1 ? ` · ${Math.round(state.bufferedAheadSec)}s ahead` : ""}
-                {state.resolvedQuality ? ` · ${qualityLabel(state.resolvedQuality)}` : ""}
+              <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-mist">
+                <span className="truncate">{track.artist}</span>
+                {state.error ? <span className="shrink-0 text-danger">· {localizedUi("can't play")}</span> : null}
+                {state.buffering ? <span className="shrink-0 text-amber-400">· {localizedUi("buffering…")}</span> : null}
+                {state.resolvedQuality && !state.buffering && !state.error ? (
+                  <span className="hidden shrink-0 rounded bg-white/8 px-1.5 py-[1px] text-[9.5px] font-semibold text-fog sm:inline">
+                    {qualityLabel(state.resolvedQuality)}
+                  </span>
+                ) : null}
               </span>
             </span>
             <span
@@ -414,29 +418,32 @@ function HeartGlyph({ size = 18, filled }: { size?: number; filled?: boolean }) 
 
 function PlayGlyph() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M8 5v14l11-7z" />
+    <svg className="rtl-mirror translate-x-[0.5px]" width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M7.5 5.4c0-1.1 1.2-1.8 2.2-1.2l10.2 6.6c.9.6.9 1.9 0 2.4L9.7 19.8c-1 .6-2.2-.1-2.2-1.2V5.4Z" />
     </svg>
   );
 }
 function PauseGlyph() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M6 5h4v14H6zM14 5h4v14h-4z" />
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="6" y="4.5" width="4.5" height="15" rx="2" />
+      <rect x="13.5" y="4.5" width="4.5" height="15" rx="2" />
     </svg>
   );
 }
 function PrevGlyph() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M18 6h-2v12h2V6zM8 18l8.5-6L8 6v12z" />
+    <svg className="rtl-mirror" width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="5" y="5.5" width="2.4" height="13" rx="1.2" />
+      <path d="M18.4 6.2c.9-.6 2.1 0 2.1 1.1v9.4c0 1.1-1.2 1.7-2.1 1.1l-7.2-4.7a1.3 1.3 0 0 1 0-2.2l7.2-4.7Z" />
     </svg>
   );
 }
 function NextMiniGlyph() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M16 6h2v12h-2V6zM5 18l8.5-6L5 6v12z" />
+    <svg className="rtl-mirror" width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="16.6" y="5.5" width="2.4" height="13" rx="1.2" />
+      <path d="M5.6 6.2c-.9-.6-2.1 0-2.1 1.1v9.4c0 1.1 1.2 1.7 2.1 1.1l7.2-4.7a1.3 1.3 0 0 0 0-2.2L5.6 6.2Z" />
     </svg>
   );
 }

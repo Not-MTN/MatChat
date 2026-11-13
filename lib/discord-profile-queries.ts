@@ -6,24 +6,30 @@ import {
   contacts,
   gamePlayers,
   games,
+  groupMemberProfiles,
   listeningSessions,
   musicPlaylistSongs,
   musicPlaylists,
   musicSongs,
+  profileGuestbookEntries,
   userProfileNotes,
+  userSettings,
   users,
 } from "@/db/schema";
+import { isQuietNow } from "@/lib/quiet-hours";
 import { musicTrackSchema, type MusicTrack } from "@/lib/music/track-schema";
 import {
   isStatusActive,
   isValidHexColor,
   normalizePresenceMode,
+  type GroupMemberProfileOverride,
   type MutualContactSummary,
   type MutualGroupSummary,
   type ProfileActivity,
   type ProfileBadgeId,
   type ProfileGameBreakdown,
   type ProfileGameStats,
+  type ProfileGuestbookEntry,
   type ProfilePinnedPlaylist,
   type ResolvedPresence,
 } from "@/lib/discord-profile";
@@ -133,6 +139,8 @@ export async function loadDiscordProfileExtras(
     activeListeningRaw?: unknown;
     anthemTrackRaw?: unknown;
     pinnedPlaylistId?: string | null;
+    chatId?: string | null;
+    guestbookEnabled?: boolean;
   }
 ): Promise<{
   badges: ProfileBadgeId[];
@@ -143,10 +151,13 @@ export async function loadDiscordProfileExtras(
   anthemTrack: MusicTrack | null;
   pinnedPlaylist: ProfilePinnedPlaylist | null;
   gameStats: ProfileGameStats;
+  guestbookEntries: ProfileGuestbookEntry[];
+  quietHoursActive: boolean;
+  groupProfile: GroupMemberProfileOverride | null;
 }> {
   const nowMs = Date.now();
 
-  const [listeningRows, gameRows, noteRows, mutualCounts, pinnedPlaylist] = await Promise.all([
+  const [listeningRows, gameRows, noteRows, mutualCounts, pinnedPlaylist, guestbookEntries, targetSettings, groupProfile] = await Promise.all([
     db
       .select({
         track: listeningSessions.track,
@@ -188,6 +199,19 @@ export async function loadDiscordProfileExtras(
       : countMutuals(db, targetUserId, viewerId),
     !options.blockedBy && options.pinnedPlaylistId
       ? resolvePinnedPlaylist(db, options.pinnedPlaylistId, viewerId)
+      : Promise.resolve(null),
+    !options.blockedBy && options.guestbookEnabled !== false
+      ? listProfileGuestbookEntries(db, targetUserId)
+      : Promise.resolve([] as ProfileGuestbookEntry[]),
+    !options.blockedBy
+      ? db
+          .select({ quietHours: userSettings.quietHours })
+          .from(userSettings)
+          .where(eq(userSettings.userId, targetUserId))
+          .limit(1)
+      : Promise.resolve([] as { quietHours: unknown }[]),
+    !options.blockedBy && options.chatId
+      ? getGroupMemberProfile(db, options.chatId, targetUserId)
       : Promise.resolve(null),
   ]);
 
@@ -361,6 +385,9 @@ export async function loadDiscordProfileExtras(
     anthemTrack,
     pinnedPlaylist,
     gameStats,
+    guestbookEntries,
+    quietHoursActive: isQuietNow(targetSettings[0]?.quietHours),
+    groupProfile,
   };
 }
 
@@ -628,14 +655,216 @@ export function hasCustomProfileStyle(row: {
   themePrimary?: string | null;
   themeAccent?: string | null;
   avatarDecoration?: string | null;
+  profileStyle?: unknown;
+  emojiStatus?: string | null;
 }): boolean {
+  const hasExtra =
+    row.profileStyle &&
+    typeof row.profileStyle === "object" &&
+    Object.keys(row.profileStyle as Record<string, unknown>).length > 0;
   return Boolean(
     row.bannerImage ||
       isValidHexColor(row.bannerColor) ||
       isValidHexColor(row.themePrimary) ||
       isValidHexColor(row.themeAccent) ||
-      row.avatarDecoration
+      row.avatarDecoration ||
+      row.emojiStatus ||
+      hasExtra
   );
+}
+
+/* ── Profile Guestbook & Per-Group Profile Overrides ──────────────────────── */
+
+export async function listProfileGuestbookEntries(
+  db: Db,
+  profileUserId: string,
+  limit = 18
+): Promise<ProfileGuestbookEntry[]> {
+  const rows = await db
+    .select({
+      id: profileGuestbookEntries.id,
+      authorId: profileGuestbookEntries.authorId,
+      authorName: users.name,
+      authorDisplayName: users.displayName,
+      authorUsername: users.username,
+      authorImage: users.image,
+      kind: profileGuestbookEntries.kind,
+      reaction: profileGuestbookEntries.reaction,
+      message: profileGuestbookEntries.message,
+      doodleStrokes: profileGuestbookEntries.doodleStrokes,
+      createdAt: profileGuestbookEntries.createdAt,
+    })
+    .from(profileGuestbookEntries)
+    .innerJoin(users, eq(users.id, profileGuestbookEntries.authorId))
+    .where(eq(profileGuestbookEntries.profileUserId, profileUserId))
+    .orderBy(desc(profileGuestbookEntries.createdAt))
+    .limit(limit);
+
+  return rows.map((r) => {
+    const rawDoodle = r.doodleStrokes as
+      | Array<{ color: string; points: [number, number][] }>
+      | { svg?: string }
+      | null;
+    const doodleSvg =
+      rawDoodle && !Array.isArray(rawDoodle) && typeof rawDoodle.svg === "string"
+        ? rawDoodle.svg
+        : null;
+    return {
+      id: r.id,
+      authorId: r.authorId,
+      authorName: r.authorDisplayName || r.authorName || `@${r.authorUsername}`,
+      authorUsername: r.authorUsername,
+      authorImage: r.authorImage,
+      kind: r.kind === "note" || r.kind === "doodle" ? r.kind : "reaction",
+      reaction: r.reaction,
+      vibeEmoji: r.reaction,
+      message: r.message,
+      doodleSvg,
+      doodleStrokes: Array.isArray(rawDoodle) ? rawDoodle : null,
+      createdAt: r.createdAt.toISOString(),
+    };
+  });
+}
+
+export async function addProfileGuestbookEntry(
+  db: Db,
+  input: {
+    profileUserId: string;
+    authorId: string;
+    kind?: "reaction" | "note" | "doodle";
+    reaction?: string | null;
+    vibeEmoji?: string | null;
+    message?: string | null;
+    doodleSvg?: string | null;
+    doodleStrokes?: Array<{ color: string; points: [number, number][] }> | null;
+  }
+): Promise<ProfileGuestbookEntry> {
+  const reaction = input.reaction ?? input.vibeEmoji ?? null;
+  const kind =
+    input.kind ??
+    (input.doodleSvg || input.doodleStrokes
+      ? "doodle"
+      : input.message
+        ? "note"
+        : "reaction");
+  const doodlePayload = input.doodleSvg
+    ? { svg: input.doodleSvg }
+    : (input.doodleStrokes ?? null);
+
+  await db.insert(profileGuestbookEntries).values({
+    profileUserId: input.profileUserId,
+    authorId: input.authorId,
+    kind,
+    reaction,
+    message: input.message || null,
+    doodleStrokes: doodlePayload,
+  });
+  const list = await listProfileGuestbookEntries(db, input.profileUserId, 18);
+  return list[0]!;
+}
+
+export async function deleteProfileGuestbookEntry(
+  db: Db,
+  entryId: string,
+  callerId: string
+): Promise<boolean> {
+  const [row] = await db
+    .select({
+      id: profileGuestbookEntries.id,
+      profileUserId: profileGuestbookEntries.profileUserId,
+      authorId: profileGuestbookEntries.authorId,
+    })
+    .from(profileGuestbookEntries)
+    .where(eq(profileGuestbookEntries.id, entryId))
+    .limit(1);
+  if (!row) return false;
+  if (row.profileUserId !== callerId && row.authorId !== callerId) return false;
+  await db.delete(profileGuestbookEntries).where(eq(profileGuestbookEntries.id, entryId));
+  return true;
+}
+
+export async function getGroupMemberProfile(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<GroupMemberProfileOverride | null> {
+  const [row] = await db
+    .select()
+    .from(groupMemberProfiles)
+    .where(
+      and(
+        eq(groupMemberProfiles.chatId, chatId),
+        eq(groupMemberProfiles.userId, userId)
+      )
+    )
+    .limit(1);
+  if (!row) return null;
+  return {
+    chatId: row.chatId,
+    userId: row.userId,
+    nickname: row.nickname,
+    avatarUrl: row.avatarUrl,
+    bannerUrl: row.bannerUrl,
+    bannerColor: row.bannerColor,
+    bio: row.bio,
+  };
+}
+
+export async function upsertGroupMemberProfile(
+  db: Db,
+  input: {
+    chatId: string;
+    userId: string;
+    nickname?: string | null;
+    avatarUrl?: string | null;
+    bannerUrl?: string | null;
+    bannerColor?: string | null;
+    bio?: string | null;
+  }
+): Promise<GroupMemberProfileOverride | null> {
+  const nickname = input.nickname?.trim() || null;
+  const avatarUrl = input.avatarUrl?.trim() || null;
+  const bannerUrl = input.bannerUrl?.trim() || null;
+  const bannerColor = isValidHexColor(input.bannerColor) ? input.bannerColor : null;
+  const bio = input.bio?.trim() || null;
+
+  if (!nickname && !avatarUrl && !bannerUrl && !bannerColor && !bio) {
+    await db
+      .delete(groupMemberProfiles)
+      .where(
+        and(
+          eq(groupMemberProfiles.chatId, input.chatId),
+          eq(groupMemberProfiles.userId, input.userId)
+        )
+      );
+    return null;
+  }
+
+  await db
+    .insert(groupMemberProfiles)
+    .values({
+      chatId: input.chatId,
+      userId: input.userId,
+      nickname,
+      avatarUrl,
+      bannerUrl,
+      bannerColor,
+      bio,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [groupMemberProfiles.chatId, groupMemberProfiles.userId],
+      set: {
+        nickname,
+        avatarUrl,
+        bannerUrl,
+        bannerColor,
+        bio,
+        updatedAt: new Date(),
+      },
+    });
+
+  return getGroupMemberProfile(db, input.chatId, input.userId);
 }
 
 export type GameLeaderboardRow = {

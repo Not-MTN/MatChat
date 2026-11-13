@@ -34,7 +34,15 @@ export type VoiceSignalEnvelope = {
   id: number;
   senderId: string;
   recipientId: string;
-  kind: "offer" | "answer" | "ice" | "soundboard" | "reaction";
+  kind:
+    | "offer"
+    | "answer"
+    | "ice"
+    | "soundboard"
+    | "reaction"
+    | "ring"
+    | "decline"
+    | "camera";
   payload: Record<string, unknown>;
   createdAt: string;
 };
@@ -76,6 +84,39 @@ export async function assertGroupVoiceAccess(
     )
     .limit(1);
   if (!part) return "forbidden";
+  return "ok";
+}
+
+/**
+ * Access check for both Group Voice/Video Lounges AND 1:1 Private Direct Calls.
+ * Secret chats, broadcast channels, saved-message spaces, and blocked 1:1 peers are rejected.
+ */
+export async function assertChatCallAccess(
+  db: Db,
+  chatId: string,
+  userId: string
+): Promise<"ok" | "not-found" | "forbidden"> {
+  const [chat] = await db
+    .select({ type: chats.type })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  if (!chat || (chat.type !== "group" && chat.type !== "direct")) {
+    return "not-found";
+  }
+
+  const members = await db
+    .select({ userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .where(eq(chatParticipants.chatId, chatId));
+
+  if (!members.some((m) => m.userId === userId)) return "forbidden";
+
+  if (chat.type === "direct") {
+    const barred = await blockedUserIds(db, userId);
+    const peer = members.find((m) => m.userId !== userId);
+    if (peer && barred.has(peer.userId)) return "forbidden";
+  }
   return "ok";
 }
 
@@ -226,7 +267,7 @@ export async function sendVoiceSignal(
     chatId: string;
     senderId: string;
     recipientId: string;
-    kind: "offer" | "answer" | "ice" | "soundboard" | "reaction";
+    kind: VoiceSignalEnvelope["kind"];
     payload: Record<string, unknown>;
   }
 ): Promise<{ ok: true; id: number } | { ok: false; reason: string }> {
@@ -239,19 +280,30 @@ export async function sendVoiceSignal(
     return { ok: false, reason: "Recipient unavailable" };
   }
 
-  const cutoff = new Date(Date.now() - VOICE_ROOM_TTL_MS);
-  const activePeers = await db
-    .select({ userId: voiceRoomParticipants.userId })
-    .from(voiceRoomParticipants)
-    .where(
-      and(
-        eq(voiceRoomParticipants.chatId, input.chatId),
-        gt(voiceRoomParticipants.heartbeatAt, cutoff)
-      )
-    );
-  const activeSet = new Set(activePeers.map((p) => p.userId));
-  if (!activeSet.has(input.senderId) || !activeSet.has(input.recipientId)) {
-    return { ok: false, reason: "Both peers must be active in the voice lounge" };
+  if (input.kind === "ring" || input.kind === "decline") {
+    const members = await db
+      .select({ userId: chatParticipants.userId })
+      .from(chatParticipants)
+      .where(eq(chatParticipants.chatId, input.chatId));
+    const memberSet = new Set(members.map((m) => m.userId));
+    if (!memberSet.has(input.senderId) || !memberSet.has(input.recipientId)) {
+      return { ok: false, reason: "Both peers must belong to this chat" };
+    }
+  } else {
+    const cutoff = new Date(Date.now() - VOICE_ROOM_TTL_MS);
+    const activePeers = await db
+      .select({ userId: voiceRoomParticipants.userId })
+      .from(voiceRoomParticipants)
+      .where(
+        and(
+          eq(voiceRoomParticipants.chatId, input.chatId),
+          gt(voiceRoomParticipants.heartbeatAt, cutoff)
+        )
+      );
+    const activeSet = new Set(activePeers.map((p) => p.userId));
+    if (!activeSet.has(input.senderId) || !activeSet.has(input.recipientId)) {
+      return { ok: false, reason: "Both peers must be active in the voice lounge" };
+    }
   }
 
   const [row] = await db
@@ -310,7 +362,10 @@ export async function pollVoiceSignals(
           r.kind === "answer" ||
           r.kind === "ice" ||
           r.kind === "soundboard" ||
-          r.kind === "reaction")
+          r.kind === "reaction" ||
+          r.kind === "ring" ||
+          r.kind === "decline" ||
+          r.kind === "camera")
     )
     .map((r) => ({
       id: Number(r.id),
@@ -331,7 +386,7 @@ export async function broadcastVoiceRoomEffect(
   input: {
     chatId: string;
     senderId: string;
-    kind: "soundboard" | "reaction";
+    kind: "soundboard" | "reaction" | "camera";
     payload: Record<string, unknown>;
   }
 ): Promise<{ ok: true; sent: number } | { ok: false; reason: string }> {

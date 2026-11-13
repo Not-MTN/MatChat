@@ -13,7 +13,7 @@ import {
   unauthorized,
 } from "@/lib/api";
 import {
-  assertGroupVoiceAccess,
+  assertChatCallAccess,
   buildVoiceIceServers,
   joinOrHeartbeatVoiceRoom,
   leaveVoiceRoom,
@@ -56,8 +56,8 @@ export async function GET(
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid chat id");
 
-  const access = await assertGroupVoiceAccess(db, chatId, user.id);
-  if (access === "not-found") return notFound("Group");
+  const access = await assertChatCallAccess(db, chatId, user.id);
+  if (access === "not-found") return notFound("Chat");
   if (access === "forbidden") return forbidden();
 
   const participants = await listVoiceRoomParticipants(db, chatId, user.id);
@@ -83,8 +83,8 @@ export async function POST(
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid chat id");
 
-  const access = await assertGroupVoiceAccess(db, chatId, user.id);
-  if (access === "not-found") return notFound("Group");
+  const access = await assertChatCallAccess(db, chatId, user.id);
+  if (access === "not-found") return notFound("Chat");
   if (access === "forbidden") return forbidden();
 
   const parsed = await readBody(req, joinSchema);
@@ -123,8 +123,8 @@ export async function DELETE(
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid chat id");
 
-  const access = await assertGroupVoiceAccess(db, chatId, user.id);
-  if (access === "not-found") return notFound("Group");
+  const access = await assertChatCallAccess(db, chatId, user.id);
+  if (access === "not-found") return notFound("Chat");
   if (access === "forbidden") return forbidden();
 
   await leaveVoiceRoom(db, chatId, user.id);

@@ -12,19 +12,30 @@ import {
   useUserProfile,
 } from "@/lib/chat-queries";
 import {
+  DEFAULT_POPOUT_SECTIONS,
   PRESENCE_META,
   computeDiscordThemeStyles,
+  computeDisplayNameStyle,
+  type PopoutSectionId,
   type PresenceMode,
 } from "@/lib/discord-profile";
 import { Avatar, type EffectivePresenceBadge } from "@/components/ui/Avatar";
 import { VerifiedTick } from "@/components/ui/VerifiedTick";
 import { useOfficialCheck } from "@/lib/staff";
+import { EmojiStatusBadge } from "@/components/chat/CustomEmoji";
+import { pause, play } from "@/lib/player";
 import {
   DiscordActivityCard,
   DiscordBadgeRow,
   DiscordBanner,
   DiscordMusicShowcase,
   DiscordThoughtBubble,
+  FormattedBioBlock,
+  ProfileEntranceEffect,
+  ProfileExtendedShowcase,
+  ProfileLocalTimeBadge,
+  SocialLinksRack,
+  VoiceIntroPill,
 } from "@/components/profile/DiscordProfilePrimitives";
 
 export function resolveBadgePresence(
@@ -78,6 +89,8 @@ export function DiscordProfileCardView({
 
   const [quickMsg, setQuickMsg] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [anthemMuted, setAnthemMuted] = useState(false);
+  const [anthemPreviewActive, setAnthemPreviewActive] = useState(false);
   const [noteDraft, setNoteDraft] = useState(profile.viewerNote ?? "");
   const [prevServerNote, setPrevServerNote] = useState(profile.viewerNote ?? "");
   if ((profile.viewerNote ?? "") !== prevServerNote) {
@@ -85,16 +98,45 @@ export function DiscordProfileCardView({
     setNoteDraft(profile.viewerNote ?? "");
   }
 
+  const style = profile.profileStyle ?? null;
+  const gp = profile.groupProfile ?? null;
+
   const theme = computeDiscordThemeStyles({
     themePrimary: profile.themePrimary,
     themeAccent: profile.themeAccent,
     bannerColor: profile.bannerColor,
     seed: profile.id,
+    style,
   });
-  const name = userLabel(profile);
+
+  const baseName = userLabel(profile);
+  const name = gp?.nickname?.trim() || baseName;
+  const effectiveImage = gp?.avatarUrl || profile.image;
+  const effectiveBanner = gp?.bannerUrl || profile.bannerImage;
+  const effectiveBio = gp?.bio ?? profile.bio;
+
   const badgePresence = resolveBadgePresence(profile);
   const presenceStr = formatPresenceLabel(profile, t);
   const cutout = theme.hasCustomTheme ? "#16171d" : "var(--color-panel)";
+
+  // #9 Anthem preview on hover (15s snippet from anthemStartMs)
+  const handleHoverEnter = () => {
+    if (preview || anthemMuted || !style?.anthemHoverPreview || !profile.anthemTrack) return;
+    const start = style.anthemStartMs ?? 0;
+    setAnthemPreviewActive(true);
+    void play(
+      { ...profile.anthemTrack, clipStopAtMs: start + 15_000 },
+      start,
+      "library"
+    );
+  };
+
+  const handleHoverLeave = () => {
+    if (anthemPreviewActive) {
+      setAnthemPreviewActive(false);
+      pause();
+    }
+  };
 
   const saveNoteIfChanged = () => {
     if (preview || profile.isSelf) return;
@@ -136,28 +178,167 @@ export function DiscordProfileCardView({
     onClose?.();
   };
 
+  // #6 Reorder or hide popout sections
+  const orderedSections: PopoutSectionId[] = (() => {
+    const base =
+      style?.sectionOrder && style.sectionOrder.length > 0
+        ? style.sectionOrder
+        : [...DEFAULT_POPOUT_SECTIONS];
+    for (const s of DEFAULT_POPOUT_SECTIONS) {
+      if (!base.includes(s)) base.push(s);
+    }
+    const hidden = new Set(style?.hiddenSections ?? []);
+    return base.filter((s) => !hidden.has(s));
+  })();
+
+  const renderSection = (sec: PopoutSectionId) => {
+    switch (sec) {
+      case "bio":
+        return effectiveBio ? (
+          <div key="bio" className="border-t border-white/10 pt-2.5">
+            <div className="mb-1 text-[10px] font-bold uppercase tracking-wider opacity-70">
+              {t("About Me")}
+            </div>
+            <div className="line-clamp-5">
+              <FormattedBioBlock bio={effectiveBio} />
+            </div>
+            {style?.socialLinks && style.socialLinks.length > 0 && (
+              <div className="mt-2">
+                <SocialLinksRack style={style} />
+              </div>
+            )}
+          </div>
+        ) : style?.socialLinks && style.socialLinks.length > 0 ? (
+          <div key="bio" className="border-t border-white/10 pt-2.5">
+            <SocialLinksRack style={style} />
+          </div>
+        ) : null;
+
+      case "showcase":
+        return style &&
+          ((style.showcase?.length ?? 0) > 0 ||
+            (style.storyHighlights?.length ?? 0) > 0 ||
+            style.lyricQuote) ? (
+          <div key="showcase" className="border-t border-white/10 pt-2.5">
+            <ProfileExtendedShowcase style={style} anthemTrack={profile.anthemTrack} />
+          </div>
+        ) : null;
+
+      case "activity":
+        return profile.activities && profile.activities.length > 0 ? (
+          <div key="activity" className="space-y-2 border-t border-white/10 pt-2.5">
+            {profile.activities.slice(0, 2).map((act, idx) => (
+              <DiscordActivityCard
+                key={idx}
+                activity={act}
+                hostId={profile.id}
+                hostName={name}
+                isSelf={profile.isSelf}
+                surfaceStyle={theme.hasCustomTheme ? theme.innerPanelStyle : undefined}
+                onOpenGame={preview ? undefined : openGame}
+              />
+            ))}
+          </div>
+        ) : null;
+
+      case "music":
+        return profile.anthemTrack || profile.pinnedPlaylist ? (
+          <div key="music" className="border-t border-white/10 pt-2.5">
+            <DiscordMusicShowcase
+              anthemTrack={profile.anthemTrack}
+              anthemStartMs={style?.anthemStartMs}
+              pinnedPlaylist={profile.pinnedPlaylist}
+              peerUserId={preview ? undefined : profile.id}
+              isSelf={profile.isSelf}
+            />
+          </div>
+        ) : null;
+
+      case "trophies":
+        return null; // Full trophy grid lives in Full Profile unless user has gameStats summary
+
+      case "mutuals":
+        return (
+          <div
+            key="mutuals"
+            className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-[11px]"
+          >
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-wider opacity-70">
+                {t("Member Since")}
+              </div>
+              <div className="mt-0.5 opacity-90">
+                {new Date(profile.createdAt).toLocaleDateString(undefined, {
+                  month: "short",
+                  day: "numeric",
+                  year: "numeric",
+                })}
+              </div>
+            </div>
+            {!profile.isSelf && (profile.mutualGroupsCount || profile.mutualContactsCount) ? (
+              <button
+                type="button"
+                onClick={onViewFullProfile}
+                className="rounded-lg bg-white/10 px-2 py-1 text-[11px] font-medium transition-colors hover:bg-white/15"
+              >
+                {(profile.mutualGroupsCount ?? 0) > 0
+                  ? `${profile.mutualGroupsCount} ${t("Mutual Groups")}`
+                  : `${profile.mutualContactsCount} ${t("Mutual Contacts")}`}
+              </button>
+            ) : null}
+          </div>
+        );
+
+      default:
+        return null;
+    }
+  };
+
   return (
     <div
       data-discord-popout=""
-      className={`w-full max-w-[340px] rounded-2xl shadow-2xl ${
+      onMouseEnter={handleHoverEnter}
+      onMouseLeave={handleHoverLeave}
+      className={`relative w-full max-w-[340px] shadow-2xl ${
         theme.hasCustomTheme ? "text-[#f2f3f5]" : "border border-line/70 bg-panel text-ink"
       }`}
-      style={theme.hasCustomTheme ? theme.outerFrameStyle : undefined}
+      style={{
+        borderRadius: theme.outerFrameStyle.borderRadius,
+        ...(theme.hasCustomTheme ? theme.outerFrameStyle : {}),
+      }}
     >
+      <ProfileEntranceEffect effect={style?.profileEffect} />
       <div
-        className="overflow-hidden rounded-[12px]"
+        className="overflow-hidden"
         style={
           theme.hasCustomTheme
             ? theme.cardSurfaceStyle
-            : { backgroundColor: "var(--color-panel)" }
+            : {
+                backgroundColor: "var(--color-panel)",
+                borderRadius: theme.cardSurfaceStyle.borderRadius,
+              }
         }
       >
         {/* Banner + quick top-right actions */}
         <DiscordBanner
-          bannerImage={profile.bannerImage}
+          bannerImage={effectiveBanner}
           bannerColor={profile.bannerColor}
           themePrimary={profile.themePrimary}
           themeAccent={profile.themeAccent}
+          bannerPattern={style?.bannerPattern}
+          bannerGradientPreset={style?.bannerGradientPreset}
+          cardBlend={Boolean(style?.cardBlend)}
+          anthemPreviewActive={anthemPreviewActive}
+          anthemMuted={anthemMuted}
+          onToggleAnthemMute={
+            style?.anthemHoverPreview && profile.anthemTrack
+              ? () => {
+                  const nextMuted = !anthemMuted;
+                  setAnthemMuted(nextMuted);
+                  if (nextMuted) pause();
+                }
+              : undefined
+          }
           heightClass="h-[104px]"
         >
           {!preview && (
@@ -194,17 +375,27 @@ export function DiscordProfileCardView({
           <div className="flex items-end justify-between gap-2">
             <div className="-mt-11 flex min-w-0 items-end gap-2">
               <div
-                className="shrink-0 rounded-full p-[5px]"
-                style={{ backgroundColor: cutout }}
+                className="shrink-0 p-[5px]"
+                style={{
+                  backgroundColor: cutout,
+                  borderRadius:
+                    style?.avatarShape === "squircle"
+                      ? "26%"
+                      : style?.avatarShape === "hexagon" || style?.avatarShape === "diamond"
+                        ? "18px"
+                        : "9999px",
+                }}
               >
                 <Avatar
                   label={name}
-                  src={profile.image}
+                  src={effectiveImage}
                   size={76}
                   online={profile.isOnline}
                   presence={badgePresence}
                   showOfflinePresence
                   decoration={profile.avatarDecoration}
+                  shape={style?.avatarShape}
+                  animateDecoration={style?.animateDecoration !== false}
                   cutoutColor={cutout}
                 />
               </div>
@@ -213,6 +404,9 @@ export function DiscordProfileCardView({
                   <DiscordThoughtBubble
                     status={profile.status}
                     emoji={profile.statusEmoji}
+                    expiresAt={profile.statusExpiresAt}
+                    statusColor={style?.statusColor}
+                    bubbleStyle={style?.statusBubbleStyle}
                     surfaceStyle={theme.hasCustomTheme ? theme.innerPanelStyle : undefined}
                     compact
                   />
@@ -237,14 +431,28 @@ export function DiscordProfileCardView({
             }`}
             style={theme.hasCustomTheme ? theme.innerPanelStyle : undefined}
           >
-            {/* Name, handle, pronouns, presence */}
+            {/* Name, Emoji Status, Voice Intro, handle, pronouns, presence, local time */}
             <div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <h3 className="max-w-[230px] truncate text-[17px] font-bold leading-tight">
+                <h3
+                  style={computeDisplayNameStyle(style)}
+                  className="max-w-[215px] truncate text-[17px] font-bold leading-tight"
+                >
                   {name}
                 </h3>
+                <EmojiStatusBadge emojiStatus={profile.emojiStatus} size={16} />
                 {official ? <VerifiedTick size={16} className="text-accent" /> : null}
+                <VoiceIntroPill
+                  voiceIntroUrl={style?.voiceIntroUrl}
+                  label={style?.voiceIntroLabel}
+                  fallbackSpeakName={name}
+                />
               </div>
+              {gp?.nickname && (
+                <div className="mt-0.5 inline-flex items-center gap-1 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                  Group Profile · {baseName}
+                </div>
+              )}
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] opacity-80">
                 <span className="font-medium">@{profile.username}</span>
                 {profile.pronouns ? (
@@ -255,79 +463,23 @@ export function DiscordProfileCardView({
                 ) : null}
               </div>
               <div className="mt-1 text-[11px] opacity-70">{presenceStr}</div>
+              <ProfileLocalTimeBadge
+                showLocalTime={style?.showLocalTime}
+                timeZone={style?.timeZone}
+                quietHoursActive={profile.quietHoursActive}
+              />
             </div>
 
-            {/* Bio */}
-            {profile.bio ? (
-              <div className="border-t border-white/10 pt-2.5">
-                <div className="mb-1 text-[10px] font-bold uppercase tracking-wider opacity-70">
-                  {t("About Me")}
-                </div>
-                <p className="line-clamp-4 whitespace-pre-wrap break-words text-[13px] leading-snug opacity-95">
-                  {profile.bio}
-                </p>
-              </div>
-            ) : null}
-
-            {/* Live Rich Presence Activity */}
-            {profile.activities && profile.activities.length > 0 ? (
-              <div className="space-y-2 border-t border-white/10 pt-2.5">
-                {profile.activities.slice(0, 2).map((act, idx) => (
-                  <DiscordActivityCard
-                    key={idx}
-                    activity={act}
-                    hostId={profile.id}
-                    hostName={name}
-                    isSelf={profile.isSelf}
-                    surfaceStyle={theme.hasCustomTheme ? theme.innerPanelStyle : undefined}
-                    onOpenGame={preview ? undefined : openGame}
-                  />
-                ))}
-              </div>
-            ) : null}
-
-            {/* Profile Anthem / Pinned Playlist */}
-            {(profile.anthemTrack || profile.pinnedPlaylist) ? (
-              <div className="border-t border-white/10 pt-2.5">
-                <DiscordMusicShowcase
-                  anthemTrack={profile.anthemTrack}
-                  pinnedPlaylist={profile.pinnedPlaylist}
-                />
-              </div>
-            ) : null}
-
-            {/* Member Since + Mutual count */}
-            <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-[11px]">
-              <div>
-                <div className="text-[10px] font-bold uppercase tracking-wider opacity-70">
-                  {t("Member Since")}
-                </div>
-                <div className="mt-0.5 opacity-90">
-                  {new Date(profile.createdAt).toLocaleDateString(undefined, {
-                    month: "short",
-                    day: "numeric",
-                    year: "numeric",
-                  })}
-                </div>
-              </div>
-              {!profile.isSelf && (profile.mutualGroupsCount || profile.mutualContactsCount) ? (
-                <button
-                  type="button"
-                  onClick={onViewFullProfile}
-                  className="rounded-lg bg-white/10 px-2 py-1 text-[11px] font-medium transition-colors hover:bg-white/15"
-                >
-                  {(profile.mutualGroupsCount ?? 0) > 0
-                    ? `${profile.mutualGroupsCount} ${t("Mutual Groups")}`
-                    : `${profile.mutualContactsCount} ${t("Mutual Contacts")}`}
-                </button>
-              ) : null}
-            </div>
+            {orderedSections.map(renderSection)}
 
             {/* Private Note */}
             {!profile.isSelf && !preview && (
               <div className="border-t border-white/10 pt-2.5">
                 <div className="mb-1 text-[10px] font-bold uppercase tracking-wider opacity-70">
-                  {t("Note")} <span className="font-normal lowercase opacity-65">({t("only visible to you")})</span>
+                  {t("Note")}{" "}
+                  <span className="font-normal lowercase opacity-65">
+                    ({t("only visible to you")})
+                  </span>
                 </div>
                 <input
                   type="text"
@@ -371,19 +523,21 @@ export function DiscordProfileCardView({
  */
 export function DiscordProfilePopoutOverlay({
   userId,
+  chatId,
   anchorRect,
   onClose,
   onViewFullProfile,
   onEditProfile,
 }: {
   userId: string | null;
+  chatId?: string | null;
   anchorRect: DOMRect | null;
   onClose: () => void;
   onViewFullProfile: (userId: string) => void;
   onEditProfile: () => void;
 }) {
   const t = useT();
-  const { data: profile, isLoading, isError } = useUserProfile(userId);
+  const { data: profile, isLoading, isError } = useUserProfile(userId, chatId);
   const cardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -397,9 +551,8 @@ export function DiscordProfilePopoutOverlay({
 
   if (!userId) return null;
 
-  // Compute smart viewport-clamped position
   const CARD_W = 340;
-  const CARD_H = 490;
+  const CARD_H = 510;
   const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
   const vh = typeof window !== "undefined" ? window.innerHeight : 768;
   const mobile = vw < 640 || !anchorRect;

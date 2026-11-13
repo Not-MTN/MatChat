@@ -15,8 +15,19 @@ import {
 import { Avatar, PresenceGlyph } from "@/components/ui/Avatar";
 import { DiscordBadgeRow, DiscordBanner } from "@/components/profile/DiscordProfilePrimitives";
 import { resolveBadgePresence } from "@/components/profile/DiscordProfilePopout";
+import { CustomEmojiInline, EmojiStatusBadge } from "@/components/chat/CustomEmoji";
+import { CheckMarkIcon, CloseXIcon, ThoughtStatusIcon } from "@/components/ui/AppIcons";
 
-const QUICK_EMOJIS = ["💭", "✨", "🎧", "🎮", "💻", "🔥", "☕", "🌙"];
+const QUICK_STATUS_TOKENS = [
+  ":tg_star:",
+  ":vibe_notes:",
+  ":nitro_fire:",
+  ":nitro_boost:",
+  ":vibe_coffee:",
+  ":tg_diamond:",
+  ":nitro_bolt:",
+  ":tg_crown:",
+] as const;
 
 /**
  * Discord-style bottom user bar anchored at the foot of ChatListSidebar.
@@ -225,7 +236,9 @@ export function DiscordUserBar({
                     <PresenceGlyph mode={mode} size={11} />
                     <span className="flex-1">{t(meta.label)}</span>
                     {active && (
-                      <span className="text-[10px] font-bold text-accent">✓</span>
+                      <span className="text-accent">
+                        <CheckMarkIcon size={12} />
+                      </span>
                     )}
                   </button>
                 );
@@ -241,8 +254,12 @@ export function DiscordUserBar({
                     onClick={openStatusEditor}
                     className="flex min-w-0 flex-1 items-center gap-2 text-start text-xs text-ink hover:text-accent"
                   >
-                    <span className="text-sm">
-                      {me.statusEmoji || "💭"}
+                    <span className="inline-flex shrink-0 items-center text-mist">
+                      {me.statusEmoji ? (
+                        <EmojiStatusBadge emojiStatus={me.statusEmoji} size={15} />
+                      ) : (
+                        <ThoughtStatusIcon size={15} />
+                      )}
                     </span>
                     <span className="truncate font-medium">
                       {customLine || t("Set Custom Status")}
@@ -253,29 +270,29 @@ export function DiscordUserBar({
                       type="button"
                       onClick={handleClearCustomStatus}
                       aria-label={t("Clear Custom Status")}
-                      className="rounded-md px-1.5 py-0.5 text-[11px] text-fog hover:bg-hover-2 hover:text-danger"
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-fog hover:bg-hover-2 hover:text-danger"
                     >
-                      ✕
+                      <CloseXIcon size={12} />
                     </button>
                   )}
                 </div>
               ) : (
                 <form onSubmit={handleSaveCustomStatus} className="space-y-2">
                   <div className="flex flex-wrap gap-1">
-                    {QUICK_EMOJIS.map((em) => (
+                    {QUICK_STATUS_TOKENS.map((tok) => (
                       <button
-                        key={em}
+                        key={tok}
                         type="button"
                         onClick={() =>
-                          setStatusEmoji((prev) => (prev === em ? "" : em))
+                          setStatusEmoji((prev) => (prev === tok ? "" : tok))
                         }
-                        className={`flex h-6 w-6 items-center justify-center rounded-md text-xs ${
-                          statusEmoji === em
-                            ? "bg-accent/25 ring-1 ring-accent"
+                        className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
+                          statusEmoji === tok
+                            ? "bg-accent/20 ring-1 ring-accent"
                             : "bg-panel hover:bg-hover"
                         }`}
                       >
-                        {em}
+                        <CustomEmojiInline shortcode={tok.slice(1, -1)} size={18} />
                       </button>
                     ))}
                   </div>

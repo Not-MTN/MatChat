@@ -42,22 +42,36 @@ export type VoiceReactionBurst = {
   createdAt: number;
 };
 
+export type IncomingCallAlert = {
+  chatId: string;
+  callerId: string;
+  callerName: string;
+  callerImage: string | null;
+  withVideo: boolean;
+  receivedAt: number;
+};
+
 export type VoiceRoomClientState = {
   activeChatId: string | null;
   status: "idle" | "joining" | "connected" | "error";
   error: string | null;
   muted: boolean;
   deafened: boolean;
+  cameraEnabled: boolean;
+  cameraFacing: "user" | "environment";
   screenSharing: boolean;
   djMode: boolean;
   pushToTalk: boolean;
   pttHolding: boolean;
   noiseGate: boolean;
+  connectedAt: number | null;
   participants: VoiceParticipantSummary[];
   peerStatuses: Record<string, PeerLinkStatus>;
   speakingIds: string[];
+  cameraUserIds: string[];
   reactions: VoiceReactionBurst[];
   activeScreenUserId: string | null;
+  incomingCall: IncomingCallAlert | null;
 };
 
 const EMPTY_VOICE_STATE: VoiceRoomClientState = {
@@ -66,16 +80,21 @@ const EMPTY_VOICE_STATE: VoiceRoomClientState = {
   error: null,
   muted: false,
   deafened: false,
+  cameraEnabled: false,
+  cameraFacing: "user",
   screenSharing: false,
   djMode: false,
   pushToTalk: false,
   pttHolding: false,
   noiseGate: true,
+  connectedAt: null,
   participants: [],
   peerStatuses: {},
   speakingIds: [],
+  cameraUserIds: [],
   reactions: [],
   activeScreenUserId: null,
+  incomingCall: null,
 };
 
 let state: VoiceRoomClientState = { ...EMPTY_VOICE_STATE };
@@ -87,6 +106,7 @@ function emit() {
     participants: [...state.participants],
     peerStatuses: { ...state.peerStatuses },
     speakingIds: [...state.speakingIds],
+    cameraUserIds: [...state.cameraUserIds],
     reactions: [...state.reactions],
   };
   for (const cb of listeners) cb();
@@ -99,14 +119,19 @@ type PeerEntry = {
   pendingCandidates: RTCIceCandidateInit[];
   remoteDescSet: boolean;
   analyser?: AnalyserNode;
+  cameraSenders: RTCRtpSender[];
   screenSenders: RTCRtpSender[];
 };
 
 let selfUserId: string | null = null;
 let rawMicStream: MediaStream | null = null;
 let localStream: MediaStream | null = null;
+let localCameraStream: MediaStream | null = null;
 let localScreenStream: MediaStream | null = null;
+const remoteCameraStreams = new Map<string, MediaStream>();
+const remoteCameraStreamIds = new Map<string, string>();
 const remoteScreenStreams = new Map<string, MediaStream>();
+const inboxCursors = new Map<string, number>();
 let iceServers: RTCIceServer[] = [
   { urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
 ];
@@ -124,6 +149,19 @@ export function getVoiceScreenStream(userId: string | null): MediaStream | null 
   if (!userId) return null;
   if (userId === selfUserId) return localScreenStream;
   return remoteScreenStreams.get(userId) ?? null;
+}
+
+export function getVoiceCameraStream(userId: string | null): MediaStream | null {
+  if (!userId) return null;
+  if (userId === selfUserId) return localCameraStream;
+  return remoteCameraStreams.get(userId) ?? null;
+}
+
+function rebuildCameraUserIds() {
+  const ids = new Set<string>();
+  if (state.cameraEnabled && selfUserId && localCameraStream) ids.add(selfUserId);
+  for (const uid of remoteCameraStreams.keys()) ids.add(uid);
+  state.cameraUserIds = [...ids];
 }
 
 function getOrCreateAudioCtx(): AudioContext | null {
@@ -347,7 +385,15 @@ function updateFastSignalPolling() {
 async function postSignal(
   chatId: string,
   recipientId: string | undefined,
-  kind: "offer" | "answer" | "ice" | "soundboard" | "reaction",
+  kind:
+    | "offer"
+    | "answer"
+    | "ice"
+    | "soundboard"
+    | "reaction"
+    | "ring"
+    | "decline"
+    | "camera",
   payload: Record<string, unknown>
 ): Promise<void> {
   try {
@@ -359,6 +405,26 @@ async function postSignal(
         kind,
         payload,
       }),
+    });
+  } catch {}
+}
+
+export function playIncomingRingtone(): void {
+  if (state.deafened) return;
+  const ctx = getOrCreateAudioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  try {
+    [587.33, 880, 1174.66].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + i * 0.11);
+      g.gain.setValueAtTime(0.09, now + i * 0.11);
+      g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.11 + 0.55);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(now + i * 0.11);
+      osc.stop(now + i * 0.11 + 0.57);
     });
   } catch {}
 }
@@ -379,7 +445,10 @@ function destroyPeer(remoteUserId: string) {
     entry.audioEl.srcObject = null;
   } catch {}
   peers.delete(remoteUserId);
+  remoteCameraStreams.delete(remoteUserId);
+  remoteCameraStreamIds.delete(remoteUserId);
   remoteScreenStreams.delete(remoteUserId);
+  rebuildCameraUserIds();
   if (state.activeScreenUserId === remoteUserId) {
     state.activeScreenUserId = state.screenSharing ? selfUserId : null;
   }
@@ -413,12 +482,18 @@ function ensurePeerConnection(
     }, 15_000),
     pendingCandidates: [],
     remoteDescSet: false,
+    cameraSenders: [],
     screenSenders: [],
   };
 
   if (localStream) {
     for (const track of localStream.getAudioTracks()) {
       pc.addTrack(track, localStream);
+    }
+  }
+  if (localCameraStream) {
+    for (const track of localCameraStream.getVideoTracks()) {
+      entry.cameraSenders.push(pc.addTrack(track, localCameraStream));
     }
   }
   if (localScreenStream) {
@@ -439,6 +514,24 @@ function ensurePeerConnection(
     const stream = ev.streams[0];
     if (!stream) return;
     if (ev.track.kind === "video") {
+      const peerInfo = state.participants.find((p) => p.userId === remoteUserId);
+      const knownCamStreamId = remoteCameraStreamIds.get(remoteUserId);
+      const isCamera =
+        (knownCamStreamId && stream.id === knownCamStreamId) ||
+        !peerInfo?.screenSharing;
+      if (isCamera) {
+        remoteCameraStreams.set(remoteUserId, stream);
+        rebuildCameraUserIds();
+        ev.track.onended = () => {
+          if (remoteCameraStreams.get(remoteUserId)?.id === stream.id) {
+            remoteCameraStreams.delete(remoteUserId);
+            rebuildCameraUserIds();
+            emit();
+          }
+        };
+        emit();
+        return;
+      }
       remoteScreenStreams.set(remoteUserId, stream);
       state.activeScreenUserId = remoteUserId;
       ev.track.onended = () => {
@@ -522,6 +615,33 @@ function pushReactionBurst(senderId: string, emoji: string) {
 
 async function handleIncomingSignal(chatId: string, sig: VoiceSignalEnvelope) {
   if (state.activeChatId !== chatId) return;
+
+  if (sig.kind === "decline") {
+    state.error = "Call declined";
+    emit();
+    if (state.participants.length <= 1) {
+      setTimeout(() => {
+        if (state.activeChatId === chatId && state.participants.length <= 1) {
+          void leaveGroupVoiceRoom();
+        }
+      }, 1600);
+    }
+    return;
+  }
+
+  if (sig.kind === "camera") {
+    const enabled = Boolean(sig.payload.enabled);
+    const streamId = typeof sig.payload.streamId === "string" ? sig.payload.streamId : "";
+    if (enabled && streamId) {
+      remoteCameraStreamIds.set(sig.senderId, streamId);
+    } else if (!enabled) {
+      remoteCameraStreamIds.delete(sig.senderId);
+      remoteCameraStreams.delete(sig.senderId);
+      rebuildCameraUserIds();
+      emit();
+    }
+    return;
+  }
 
   if (sig.kind === "soundboard") {
     const padId = sig.payload.padId as SoundboardPadId | undefined;
@@ -658,12 +778,16 @@ export async function refreshActiveVoiceRoster(): Promise<void> {
 
 export async function joinGroupVoiceRoom(
   chatId: string,
-  currentUserId: string
+  currentUserId: string,
+  options?: { withVideo?: boolean }
 ): Promise<boolean> {
   if (state.activeChatId && state.activeChatId !== chatId) {
     await leaveGroupVoiceRoom();
   }
   if (state.activeChatId === chatId && state.status === "connected") {
+    if (options?.withVideo && !state.cameraEnabled) {
+      await startVoiceCamera();
+    }
     return true;
   }
 
@@ -690,6 +814,25 @@ export async function joinGroupVoiceRoom(
     localStream = buildProcessedMicStream(rawMicStream, state.noiseGate);
     localAnalyser = setupAnalyser(localStream) ?? null;
 
+    if (options?.withVideo) {
+      try {
+        localCameraStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: "user",
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+          },
+        });
+        state.cameraEnabled = true;
+        state.cameraFacing = "user";
+      } catch {
+        // Fall back gracefully to audio-only if webcam is unavailable
+        localCameraStream = null;
+        state.cameraEnabled = false;
+      }
+    }
+
     const res = await fetch(`/api/groups/${encodeURIComponent(chatId)}/voice`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -715,8 +858,18 @@ export async function joinGroupVoiceRoom(
 
     signalCursor = 0;
     state.status = "connected";
+    state.connectedAt = Date.now();
+    state.incomingCall = null;
     state.participants = data.participants ?? [];
+    rebuildCameraUserIds();
     emit();
+
+    if (state.cameraEnabled && localCameraStream) {
+      void postSignal(chatId, undefined, "camera", {
+        enabled: true,
+        streamId: localCameraStream.id,
+      });
+    }
 
     reconcileMeshPeers(chatId, state.participants);
     void pumpSignals();
@@ -802,6 +955,209 @@ export async function joinGroupVoiceRoom(
     emit();
     return false;
   }
+}
+
+export async function startVoiceCamera(
+  facing: "user" | "environment" = state.cameraFacing
+): Promise<boolean> {
+  if (state.status !== "connected" || !state.activeChatId) return false;
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Camera is not supported in this browser");
+    }
+    if (localCameraStream) {
+      for (const t of localCameraStream.getTracks()) {
+        try {
+          t.stop();
+        } catch {}
+      }
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: facing,
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+      },
+    });
+    localCameraStream = stream;
+    state.cameraEnabled = true;
+    state.cameraFacing = facing;
+    rebuildCameraUserIds();
+    emit();
+
+    const chatId = state.activeChatId;
+    await postSignal(chatId, undefined, "camera", {
+      enabled: true,
+      streamId: stream.id,
+    });
+
+    const videoTrack = stream.getVideoTracks()[0];
+    if (videoTrack) {
+      videoTrack.onended = () => {
+        void stopVoiceCamera();
+      };
+    }
+
+    for (const [remoteUid, entry] of peers.entries()) {
+      for (const sender of entry.cameraSenders.splice(0)) {
+        try {
+          entry.pc.removeTrack(sender);
+        } catch {}
+      }
+      for (const t of stream.getVideoTracks()) {
+        entry.cameraSenders.push(entry.pc.addTrack(t, stream));
+      }
+      try {
+        const offer = await entry.pc.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: true,
+        });
+        await entry.pc.setLocalDescription(offer);
+        await postSignal(chatId, remoteUid, "offer", {
+          sdp: entry.pc.localDescription?.toJSON() ?? offer,
+        });
+      } catch {}
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function stopVoiceCamera(): Promise<void> {
+  if (localCameraStream) {
+    for (const t of localCameraStream.getTracks()) {
+      try {
+        t.stop();
+      } catch {}
+    }
+    localCameraStream = null;
+  }
+  state.cameraEnabled = false;
+  rebuildCameraUserIds();
+  const chatId = state.activeChatId;
+  if (chatId) {
+    void postSignal(chatId, undefined, "camera", { enabled: false });
+  }
+  for (const [remoteUid, entry] of peers.entries()) {
+    for (const sender of entry.cameraSenders.splice(0)) {
+      try {
+        entry.pc.removeTrack(sender);
+      } catch {}
+    }
+    if (chatId) {
+      try {
+        const offer = await entry.pc.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: true,
+        });
+        await entry.pc.setLocalDescription(offer);
+        await postSignal(chatId, remoteUid, "offer", {
+          sdp: entry.pc.localDescription?.toJSON() ?? offer,
+        });
+      } catch {}
+    }
+  }
+  emit();
+}
+
+export async function flipVoiceCamera(): Promise<void> {
+  const next = state.cameraFacing === "user" ? "environment" : "user";
+  if (state.cameraEnabled) {
+    await startVoiceCamera(next);
+  } else {
+    state.cameraFacing = next;
+    emit();
+  }
+}
+
+export async function startDirectCall(input: {
+  chatId: string;
+  currentUserId: string;
+  peerUserId: string;
+  callerName: string;
+  callerImage?: string | null;
+  withVideo: boolean;
+}): Promise<boolean> {
+  const joined = await joinGroupVoiceRoom(input.chatId, input.currentUserId, {
+    withVideo: input.withVideo,
+  });
+  if (!joined) return false;
+  await postSignal(input.chatId, input.peerUserId, "ring", {
+    callerName: input.callerName,
+    callerImage: input.callerImage ?? null,
+    withVideo: input.withVideo,
+  });
+  return true;
+}
+
+export async function checkChatForIncomingCall(
+  chatId: string,
+  currentUserId: string
+): Promise<void> {
+  if (state.activeChatId === chatId && state.status === "connected") return;
+  try {
+    const after = inboxCursors.get(chatId) ?? 0;
+    const res = await fetch(
+      `/api/groups/${encodeURIComponent(chatId)}/voice/signals?after=${after}`,
+      { cache: "no-store" }
+    );
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      signals?: VoiceSignalEnvelope[];
+      cursor?: number;
+    };
+    if (typeof data.cursor === "number" && data.cursor > after) {
+      inboxCursors.set(chatId, data.cursor);
+    }
+    for (const sig of data.signals ?? []) {
+      if (sig.recipientId !== currentUserId) continue;
+      if (sig.kind === "ring") {
+        const ageMs = Date.now() - new Date(sig.createdAt).getTime();
+        if (ageMs < 40_000) {
+          state.incomingCall = {
+            chatId,
+            callerId: sig.senderId,
+            callerName:
+              typeof sig.payload.callerName === "string"
+                ? sig.payload.callerName
+                : "Incoming call",
+            callerImage:
+              typeof sig.payload.callerImage === "string"
+                ? sig.payload.callerImage
+                : null,
+            withVideo: Boolean(sig.payload.withVideo),
+            receivedAt: Date.now(),
+          };
+          playIncomingRingtone();
+          emit();
+        }
+      }
+    }
+  } catch {}
+}
+
+export async function acceptIncomingCall(
+  currentUserId: string,
+  withVideo?: boolean
+): Promise<string | null> {
+  const inc = state.incomingCall;
+  if (!inc) return null;
+  state.incomingCall = null;
+  emit();
+  const ok = await joinGroupVoiceRoom(inc.chatId, currentUserId, {
+    withVideo: withVideo ?? inc.withVideo,
+  });
+  return ok ? inc.chatId : null;
+}
+
+export async function declineIncomingCall(): Promise<void> {
+  const inc = state.incomingCall;
+  if (!inc) return;
+  state.incomingCall = null;
+  emit();
+  await postSignal(inc.chatId, inc.callerId, "decline", {});
 }
 
 export async function startVoiceScreenShare(): Promise<boolean> {
@@ -972,7 +1328,17 @@ async function cleanupVoiceResources(chatIdToLeave: string | null) {
   for (const uid of [...peers.keys()]) {
     destroyPeer(uid);
   }
+  remoteCameraStreams.clear();
+  remoteCameraStreamIds.clear();
   remoteScreenStreams.clear();
+  if (localCameraStream) {
+    for (const t of localCameraStream.getTracks()) {
+      try {
+        t.stop();
+      } catch {}
+    }
+    localCameraStream = null;
+  }
   if (localScreenStream) {
     for (const t of localScreenStream.getTracks()) {
       try {

@@ -137,6 +137,11 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const [album, setAlbum] = useState(remembered.album);
   const [genre, setGenre] = useState(remembered.genre);
   const [year, setYear] = useState(remembered.year);
+  const [bpm, setBpm] = useState("");
+  const [musicalKey, setMusicalKey] = useState("");
+  const [mood, setMood] = useState("");
+  const [chorusSec, setChorusSec] = useState("");
+  const [canvasVideoUrl, setCanvasVideoUrl] = useState("");
   const [audio, setAudio] = useState<Staged>(null);
   const [localAudioFile, setLocalAudioFile] = useState<File | null>(null);
   const [art, setArt] = useState<Staged>(null);
@@ -235,6 +240,11 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
         artworkUrl: `/api/music/files/${art.key.split("/").map(encodeURIComponent).join("/")}`,
         artworkKey: art.key,
         ...(durationMs ? { durationMs } : {}),
+        ...(bpm.trim() && Number(bpm) >= 40 ? { bpm: Math.round(Number(bpm)) } : {}),
+        ...(musicalKey.trim() ? { musicalKey: musicalKey.trim() } : {}),
+        ...(mood.trim() ? { mood: mood.trim() } : {}),
+        ...(chorusSec.trim() && Number(chorusSec) >= 0 ? { chorusStartMs: Math.round(Number(chorusSec) * 1000) } : {}),
+        ...(canvasVideoUrl.trim() ? { canvasVideoUrl: canvasVideoUrl.trim() } : {}),
       });
       toast.success(`“${title.trim()}” added`);
       saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
@@ -306,6 +316,13 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
         <div><label className={label} htmlFor="song-genre"><PersianText text={"Genre"} /> <span className="font-normal text-fog"><PersianText text={"(optional)"} /></span></label><input id="song-genre" className={field} value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="pop, rock…" maxLength={60} /></div>
         <div><label className={label} htmlFor="song-year"><PersianText text={"Year"} /> <span className="font-normal text-fog"><PersianText text={"(optional)"} /></span></label><input id="song-year" className={field} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2024" inputMode="numeric" maxLength={4} /></div>
       </div>
+      <div className="grid grid-cols-4 gap-2">
+        <div><label className={label}>BPM</label><input className={field} value={bpm} onChange={(e) => setBpm(e.target.value)} placeholder="124" inputMode="numeric" maxLength={3} /></div>
+        <div><label className={label}>Key</label><input className={field} value={musicalKey} onChange={(e) => setMusicalKey(e.target.value)} placeholder="Am" maxLength={12} /></div>
+        <div><label className={label}>Mood</label><input className={field} value={mood} onChange={(e) => setMood(e.target.value)} placeholder="Chill" maxLength={24} /></div>
+        <div><label className={label}>Drop (s)</label><input className={field} value={chorusSec} onChange={(e) => setChorusSec(e.target.value)} placeholder="42" inputMode="numeric" maxLength={4} /></div>
+      </div>
+      <div><label className={label}>Canvas Motion Loop Video URL <span className="font-normal text-fog">(optional MP4/WebM)</span></label><input className={field} value={canvasVideoUrl} onChange={(e) => setCanvasVideoUrl(e.target.value)} placeholder="https://…/canvas.mp4" /></div>
       {durationMs ? <p className="text-[11px] text-fog"><PersianText text={"Length:"} /> {formatDuration(durationMs)} {audio ? "· ready to add" : ""}</p> : null}
       <button type="button" onClick={() => void submit()} disabled={!canSubmit} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md transition-all hover:scale-[1.01] hover:shadow-lg active:scale-[0.99] disabled:opacity-50 sm:min-h-0 sm:py-2.5">{busy ? localizedUi("Adding…") : localizedUi("Add to catalog")}</button>
       <p className="text-center text-[11px] leading-snug text-fog">Preview before adding · uploads parallel · cover auto-compresses</p>

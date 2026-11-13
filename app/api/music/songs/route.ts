@@ -37,6 +37,11 @@ const createSchema = z.object({
   artworkKey: z.string().trim().min(1).max(300).optional(),
   audioMime: z.string().trim().min(1).max(100).optional(),
   durationMs: z.coerce.number().int().min(0).max(86_400_000).optional(),
+  bpm: z.coerce.number().int().min(40).max(240).optional(),
+  musicalKey: z.string().trim().max(16).optional(),
+  mood: z.string().trim().max(40).optional(),
+  canvasUrl: z.string().trim().max(2000).optional(),
+  chorusStartMs: z.coerce.number().int().min(0).max(86_400_000).optional(),
 });
 
 export async function GET(req: NextRequest) {

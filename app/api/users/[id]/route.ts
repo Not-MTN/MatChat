@@ -17,7 +17,10 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   const parsed = z.uuid().safeParse(id);
   if (!parsed.success) return notFound("User");
 
-  const profile = await getUserProfileForViewer(db, id, user.id);
+  const rawChatId = req.nextUrl.searchParams.get("chatId");
+  const chatId = z.uuid().safeParse(rawChatId).data ?? null;
+
+  const profile = await getUserProfileForViewer(db, id, user.id, chatId);
   if (!profile) return notFound("User");
 
   return NextResponse.json(profile);

@@ -20,6 +20,12 @@ import { Modal } from "@/components/ui/Modal";
 import type { MusicTrack } from "@/lib/player";
 import { musicSharePayload, SECRET_MUSIC_REFUSE } from "@/components/music/send-music";
 import { Artwork } from "./MiniPlayerBar";
+import {
+  CassetteTapeIcon,
+  GiftEnvelopeIcon,
+  ScissorsClipIcon,
+  VinylDiscIcon,
+} from "@/components/ui/AppIcons";
 
 /**
  * "Share track to…" — pick chats and POST type:"music" messages through the
@@ -53,6 +59,16 @@ export function ShareTrackToChat({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState(false);
+
+  // #2 Shareable 15–30s Hook Snippet state
+  const [useSnippet, setUseSnippet] = useState(false);
+  const [snippetStartSec, setSnippetStartSec] = useState(30);
+  const [snippetLenSec, setSnippetLenSec] = useState(20);
+
+  // #14 Unwrappable Song Dedication Card state
+  const [useDedication, setUseDedication] = useState(false);
+  const [dedicationStyle, setDedicationStyle] = useState<"vinyl" | "cassette" | "gift">("vinyl");
+  const [dedicationNote, setDedicationNote] = useState("");
 
   const q = query.trim().toLowerCase();
 
@@ -100,7 +116,23 @@ export function ShareTrackToChat({
     }
     const chatIds = [...selected];
     setPending(true);
-    const body = musicSharePayload(track, { listenInvite });
+    const body = musicSharePayload(track, {
+      listenInvite,
+      ...(useSnippet && !listenInvite
+        ? {
+            clipStartMs: snippetStartSec * 1000,
+            clipEndMs: (snippetStartSec + snippetLenSec) * 1000,
+          }
+        : {}),
+      ...(useDedication && !listenInvite && dedicationNote.trim()
+        ? {
+            dedication: {
+              note: dedicationNote.trim(),
+              style: dedicationStyle,
+            },
+          }
+        : {}),
+    });
     let ok = 0;
     const delivered: string[] = [];
     let lastError = "";
@@ -177,6 +209,106 @@ export function ShareTrackToChat({
           </p>
         ) : (
           <>
+            {/* #2 Hook Snippet & #14 Unwrappable Dedication Options */}
+            {!listenInvite && (
+              <div className="space-y-2 rounded-xl border border-line bg-inset/35 p-2.5">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setUseSnippet((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+                      useSnippet
+                        ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                        : "border-line bg-panel text-mist hover:text-ink"
+                    }`}
+                  >
+                    <ScissorsClipIcon size={12} />
+                    <span>{useSnippet ? `Hook Snippet (${snippetLenSec}s)` : "Share 20s Hook Snippet"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUseDedication((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+                      useDedication
+                        ? "border-fuchsia-400 bg-fuchsia-500/20 text-fuchsia-200"
+                        : "border-line bg-panel text-mist hover:text-ink"
+                    }`}
+                  >
+                    <GiftEnvelopeIcon size={12} />
+                    <span>{useDedication ? "Dedication Wrapped" : "Wrap as Dedication"}</span>
+                  </button>
+                </div>
+
+                {useSnippet && (
+                  <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+                    <label className="text-mist">
+                      Start: <strong>{snippetStartSec}s</strong>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(15, Math.floor((track.durationMs || 180_000) / 1000) - 20)}
+                        value={snippetStartSec}
+                        onChange={(e) => setSnippetStartSec(Number(e.target.value))}
+                        className="mt-1 w-full accent-amber-400"
+                      />
+                    </label>
+                    <label className="text-mist">
+                      Length: <strong>{snippetLenSec}s</strong>
+                      <input
+                        type="range"
+                        min={15}
+                        max={30}
+                        step={5}
+                        value={snippetLenSec}
+                        onChange={(e) => setSnippetLenSec(Number(e.target.value))}
+                        className="mt-1 w-full accent-amber-400"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {useDedication && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex gap-1.5">
+                      {(
+                        [
+                          ["vinyl", "Vinyl Sleeve"],
+                          ["cassette", "Retro Cassette"],
+                          ["gift", "Gift Note"],
+                        ] as const
+                      ).map(([id, lbl]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setDedicationStyle(id)}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                            dedicationStyle === id
+                              ? "border-fuchsia-400 bg-fuchsia-500/20 text-fuchsia-200"
+                              : "border-line bg-panel text-mist"
+                          }`}
+                        >
+                          {id === "vinyl" ? (
+                            <VinylDiscIcon size={12} />
+                          ) : id === "cassette" ? (
+                            <CassetteTapeIcon size={12} />
+                          ) : (
+                            <GiftEnvelopeIcon size={12} />
+                          )}
+                          <span>{lbl}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      value={dedicationNote}
+                      onChange={(e) => setDedicationNote(e.target.value.slice(0, 240))}
+                      placeholder="Write a personal dedication note (unwraps on tap!)…"
+                      className="mc-input w-full !py-1.5 text-xs"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
             <input
               type="search"
               value={query}

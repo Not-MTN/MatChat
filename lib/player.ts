@@ -34,6 +34,14 @@ export type MusicTrack = {
   sourceUrl?: string;
   license?: string;
   attribution?: string;
+  bpm?: number;
+  musicalKey?: string;
+  mood?: string;
+  canvasUrl?: string;
+  chorusStartMs?: number;
+  waveformPeaks?: number[];
+  clipStartMs?: number;
+  clipStopAtMs?: number;
 };
 
 export type PlayerStatus = "idle" | "loading" | "playing" | "paused" | "error";
@@ -628,12 +636,32 @@ function getAudio(): HTMLAudioElement {
     positionMs = Math.max(0, (el.currentTime || 0) * 1000);
     const d = el.duration;
     if (Number.isFinite(d) && d > 0) durationMs = d * 1000;
-    const xfade = getDspState().crossfadeSec;
-    if (xfade > 0 && durationMs > 8000 && !getDspState().sleepTimerEndsAt) {
+
+    // Snippet / Hook Card auto-stop boundary
+    if (
+      current?.clipStopAtMs &&
+      current.clipStopAtMs > 0 &&
+      positionMs >= current.clipStopAtMs &&
+      status === "playing"
+    ) {
+      current = { ...current, clipStopAtMs: undefined };
+      pause();
+      return;
+    }
+
+    const dsp = getDspState();
+    const xfade = dsp.crossfadeSec;
+    if (xfade > 0 && durationMs > 8000 && !dsp.sleepTimerEndsAt) {
       const xfadeMs = xfade * 1000;
       const remaining = durationMs - positionMs;
       if (remaining > 0 && remaining < xfadeMs) {
         setCrossfadeRamp(Math.max(0.08, remaining / xfadeMs));
+        // DJ Automix: trim trailing silence and seamlessly drop into the next queued track
+        if (dsp.djAutomix && remaining < 1500 && queue.length > 1 && status === "playing") {
+          setCrossfadeRamp(1);
+          void next();
+          return;
+        }
       } else if (positionMs < Math.min(1800, xfadeMs * 0.45)) {
         setCrossfadeRamp(Math.min(1, 0.2 + positionMs / Math.min(1800, xfadeMs * 0.45)));
       } else {

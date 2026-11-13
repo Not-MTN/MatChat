@@ -40,6 +40,7 @@ import { EditHistoryModal } from "@/components/chat/EditHistoryModal";
 import { DraftAttachmentChips } from "@/components/chat/DraftAttachmentChips";
 import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
 import { ComposerQuote } from "./ComposerQuote";
+import { encodeMessageWithEffect, type MessageSendEffectId } from "@/lib/chat-themes";
 import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
 import { ChatHeader, headerSubtitle } from "./ChatHeader";
@@ -50,6 +51,7 @@ import { ChatSearchPanel, useChatSearchPanel } from "./ChatSearchPanel";
 import { useJumpRequest } from "./use-jump-request";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
+import { FlagReportIcon } from "@/components/ui/AppIcons";
 import { MusicShareSheet } from "@/components/music/MusicShareSheet";
 import { useComposerMediaSend } from "./use-composer-media-send";
 import { useMessageSelection } from "./use-message-selection";
@@ -295,15 +297,16 @@ export function ChatWindow({
   const isGroupish = chat?.type === "group" || chat?.type === "channel";
   const isChannel = chat?.type === "channel";
   const isSecret = chat?.type === "secret";
-  /*
-   * A secret chat with a name is a secret GROUP (direct chats carry their title in
-   * `peer` and leave `name` null). The send path needs to know which, because the
-   * two fail differently when there is no key yet: a direct chat is waiting on the
-   * other person, a group is waiting on this device to receive one — and telling
-   * somebody in a five-person group to wait for "the other person" is wrong and
-   * unactionable.
-   */
+  // Secret group chats carry `name` (direct secret chats leave `name` null).
   const isSecretGroup = isSecret && chat?.name !== null && chat?.name !== undefined;
+  useEffect(() => {
+    const onOpenStartGame = (e: Event) => {
+      const detail = (e as CustomEvent<{ chatId?: string }>).detail;
+      if (!detail?.chatId || detail.chatId === chatId) setGameOpen(true);
+    };
+    window.addEventListener("matchat:open-start-game", onOpenStartGame);
+    return () => window.removeEventListener("matchat:open-start-game", onOpenStartGame);
+  }, [chatId]);
   const secretReady = useSecretChatSession(chatId, isSecret);
   const { data: groupDetail } = useGroupDetail(isChannel ? null : isGroupish ? chatId : null);
   // Channels have their own detail endpoint; the groups one 404s for them.
@@ -605,19 +608,12 @@ export function ChatWindow({
     [toggleMoreFor]
   );
 
-  /**
-   * The idempotency key for the text send currently in flight (or the one that
-   * just failed).
-   *
-   * Reused when the EXACT text that failed is submitted again — that is a retry,
-   * and a retry must not be able to produce two messages. Cleared on success,
-   * because a second "hi" after the first one landed is a new message and the
-   * server would otherwise treat it as a replay of the old one and drop it.
-   */
+  /** Idempotency key for in-flight/retried text sends; cleared on success. */
   const sendAttempt = useRef<{ content: string; key: string; failed: boolean } | null>(null);
 
-  const submit = () => {
-    const content = draft.trim();
+  const submit = (effectOverride?: MessageSendEffectId) => {
+    const rawContent = draft.trim();
+    const content = effectOverride && rawContent ? encodeMessageWithEffect(rawContent, effectOverride) : rawContent;
     const attachments = draftAttachments;
     // A send needs text or a staged attachment; the two travel together as one
     // message, so a photo album with a caption is a single undo window.
@@ -805,10 +801,13 @@ export function ChatWindow({
   // of every memoized bubble, and keyed on the object it re-rendered the whole
   // thread per keystroke.
   const toggleReactionMutate = toggleReaction.mutate;
-  const reactToMessage = useCallback((messageId: string, emoji: string) => {
-    toggleReactionMutate({ messageId, emoji });
-    closeAllPopovers();
-  }, [toggleReactionMutate, closeAllPopovers]);
+  const reactToMessage = useCallback(
+    (messageId: string, emoji: string, isSuper?: boolean) => {
+      toggleReactionMutate({ messageId, emoji, isSuper });
+      closeAllPopovers();
+    },
+    [toggleReactionMutate, closeAllPopovers]
+  );
 
   const togglePin = (messageId: string) => {
     const target = messages.find((m) => m.id === messageId);
@@ -1418,11 +1417,12 @@ export function ChatWindow({
         closeOnScrollEls={[scrollRef]}
         alignX={reactionAlign}
         preferY="auto"
-        width={340}
+        width={392}
         zIndex={70}
       >
         <EmojiPickerPanel
           onPick={(char) => reactionFor && reactToMessage(reactionFor, char)}
+          onPickSuper={(char) => reactionFor && reactToMessage(reactionFor, char, true)}
           quick={QUICK_REACTIONS}
           recentKind="reaction"
           bodyHeight="min(52vh, 420px)"
@@ -1510,7 +1510,7 @@ export function ChatWindow({
                 </MenuItem>
               )}
               {!moreMsgDeleted && !moreMessage.timedSeconds && !moreMessage.pending && moreMessage.senderId !== currentUserId && (
-                <MenuItem icon={<span aria-hidden="true">⚑</span>} danger onClick={() => {
+                <MenuItem icon={<FlagReportIcon size={15} />} danger onClick={() => {
                   setReportMessage({ id: moreMessage.id, chatId });
                   closeAllPopovers();
                 }}><Trans text={"Report message"} /></MenuItem>
@@ -1741,7 +1741,7 @@ export function ChatWindow({
           triggerRef={emojiBtnRef}
           alignX="start"
           preferY="above"
-          width={344}
+          width={416}
           zIndex={65}
         >
           <EmojiPickerPanel
@@ -1969,7 +1969,8 @@ export function ChatWindow({
             onToggleEmoji={toggleEmoji}
             emojiDisabled={sendingMedia || !!recording || !!pendingMode}
             hasContent={!!draft.trim() || draftAttachments.length > 0}
-            onSend={submit}
+            onSend={() => submit()}
+            onSendWithEffect={(fx) => submit(fx)}
             sendDisabled={sendMessage.isPending || editMessage.isPending}
             editing={!!editing}
             recording={!!recording}

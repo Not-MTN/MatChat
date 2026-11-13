@@ -344,6 +344,13 @@
       "when": 1794512884866,
       "tag": "0048_platform_v3_all_upgrades",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1794525097039,
+      "tag": "0049_profile_emojis_music_v4",
+      "breakpoints": true
     }
   ]
 }

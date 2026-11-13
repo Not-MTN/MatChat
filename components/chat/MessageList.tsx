@@ -23,11 +23,26 @@ import { ReadByPanel } from "./ReadByPanel";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfileCard } from "@/components/profile/ProfileCardProvider";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
+import { BoltZapIcon, SparklePrismIcon } from "@/components/ui/AppIcons";
+import { extractMessageEffect } from "@/lib/chat-themes";
 import { MessageAttachments } from "./MessageMedia";
 import { MusicCard } from "@/components/music/MusicCard";
 import { gameRefFromMessage, musicFromMessage, musicLabel, pollRefFromMessage } from "@/lib/chat-format";
 import { PollBubble } from "./PollBubble";
 import { GameCard } from "@/components/games/GameCard";
+import { computeDisplayNameStyle } from "@/lib/discord-profile";
+import {
+  parseJumboMessage,
+  resolveCustomEmoji,
+  splitCustomEmojis,
+  type CustomEmojiDef,
+} from "@/lib/premium-emojis";
+import {
+  AddPackPopover,
+  CustomEmojiInline,
+  EmojiStatusBadge,
+  InteractiveBurst,
+} from "./CustomEmoji";
 import {
   Check,
   CheckMini,
@@ -101,7 +116,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   onToggleSelect: (messageId: string) => void;
   onToggleReactionPicker: (messageId: string) => void;
   onToggleMoreMenu: (messageId: string) => void;
-  onReact: (messageId: string, emoji: string) => void;
+  onReact: (messageId: string, emoji: string, isSuper?: boolean) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetryMessage: (messageId: string) => void;
   /**
@@ -234,6 +249,8 @@ export const MessageGroup = React.memo(function MessageGroup({
                         label={group ? m.senderName || `@${m.senderUsername ?? "?"}` : avatarLabel ?? "?"}
                         src={senderImage}
                         size={avatarSize}
+                        decoration={m.senderDecoration}
+                        shape={m.senderProfileStyle?.avatarShape}
                       />
                     </button>
                   ) : null}
@@ -436,7 +453,7 @@ export const Bubble = React.memo(function Bubble({
   moreActive: boolean;
   onToggleReactionPicker: (messageId: string) => void;
   onToggleMoreMenu: (messageId: string) => void;
-  onReact: (messageId: string, emoji: string) => void;
+  onReact: (messageId: string, emoji: string, isSuper?: boolean) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetry: (messageId: string) => void;
   /** False hides the hover action cluster; see MessageGroup's prop of the same name. */
@@ -624,14 +641,30 @@ export const Bubble = React.memo(function Bubble({
           : "photo";
 
 
+  const [inkRevealed, setInkRevealed] = useState(false);
+  const [fxReplayKey, setFxReplayKey] = useState(0);
+  const parsedFx = extractMessageEffect(message.content);
+  const effectiveContent = message.content ? parsedFx.cleanText : message.content;
+  const fxBubbleClass =
+    parsedFx.effect === "slam"
+      ? "msg-fx-slam"
+      : parsedFx.effect === "loud"
+        ? "msg-fx-loud"
+        : parsedFx.effect === "gentle"
+          ? "msg-fx-gentle"
+          : parsedFx.effect === "laser"
+            ? "msg-fx-laser"
+            : "";
+
   const bubble = (
     <div
+      key={fxReplayKey > 0 ? `${message.id}-fx-${fxReplayKey}` : undefined}
       data-bubble={message.id}
       dir="auto"
       className={
         stickerOnly
           ? "sticker-bubble relative min-w-0 px-0 py-0"
-          : `${mine ? "bubble-out" : "bubble-in"} relative min-w-0 px-3 py-1.5 shadow-sm`
+          : `${mine ? "bubble-out" : "bubble-in"} ${fxBubbleClass} relative min-w-0 px-3 py-1.5 shadow-sm`
       }
       style={stickerOnly ? undefined : radius}
     >
@@ -672,10 +705,12 @@ export const Bubble = React.memo(function Bubble({
               e.stopPropagation();
               openPopout(message.senderId, e.currentTarget);
             }}
+            style={computeDisplayNameStyle(message.senderProfileStyle)}
             className="truncate hover:underline focus:outline-none"
           >
             {senderName}
           </button>
+          <EmojiStatusBadge emojiStatus={message.senderEmojiStatus} size={13} />
           <OfficialMark id={message.senderId} size={12} />
         </div>
       )}
@@ -735,7 +770,9 @@ export const Bubble = React.memo(function Bubble({
         </div>
       ) : stickerOnly ? (
         <div className="relative">
-          <MessageAttachments attachments={message.attachments} mine={mine} caption={null} />
+          <InteractiveBurst emoji="🎉">
+            <MessageAttachments attachments={message.attachments} mine={mine} caption={null} />
+          </InteractiveBurst>
           <span className="sticker-time pointer-events-none absolute -bottom-0.5 end-0 inline-flex select-none items-center gap-1 rounded-full bg-black/45 px-1.5 py-0.5 text-[10px] font-medium leading-none tracking-wide text-white/90 backdrop-blur-sm">
             <ClockText iso={createdAt} />
             {mine && <DeliveryMark status={status} onRetry={handleRetry} onTap={readByTap} />}
@@ -881,52 +918,170 @@ export const Bubble = React.memo(function Bubble({
             pill — the paragraph is `pre-wrap`, so a stray newline in the JSX
             would become a real one and push the pill down.
           */}
-          <p dir="auto" className={`mc-chat-text msg-text whitespace-pre-wrap break-words leading-snug ${deleted ? "italic opacity-70" : ""}`}>
-            {deleted ? "" : message.content ? (
-              <MessageText
-                text={message.content}
-                memberUsernames={memberUsernames}
-                onMention={onMention}
-                onHashtag={onHashtag}
-              />
-            ) : message.secretLocked ? (
-              <span
-                data-secret-locked
-                className="italic opacity-75"
-                title="This message was encrypted for another device, or for keys this device no longer has."
-              >
-                {SECRET_LOCKED_LABEL}
-              </span>
-            ) : null}
-            <TimeRow
-              inline
-              mine={mine}
-              createdAt={createdAt}
-              editedAt={deleted ? null : editedAt}
-              status={status}
-              showMark={!deleted}
-              onRetry={handleRetry}
-              onTap={readByTap}
-              viewCount={message.viewCount ?? null}
-            />
-          </p>
-          {!deleted && !secret && message.content ? <LinkPreviewCards text={message.content} /> : null}
+          {(() => {
+            const jumbo =
+              !deleted && !message.secretLocked && !parsedFx.effect && effectiveContent
+                ? parseJumboMessage(effectiveContent)
+                : { isJumbo: false, items: [] };
+            if (jumbo.isJumbo) {
+              const sizeClass =
+                jumbo.items.length === 1
+                  ? "text-5xl"
+                  : jumbo.items.length === 2
+                    ? "text-4xl"
+                    : "text-3xl";
+              const customPx = jumbo.items.length === 1 ? 54 : jumbo.items.length === 2 ? 42 : 34;
+              return (
+                <div className="flex flex-col items-end gap-0.5 py-0.5">
+                  <div className="flex items-center gap-1.5 leading-none">
+                    {jumbo.items.map((item, jIdx) => (
+                      <JumboEmojiItem
+                        key={jIdx}
+                        token={item.kind === "custom" ? `:${item.value}:` : item.value}
+                        isCustom={item.kind === "custom"}
+                        shortcode={item.value}
+                        sizeClass={sizeClass}
+                        customPx={customPx}
+                      />
+                    ))}
+                  </div>
+                  <TimeRow
+                    mine={mine}
+                    createdAt={createdAt}
+                    editedAt={editedAt}
+                    status={status}
+                    showMark={!deleted}
+                    onRetry={handleRetry}
+                    onTap={readByTap}
+                    viewCount={message.viewCount ?? null}
+                  />
+                </div>
+              );
+            }
+            if (!deleted && parsedFx.effect === "ink" && !inkRevealed) {
+              return (
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => setInkRevealed(true)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold transition ${
+                      mine
+                        ? "bg-white/15 text-white hover:bg-white/25"
+                        : "bg-violet-500/15 text-violet-300 hover:bg-violet-500/25"
+                    }`}
+                  >
+                    <SparklePrismIcon size={13} />
+                    <span>Invisible Ink · Tap to reveal</span>
+                  </button>
+                  <div className="flex justify-end">
+                    <TimeRow
+                      mine={mine}
+                      createdAt={createdAt}
+                      editedAt={editedAt}
+                      status={status}
+                      showMark={!deleted}
+                      onRetry={handleRetry}
+                      onTap={readByTap}
+                      viewCount={message.viewCount ?? null}
+                    />
+                  </div>
+                </div>
+              );
+            }
+            return (
+              <>
+                {!deleted && parsedFx.effect && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (parsedFx.effect === "ink") setInkRevealed(false);
+                      else setFxReplayKey((k) => k + 1);
+                    }}
+                    className={`mb-1 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${
+                      mine ? "bg-white/20 text-white" : "bg-accent/15 text-accent"
+                    }`}
+                  >
+                    <SparklePrismIcon size={10} />
+                    <span>{parsedFx.effect}</span>
+                  </button>
+                )}
+                <p
+                  dir="auto"
+                  className={`mc-chat-text msg-text whitespace-pre-wrap break-words leading-snug ${
+                    deleted ? "italic opacity-70" : ""
+                  } ${
+                    !deleted && parsedFx.effect === "loud"
+                      ? "text-[16px] font-bold"
+                      : !deleted && parsedFx.effect === "gentle"
+                        ? "text-[13px] opacity-90"
+                        : ""
+                  }`}
+                >
+                  {deleted ? "" : effectiveContent ? (
+                    <MessageText
+                      text={effectiveContent}
+                      memberUsernames={memberUsernames}
+                      onMention={onMention}
+                      onHashtag={onHashtag}
+                    />
+                  ) : message.secretLocked ? (
+                    <span
+                      data-secret-locked
+                      className="italic opacity-75"
+                      title="This message was encrypted for another device, or for keys this device no longer has."
+                    >
+                      {SECRET_LOCKED_LABEL}
+                    </span>
+                  ) : null}
+                  <TimeRow
+                    inline
+                    mine={mine}
+                    createdAt={createdAt}
+                    editedAt={deleted ? null : editedAt}
+                    status={status}
+                    showMark={!deleted}
+                    onRetry={handleRetry}
+                    onTap={readByTap}
+                    viewCount={message.viewCount ?? null}
+                  />
+                </p>
+              </>
+            );
+          })()}
+          {!deleted && !secret && effectiveContent && !(parsedFx.effect === "ink" && !inkRevealed) ? (
+            <LinkPreviewCards text={effectiveContent} />
+          ) : null}
         </>
       )}
 
       {message.reactions.length > 0 && (
         <div className="clear-both mt-1.5 flex flex-wrap gap-1">
-          {message.reactions.map((r) => (
-            <button
-              key={r.emoji}
-              onClick={() => onReact(message.id, r.emoji)}
-              className={`reaction-pill mc-pop mc-press ${r.reactedByMe ? "mine" : ""}`}
-              aria-label={`React ${r.emoji}`}
-            >
-              <span className="emoji-text">{r.emoji}</span>
-              <span className="pill-count">{r.count}</span>
-            </button>
-          ))}
+          {message.reactions.map((r) => {
+            const customDef = resolveCustomEmoji(r.emoji);
+            return (
+              <button
+                key={r.emoji}
+                onClick={(e) => onReact(message.id, r.emoji, e.shiftKey)}
+                title={
+                  r.isSuper
+                    ? `Super Reaction ${r.emoji} (Shift+click for Super)`
+                    : `React ${r.emoji} (Shift+click for Super Reaction)`
+                }
+                className={`reaction-pill mc-pop mc-press ${r.reactedByMe ? "mine" : ""} ${
+                  r.isSuper ? "mc-super-pill" : ""
+                }`}
+                aria-label={`React ${r.emoji}`}
+              >
+                {r.isSuper && <BoltZapIcon size={11} className="text-amber-300" />}
+                {customDef ? (
+                  <CustomEmojiInline shortcode={customDef.shortcode} size={15} />
+                ) : (
+                  <span className="emoji-text">{r.emoji}</span>
+                )}
+                <span className="pill-count">{r.count}</span>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>
@@ -996,6 +1151,42 @@ export const Bubble = React.memo(function Bubble({
  * disagree. A mention is only clickable when that person is really in this
  * chat — otherwise "@someone" is just text, matching the server's rule.
  */
+function JumboEmojiItem({
+  token,
+  isCustom,
+  shortcode,
+  sizeClass,
+  customPx,
+}: {
+  token: string;
+  isCustom: boolean;
+  shortcode: string;
+  sizeClass: string;
+  customPx: number;
+}) {
+  const [packPreview, setPackPreview] = useState<CustomEmojiDef | null>(null);
+  return (
+    <>
+      <InteractiveBurst
+        emoji={token}
+        onInspectCustom={(def) => setPackPreview(def)}
+      >
+        {isCustom ? (
+          <CustomEmojiInline shortcode={shortcode} size={customPx} />
+        ) : (
+          <span className={sizeClass}>{token}</span>
+        )}
+      </InteractiveBurst>
+      {packPreview && (
+        <AddPackPopover
+          emoji={packPreview}
+          onClose={() => setPackPreview(null)}
+        />
+      )}
+    </>
+  );
+}
+
 export function MessageText({
   text,
   memberUsernames,
@@ -1007,19 +1198,37 @@ export function MessageText({
   onMention: (username: string) => void;
   onHashtag: (tag: string) => void;
 }) {
+  const [packPreview, setPackPreview] = useState<CustomEmojiDef | null>(null);
   const hasBlocks = text.includes("```") || /(?:^|\n)>\s/.test(text);
   const tokens = useMemo(
     () => (hasBlocks ? [] : tokenizeMessage(text)),
     [text, hasBlocks]
   );
-  if (!hasBlocks) {
-    return <>{renderEntities(tokens, { memberUsernames, onMention, onHashtag })}</>;
-  }
+  const onInspectCustomEmoji = useCallback((def: CustomEmojiDef) => {
+    setPackPreview(def);
+  }, []);
   return (
-    <RichBlockMessage
-      text={text}
-      ctx={{ memberUsernames, onMention, onHashtag }}
-    />
+    <>
+      {!hasBlocks ? (
+        renderEntities(tokens, {
+          memberUsernames,
+          onMention,
+          onHashtag,
+          onInspectCustomEmoji,
+        })
+      ) : (
+        <RichBlockMessage
+          text={text}
+          ctx={{ memberUsernames, onMention, onHashtag, onInspectCustomEmoji }}
+        />
+      )}
+      {packPreview && (
+        <AddPackPopover
+          emoji={packPreview}
+          onClose={() => setPackPreview(null)}
+        />
+      )}
+    </>
   );
 }
 
@@ -1136,6 +1345,7 @@ type RenderCtx = {
   memberUsernames: Set<string>;
   onMention: (username: string) => void;
   onHashtag: (tag: string) => void;
+  onInspectCustomEmoji?: (def: CustomEmojiDef) => void;
 };
 
 /** Render entity tokens, recursing into formatting spans' inner text. */
@@ -1206,7 +1416,26 @@ function renderEntities(tokens: ReturnType<typeof tokenizeMessage>, ctx: RenderC
     if (token.kind === "spoiler") {
       return <Spoiler key={i} inner={token.inner} ctx={ctx} />;
     }
-    return <React.Fragment key={i}>{token.value}</React.Fragment>;
+    const parts = splitCustomEmojis(token.value);
+    if (parts.length === 1 && parts[0]?.kind === "text") {
+      return <React.Fragment key={i}>{token.value}</React.Fragment>;
+    }
+    return (
+      <React.Fragment key={i}>
+        {parts.map((p, pIdx) =>
+          p.kind === "emoji" ? (
+            <CustomEmojiInline
+              key={pIdx}
+              shortcode={p.emoji.shortcode}
+              size={19}
+              onInspect={ctx.onInspectCustomEmoji}
+            />
+          ) : (
+            <React.Fragment key={pIdx}>{p.value}</React.Fragment>
+          )
+        )}
+      </React.Fragment>
+    );
   });
 }
 

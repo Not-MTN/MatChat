@@ -26,6 +26,7 @@ import {
   chatInvites,
   chatParticipants,
   drafts,
+  groupMemberProfiles,
   messageViews,
   messageEdits,
   contacts,
@@ -133,7 +134,7 @@ import {
   resolveActiveCustomStatus,
   resolveEffectivePresence,
 } from "@/lib/discord-profile-queries";
-import { normalizePresenceMode } from "@/lib/discord-profile";
+import { normalizePresenceMode, parseProfileStyle } from "@/lib/discord-profile";
 
 // Profile "identity" fields shared by the self + others' profile readers so the
 // selects stay consistent in one place.
@@ -147,6 +148,8 @@ const profileIdentitySelect = {
   themePrimary: users.themePrimary,
   themeAccent: users.themeAccent,
   avatarDecoration: users.avatarDecoration,
+  profileStyle: users.profileStyle,
+  emojiStatus: users.emojiStatus,
   anthemTrack: users.anthemTrack,
   pinnedPlaylistId: users.pinnedPlaylistId,
   activeListening: users.activeListening,
@@ -265,6 +268,10 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         statusExpiresAt: users.statusExpiresAt,
         presenceStatus: users.presenceStatus,
         avatarDecoration: users.avatarDecoration,
+        emojiStatus: users.emojiStatus,
+        themePrimary: users.themePrimary,
+        themeAccent: users.themeAccent,
+        profileStyle: users.profileStyle,
         isOnline: users.isOnline,
         lastSeen: users.lastSeen,
         privacySettings: users.privacySettings,
@@ -299,6 +306,10 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
         isOnline: eff.isOnline,
         presence: eff.presence,
         avatarDecoration: showPhoto ? p.avatarDecoration : null,
+        emojiStatus: p.emojiStatus,
+        themePrimary: p.themePrimary,
+        themeAccent: p.themeAccent,
+        profileStyle: parseProfileStyle(p.profileStyle),
         status: activeStatus.status,
         statusEmoji: activeStatus.statusEmoji,
         lastSeen: revealed ? p.lastSeen?.toISOString() ?? null : null,
@@ -795,7 +806,8 @@ export async function userExists(db: Db, userId: string): Promise<boolean> {
 export async function getUserProfileForViewer(
   db: Db,
   userId: string,
-  viewerId: string
+  viewerId: string,
+  chatId?: string | null
 ): Promise<ProfileSummary | null> {
   const [row] = await db
     .select({
@@ -843,6 +855,11 @@ export async function getUserProfileForViewer(
     fieldVisible(privacy, key, { isSelf, isContact: contact, blockedBy }, fallback);
 
   const showPhoto = show("photo");
+  const parsedStyle = parseProfileStyle(row.profileStyle);
+  const vis = parsedStyle.sectionVisibility ?? {};
+  const canSeeSection = (scope?: "everyone" | "contacts") =>
+    isSelf || (!blockedBy && (scope !== "contacts" || contact));
+
   const personalChannel = await resolvePersonalChannel(db, row.personalChannelId);
   const effPresence = resolveEffectivePresence({
     presenceStatus: row.presenceStatus,
@@ -850,19 +867,35 @@ export async function getUserProfileForViewer(
     revealed,
     isSelf,
   });
-  const activeStatus = blockedBy
-    ? { status: null, statusEmoji: null, statusExpiresAt: null }
-    : resolveActiveCustomStatus(row);
+  const activeStatus =
+    blockedBy || !canSeeSection(vis.status)
+      ? { status: null, statusEmoji: null, statusExpiresAt: null }
+      : resolveActiveCustomStatus(row);
   const extras = await loadDiscordProfileExtras(db, row.id, viewerId, {
     isSelf,
-    includeActivities: revealed,
+    includeActivities: revealed && canSeeSection(vis.activity),
     blockedBy,
     hasCustomStyle: hasCustomProfileStyle(row),
     hasPersonalChannel: Boolean(personalChannel),
     activeListeningRaw: row.activeListening,
     anthemTrackRaw: row.anthemTrack,
     pinnedPlaylistId: row.pinnedPlaylistId,
+    chatId: chatId ?? null,
+    guestbookEnabled: parsedStyle.guestbookEnabled !== false,
   });
+
+  // Strip savedLooks from other people's wire profile (saved presets are personal)
+  const publicStyle = blockedBy
+    ? null
+    : (() => {
+        const clone = { ...parsedStyle };
+        if (!isSelf) delete clone.savedLooks;
+        if (!canSeeSection(vis.localTime)) {
+          clone.showLocalTime = false;
+          clone.timeZone = null;
+        }
+        return clone;
+      })();
 
   return {
     id: row.id,
@@ -875,6 +908,12 @@ export async function getUserProfileForViewer(
     themePrimary: blockedBy ? null : row.themePrimary,
     themeAccent: blockedBy ? null : row.themeAccent,
     avatarDecoration: showPhoto ? row.avatarDecoration : null,
+    emojiStatus: blockedBy ? null : row.emojiStatus,
+    profileStyle: publicStyle,
+    quietHoursActive: canSeeSection(vis.localTime) ? extras.quietHoursActive : false,
+    isContactOfTarget: contact,
+    guestbookEntries: extras.guestbookEntries,
+    groupProfile: extras.groupProfile,
     bio: show("bio") ? row.bio : null,
     status: activeStatus.status,
     statusEmoji: activeStatus.statusEmoji,
@@ -884,8 +923,8 @@ export async function getUserProfileForViewer(
     badges: extras.badges,
     activities: extras.activities,
     viewerNote: extras.viewerNote,
-    mutualGroupsCount: extras.mutualGroupsCount,
-    mutualContactsCount: extras.mutualContactsCount,
+    mutualGroupsCount: canSeeSection(vis.mutuals) ? extras.mutualGroupsCount : 0,
+    mutualContactsCount: canSeeSection(vis.mutuals) ? extras.mutualContactsCount : 0,
     anthemTrack: extras.anthemTrack,
     pinnedPlaylistId: blockedBy ? null : row.pinnedPlaylistId,
     pinnedPlaylist: extras.pinnedPlaylist,
@@ -993,6 +1032,10 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     themePrimary: row.themePrimary,
     themeAccent: row.themeAccent,
     avatarDecoration: row.avatarDecoration,
+    emojiStatus: row.emojiStatus,
+    profileStyle: parseProfileStyle(row.profileStyle),
+    quietHoursActive: extras.quietHoursActive,
+    guestbookEntries: extras.guestbookEntries,
     bio: row.bio,
     status: activeStatus.status,
     statusEmoji: activeStatus.statusEmoji,
@@ -1131,6 +1174,8 @@ export async function updateProfile(
     themePrimary?: string | null;
     themeAccent?: string | null;
     avatarDecoration?: string | null;
+    emojiStatus?: string | null;
+    profileStyle?: unknown;
     anthemTrack?: unknown;
     pinnedPlaylistId?: string | null;
     presenceStatus?: string;
@@ -2045,6 +2090,9 @@ const messageSelect = {
   senderUsername: users.username,
   senderName: users.name,
   senderImage: users.image,
+  senderEmojiStatus: users.emojiStatus,
+  senderProfileStyle: users.profileStyle,
+  senderDecoration: users.avatarDecoration,
   // Lets hydrateMessages tell a broadcast from a conversation without paying
   // for another round trip; stripped before the row reaches the client.
   chatType: chats.type,
@@ -2081,6 +2129,9 @@ type RawMessageRow = {
   senderUsername: string | null;
   senderName: string | null;
   senderImage: string | null;
+  senderEmojiStatus?: string | null;
+  senderProfileStyle?: unknown;
+  senderDecoration?: string | null;
 };
 
 type RawReplyPreview = {
@@ -2164,11 +2215,12 @@ function toMessageRow(
   // The idempotency key is a claim about the SENDER's own attempt. Nobody else
   // can do anything with it, so it is withheld rather than broadcast: `undefined`
   // drops out of the JSON entirely, so other participants do not even see a null.
-  const { clientKey } = rest;
+  const { clientKey, senderProfileStyle: rawSenderStyle } = rest;
   delete rest.clientKey;
   const forSender = opts.viewerId !== undefined && opts.viewerId === m.senderId;
   return {
     ...rest,
+    senderProfileStyle: rawSenderStyle ? parseProfileStyle(rawSenderStyle) : null,
     ...(forSender ? { clientKey: clientKey ?? null } : {}),
     replyTo: opts.replyTo
       ? {
@@ -2202,16 +2254,27 @@ async function hydrateMessages(
 
   const messageIds = rows.map((r) => r.id);
   const reactionRows = await db
-    .select({ messageId: reactions.messageId, userId: reactions.userId, emoji: reactions.emoji })
+    .select({
+      messageId: reactions.messageId,
+      userId: reactions.userId,
+      emoji: reactions.emoji,
+      isSuper: reactions.isSuper,
+    })
     .from(reactions)
     .where(inArray(reactions.messageId, messageIds));
 
-  const reactionMap = new Map<string, Map<string, { count: number; reactedByMe: boolean }>>();
+  const reactionMap = new Map<
+    string,
+    Map<string, { count: number; reactedByMe: boolean; isSuper?: boolean }>
+  >();
   for (const r of reactionRows) {
-    const byEmoji = reactionMap.get(r.messageId) ?? new Map<string, { count: number; reactedByMe: boolean }>();
+    const byEmoji =
+      reactionMap.get(r.messageId) ??
+      new Map<string, { count: number; reactedByMe: boolean; isSuper?: boolean }>();
     const item = byEmoji.get(r.emoji) ?? { count: 0, reactedByMe: false };
     item.count += 1;
     if (r.userId === currentUserId) item.reactedByMe = true;
+    if (r.isSuper) item.isSuper = true;
     byEmoji.set(r.emoji, item);
     reactionMap.set(r.messageId, byEmoji);
   }
@@ -3392,22 +3455,27 @@ export async function toggleReaction(
   db: Db,
   messageId: string,
   userId: string,
-  emoji: string
+  emoji: string,
+  isSuper = false
 ): Promise<MessageRow | null> {
   const existing = await getMessageForUser(db, messageId, userId);
   if (!existing || existing.deletedAt) return null;
   if (!(await mayInteractWithChat(db, existing.chatId, userId))) return null;
 
   const [current] = await db
-    .select({ id: reactions.id })
+    .select({ id: reactions.id, isSuper: reactions.isSuper })
     .from(reactions)
     .where(and(eq(reactions.messageId, messageId), eq(reactions.userId, userId), eq(reactions.emoji, emoji)))
     .limit(1);
 
   if (current) {
-    await db.delete(reactions).where(eq(reactions.id, current.id));
+    if (isSuper && !current.isSuper) {
+      await db.update(reactions).set({ isSuper: true }).where(eq(reactions.id, current.id));
+    } else {
+      await db.delete(reactions).where(eq(reactions.id, current.id));
+    }
   } else {
-    await db.insert(reactions).values({ messageId, userId, emoji });
+    await db.insert(reactions).values({ messageId, userId, emoji, isSuper });
   }
 
   return getMessageForUser(db, messageId, userId);
@@ -3832,32 +3900,55 @@ export async function getGroupDetail(
     .limit(1);
   if (!chat) return null;
 
-  const memberRows = await db
-    .select({
-      userId: chatParticipants.userId,
-      username: users.username,
-      name: users.name,
-      displayName: users.displayName,
-      image: users.image,
-      bio: users.bio,
-      role: chatParticipants.role,
-      joinedAt: chatParticipants.joinedAt,
-    })
-    .from(chatParticipants)
-    .innerJoin(users, eq(users.id, chatParticipants.userId))
-    .where(eq(chatParticipants.chatId, chatId));
+  const [memberRows, groupProfileRows] = await Promise.all([
+    db
+      .select({
+        userId: chatParticipants.userId,
+        username: users.username,
+        name: users.name,
+        displayName: users.displayName,
+        image: users.image,
+        bio: users.bio,
+        avatarDecoration: users.avatarDecoration,
+        emojiStatus: users.emojiStatus,
+        themePrimary: users.themePrimary,
+        themeAccent: users.themeAccent,
+        profileStyle: users.profileStyle,
+        role: chatParticipants.role,
+        joinedAt: chatParticipants.joinedAt,
+      })
+      .from(chatParticipants)
+      .innerJoin(users, eq(users.id, chatParticipants.userId))
+      .where(eq(chatParticipants.chatId, chatId)),
+    db
+      .select()
+      .from(groupMemberProfiles)
+      .where(eq(groupMemberProfiles.chatId, chatId)),
+  ]);
+
+  const overrideByUser = new Map(groupProfileRows.map((p) => [p.userId, p]));
 
   const members: GroupMember[] = memberRows
-    .map((m) => ({
-      userId: m.userId,
-      username: m.username,
-      name: m.name,
-      displayName: m.displayName,
-      image: m.image,
-      bio: m.bio,
-      role: toRole(m.role),
-      joinedAt: m.joinedAt.toISOString(),
-    }))
+    .map((m) => {
+      const ov = overrideByUser.get(m.userId);
+      return {
+        userId: m.userId,
+        username: m.username,
+        name: m.name,
+        displayName: m.displayName,
+        image: m.image,
+        bio: ov?.bio || m.bio,
+        avatarDecoration: m.avatarDecoration,
+        emojiStatus: m.emojiStatus,
+        themePrimary: m.themePrimary,
+        themeAccent: m.themeAccent,
+        profileStyle: parseProfileStyle(m.profileStyle),
+        groupNickname: ov?.nickname ?? null,
+        groupAvatar: ov?.avatarUrl ?? null,
+        role: toRole(m.role),
+        joinedAt: m.joinedAt.toISOString(),
+      };
+    })
     .sort((a, b) => {
       const rank = (r: GroupRole) => (r === "owner" ? 0 : r === "admin" ? 1 : 2);
       const d = rank(a.role) - rank(b.role);

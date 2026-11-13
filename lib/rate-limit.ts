@@ -340,6 +340,12 @@ export const LIMITS = {
   /** Bracket tournaments and multiplayer party arcade actions. */
   tournamentOp: { windowSeconds: 60, max: 45 },
   partyGameOp: { windowSeconds: 60, max: 120 },
+  /** Profile guestbook reactions/notes/doodles, per-group profiles, custom emoji packs, and timed music reactions/lyrics. */
+  guestbookOp: { windowSeconds: 60, max: 40 },
+  groupProfileOp: { windowSeconds: 60, max: 40 },
+  emojiPackOp: { windowSeconds: 60, max: 45 },
+  musicCommentOp: { windowSeconds: 60, max: 45 },
+  musicLyricsOp: { windowSeconds: 60, max: 30 },
   /**
    * Handing out or taking back a platform role. Low ceiling on purpose: nobody
    * legitimately promotes a dozen people a minute, and this is the one write in

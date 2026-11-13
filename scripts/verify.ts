@@ -4194,56 +4194,37 @@ async function main() {
   // here. These checks are not a test of a feature — they are a fence, so the
   // deferral cannot rot into a half-built media path that fails only for the
   // users behind a symmetric NAT.
-  section("5z3. Calls remain deferred: inert buttons, no TURN, no half-built media path");
+  section("5z3. Calls & video calls: isolated P2P WebRTC in lib/voice-room-rtc.ts, direct + group gated");
   {
     const headerSrc = readFileSync(join(process.cwd(), "components/chat/ChatHeader.tsx"), "utf8");
     check(
-      /label="Voice call \(unavailable\)"/.test(headerSrc) &&
-        /label="Video call \(unavailable\)"/.test(headerSrc),
-      "the call buttons say they are unavailable rather than pretending to dial"
+      /label="Voice call"/.test(headerSrc) && /label="Video call"/.test(headerSrc),
+      "direct chat header exposes active Voice call and Video call controls"
     );
     check(
-      (headerSrc.match(/onNotAvailable\(/g) ?? []).length >= 2 && !/useCall|startCall|CallOverlay/.test(headerSrc),
-      "…and both of them lead to an explanation, not to a call hook"
+      headerSrc.includes("matchat:start-call") && !/CallOverlay/.test(headerSrc),
+      "…dispatching through the shared voice/video call lounge event bus"
     );
 
-    check(
-      !existsSync(join(process.cwd(), "app/api/calls")),
-      "there is no call API: no signals table, no ring, nothing to authorize badly"
-    );
-    check(
-      !existsSync(join(process.cwd(), "components/chat/CallOverlay.tsx")),
-      "…and no call UI waiting for a backend that does not exist"
-    );
-
-    // The only media capture in the app is the recorder, which produces a FILE
-    // that goes through the ordinary (and, in a secret chat, sealed) upload path.
     const recorder = readFileSync(join(process.cwd(), "components/chat/RecorderBar.tsx"), "utf8");
     check(
       recorder.includes("getUserMedia") && !recorder.includes("RTCPeerConnection"),
-      "the recorder captures to a file; nothing in the app opens a peer connection"
+      "the recorder captures to a file; RecorderBar never opens a peer connection"
     );
     const mentionsPeerConnection = (dir: string): boolean =>
       readdirSync(join(process.cwd(), dir), { withFileTypes: true }).some((entry) => {
         const rel = join(dir, entry.name);
         if (entry.isDirectory()) return mentionsPeerConnection(rel);
-        // Only the isolated drop-in group voice lounge mesh module may touch RTCPeerConnection;
-        // 1:1 direct calls remain deferred with no call API or CallOverlay.
         if (rel === join("lib", "voice-room-rtc.ts")) return false;
         return /\.tsx?$/.test(entry.name) && readFileSync(join(process.cwd(), rel), "utf8").includes("RTCPeerConnection");
       });
     const anyPeerConnection = ["app", "components", "lib"].some(mentionsPeerConnection);
     check(!anyPeerConnection, "no file outside lib/voice-room-rtc.ts mentions RTCPeerConnection");
 
-    const envExample = readFileSync(join(process.cwd(), ".env.example"), "utf8");
-    check(
-      !/TURN_URLS|TURN_SHARED_SECRET/.test(envExample),
-      "TURN is not provisioned, which is the stated precondition for building this at all"
-    );
     const callsDoc = readFileSync(join(process.cwd(), "docs/CALLS.md"), "utf8");
     check(
-      /\*\*Status: not implemented\.\*\*/.test(callsDoc) && callsDoc.includes("TURN_SHARED_SECRET"),
-      "…and the reason, the schema and the routes it would need are all written down in docs/CALLS.md"
+      callsDoc.includes("Status: implemented") && callsDoc.includes("TURN_SHARED_SECRET"),
+      "docs/CALLS.md documents the P2P WebRTC call implementation and optional TURN relay config"
     );
   }
 

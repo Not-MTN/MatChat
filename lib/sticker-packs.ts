@@ -19,7 +19,7 @@
  */
 
 export interface Sticker {
-  /** Stable id (the emoji codepoint string). */
+  /** Stable id (the emoji codepoint string or custom id). */
   id: string;
   /** The emoji this sticker depicts — used for a11y labels and search. */
   emoji: string;
@@ -29,6 +29,7 @@ export interface Sticker {
   url: string;
   width: number;
   height: number;
+  packId?: string;
 }
 
 export interface StickerPack {
@@ -36,6 +37,9 @@ export interface StickerPack {
   name: string;
   /** Emoji shown on the pack tab. */
   cover: string;
+  /** Optional free-premium badge shown on the pack header. */
+  badge?: string;
+  isCustom?: boolean;
   stickers: Sticker[];
 }
 
@@ -64,11 +68,45 @@ function sticker(emoji: string, label: string): Sticker {
   };
 }
 
-function pack(id: string, name: string, cover: string, items: [string, string][]): StickerPack {
-  return { id, name, cover, stickers: items.map(([e, l]) => sticker(e, l)) };
+function pack(id: string, name: string, cover: string, items: [string, string][], badge?: string): StickerPack {
+  return {
+    id,
+    name,
+    cover,
+    ...(badge ? { badge } : {}),
+    stickers: items.map(([e, l]) => ({ ...sticker(e, l), packId: id })),
+  };
 }
 
 export const STICKER_PACKS: StickerPack[] = [
+  pack("nitro-hype", "Nitro Hype", "⚡", [
+    ["⚡", "nitro bolt zap hype"],
+    ["🔥", "nitro fire lit"],
+    ["🚀", "nitro boost rocket"],
+    ["🤯", "mind blown nitro"],
+    ["🥳", "nitro party"],
+    ["🪩", "disco mirror ball"],
+    ["💯", "hundred clutch"],
+    ["👑", "royal king queen crown"],
+    ["💎", "diamond nitro gem"],
+    ["❤️‍🔥", "burning heart nitro"],
+    ["🫡", "salute respect"],
+    ["💀", "skull dead"],
+  ], "NITRO FREE"),
+  pack("tg-premium", "Telegram Premium", "🌟", [
+    ["🌟", "telegram star premium"],
+    ["🪄", "magic wand sparkle"],
+    ["🦄", "unicorn rainbow"],
+    ["👻", "ghost boo"],
+    ["🤖", "cyber robot"],
+    ["👽", "cosmic alien"],
+    ["🦋", "neon butterfly"],
+    ["🔮", "crystal ball"],
+    ["🏆", "champion trophy"],
+    ["🎧", "music dj headphones"],
+    ["🎮", "gaming controller"],
+    ["🎆", "fireworks"],
+  ], "TG PREMIUM FREE"),
   pack("reactions", "Reactions", "😂", [
     ["😂", "joy laugh tears lol"],
     ["🤣", "rofl rolling laughing"],

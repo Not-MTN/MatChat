@@ -18968,6 +18968,14 @@ async function main() {
     );
   }
 
+  section("63zk. One chat row, two measured densities");
+  {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/chat/ChatList.tsx"), "utf8");
+    check(src.includes('three ? "h-[84px]" : "h-[68px]"'), "the two row densities match the list window heights");
+    check(src.includes('isChatQuiet(c, now) ? "muted bg-pressed text-mist" : "bg-accent text-white"'), "unread badges are saturated unless the chat is currently quiet");
+  }
+
   section("63zj. Pull-to-refresh coexists with archive reveal");
   {
     const fs = await import("node:fs");

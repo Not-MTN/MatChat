@@ -2243,6 +2243,23 @@ async function main() {
     });
     check(index === 1, "the Next button moves through the album too");
 
+    const stage = mv.host.querySelector("img")!.parentElement!;
+    const touch = (type: string, x: number, y: number) => {
+      const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [{ clientX: x, clientY: y }] });
+      Object.defineProperty(event, "changedTouches", { value: [{ clientX: x, clientY: y }] });
+      stage.dispatchEvent(event);
+    };
+    await act(async () => { touch("touchstart", 200, 100); touch("touchend", 90, 105); });
+    check(index === 2, "a horizontal swipe advances the album", `index=${index}`);
+    await act(async () => { stage.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true })); });
+    check(!closed, "the swipe's synthetic click does not close the viewer");
+    const strip = mv.host.querySelector('[aria-label="Album items"]');
+    check(!!strip && strip.querySelectorAll("button").length === 2, "the filmstrip bounds loaded thumbnails to neighbouring items");
+    const previousThumb = strip?.querySelector('button[aria-label="two.png (2)"]');
+    await act(async () => { previousThumb?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); });
+    check(index === 1 && !closed, "selecting a filmstrip thumbnail changes the item without closing");
+
     check(!closed, "nothing has closed the viewer yet");
     await press("Escape");
     check(closed, "Escape closes the viewer");

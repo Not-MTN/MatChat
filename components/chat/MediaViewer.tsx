@@ -330,6 +330,16 @@ export function MediaViewer({
         )}
       </div>
 
+      {/* Only neighbours are loaded: large albums must not download every file just to build a strip.
+          Timed media has no strip, so opening one item never reveals another. */}
+      {count > 1 && !protectedView && (
+        <div aria-label={translateStaticLabel("Album items")} className="flex shrink-0 justify-center gap-2 overflow-x-auto px-3 pb-3">
+          {items.map((item, itemIndex) => Math.abs(itemIndex - index) <= 1 ? (
+            <AlbumThumbnail key={item.id} item={item} index={itemIndex} selected={itemIndex === index} onSelect={() => { setZoomed(false); onIndexChange(itemIndex); }} />
+          ) : null)}
+        </div>
+      )}
+
       {caption ? (
         <p
           onClick={(e) => e.stopPropagation()}
@@ -341,6 +351,26 @@ export function MediaViewer({
         </p>
       ) : null}
     </div>
+  );
+}
+
+/** A small album strip uses the same authenticated/decrypting loader as the viewer. */
+function AlbumThumbnail({ item, index, selected, onSelect }: {
+  item: MessageAttachment;
+  index: number;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const isPhoto = item.type !== "video" && item.type !== "video_message";
+  const { blobUrl } = useAttachmentMedia(isPhoto ? item : null, { immediate: true });
+  return (
+    <button type="button" onClick={(e) => { e.stopPropagation(); onSelect(); }} aria-label={`${item.filename || "Media"} (${index + 1})`} aria-current={selected ? "true" : undefined}
+      className={`flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border-2 ${selected ? "border-white" : "border-transparent"} bg-white/10 text-white`}>
+      {blobUrl && isPhoto ? (
+        // eslint-disable-next-line @next/next/no-img-element -- local authenticated/decrypted blob
+        <img src={blobUrl} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
+      ) : <span aria-hidden="true">{isPhoto ? index + 1 : "▶"}</span>}
+    </button>
   );
 }
 

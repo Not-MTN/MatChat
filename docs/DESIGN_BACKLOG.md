@@ -153,7 +153,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.12 | Reply quotes carry a 34 px lazy thumbnail of the replied media and jump to the original on tap (`lib/queries.ts` `RawReplyPreview.thumbUrl` → `MessageList` reply quote) (**done**) | **done** |
 | 4.13 | Code blocks already had a language chip and a copy button in `MessageList` (**done**) | **done** |
 | 4.14 | Unified radius/gap for album tiles, photos, video, stickers, GIFs — album tiles and GIFs both take `--radius-md`, the same hairline ring and a 6px gap, so a two-photo album and a one-photo message read as the same object at different sizes (**done**) | **done** |
-| 4.15 | Media viewer supports album swipe, keyboard/arrows, click-to-zoom and download; album filmstrip, pinch-zoom with momentum and double-tap zoom remain | **partial** |
+| 4.15 | Media viewer supports an album filmstrip, swipe, keyboard/arrows, click-to-zoom and download; pinch-zoom with momentum and double-tap zoom remain | **partial** |
 | 4.16 | Video chrome already covers scrubber, timer, mute and PiP (`MediaViewer`, `MessageMedia`) (**done**) | **done** |
 | 4.17 | Reactions: a "who reacted" sheet (`ReactionRosterSheet` + `GET /api/messages/[id]/reactions`, long-press or right-click a pill), a one-hop count bump and a one-shot super-reaction shine on arrival, and custom pack emoji picked as reactions (**done**) | **done** |
 | 4.18 | Voice notes: waveform decoded from downloaded audio, 1×/1.5×/2× playback and accessible scrubbing with a time tooltip | **done** |

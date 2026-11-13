@@ -277,7 +277,7 @@ Ranked by likely impact.
 
 | # | Item | Status |
 |---|---|---|
-| 7.1 | **Sound design**, off by default, one toggle: send / receive / open / close / error | AI |
+| 7.1 | **Sound design** — four synthesised tones (no assets, no requests) in `lib/sounds.ts`, one Settings switch, off by default: send / receive / open / error (**done**) | **done** |
 | 7.2 | Haptics — one `lib/haptics` vocabulary (tap/success/warn/error), off by default, wired to the Vibration preference (**done**) | **done** |
 | 7.3 | **Shared-element transitions**: avatar → profile, tile → viewer, row → conversation (the one legitimate home for framer-motion) | AI |
 | 7.4 | Desktop affordances: right-click context menus, resizable sidebar, density setting | AI |

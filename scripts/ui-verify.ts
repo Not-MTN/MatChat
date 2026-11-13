@@ -18721,6 +18721,51 @@ async function main() {
     );
   }
 
+  // ══ 7.1 · SOUND DESIGN ══════════════════════════════════════════════════════
+  section("63h. Four tones, one switch, nothing to download");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const lib = read("lib/sounds.ts");
+
+    /*
+     * The rule is not "does it beep" — it is that the beeps cost nothing, cannot
+     * fire when nobody asked, and cannot break a send when the audio stack
+     * refuses. Every one of those is a line in this file.
+     */
+    check(lib.includes("createOscillator"), "the tones are synthesised, not shipped as audio files");
+    check(!/\.mp3|\.wav|\.ogg/.test(lib), "…so there is no asset and no first-play request");
+    check(lib.includes("if (!enabled) return"), "…they are silent unless the preference is on");
+    check(read("lib/app-prefs.ts").includes("sounds: false"), "…and the default really is off");
+    check(
+      lib.includes("void ctx?.close()"),
+      "turning it off closes the audio context, so an idle tab is not holding an output stream"
+    );
+    check(
+      read("components/providers.tsx").includes("setSoundsEnabled(prefs.sounds)"),
+      "the preference is wired to the module"
+    );
+    check(
+      read("components/settings/SettingsModal.tsx").includes("prefs.sounds"),
+      "…and there is one switch for it in Settings"
+    );
+
+    // The four moments, and the guards around the arrival one.
+    const win = read("components/chat/ChatWindow.tsx");
+    check(
+      win.includes("sounds.send()") && win.includes("sounds.error()"),
+      "a send and a refusal each have their own tone"
+    );
+    const notes = read("lib/use-notifications.ts");
+    check(notes.includes("sounds.receive()"), "an arrival has one too");
+    check(
+      notes.indexOf("sounds.receive()") > notes.indexOf("if (chat.isMuted) continue;") &&
+        notes.indexOf("sounds.receive()") < notes.indexOf("void showLocalNotification"),
+      "…inside the same guards as the notification: muted chats and the chat you are reading stay silent"
+    );
+  }
+
   // ══ 2.8 · MOTION PREFERENCES REACH THE PICTURES ═════════════════════════════
   section("63g. Animated emoji obey reduced motion, and the dead wobble is gone");
   {

@@ -867,6 +867,18 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
               checked={prefs.haptics}
               onChange={(v) => setPrefs({ haptics: v })}
             />
+            {/*
+              7.1 — four synthesised tones, not four shipped files: send,
+              receive, open and error. One switch, off by default, and the
+              sound is generated rather than downloaded so it costs no request
+              and can be retuned by editing a frequency.
+            */}
+            <ToggleRow
+              title={translateStaticLabel("Sounds")}
+              description="A quiet tone when a message is sent or arrives. Off means the app is silent."
+              checked={prefs.sounds}
+              onChange={(v) => setPrefs({ sounds: v })}
+            />
             <div className="border-t border-line/60 py-3">
               <SelectRow
                 label="Undo send window"

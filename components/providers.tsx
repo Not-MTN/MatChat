@@ -10,6 +10,7 @@ import {
 } from "@/lib/app-prefs";
 import { MusicPlayerBridge } from "@/components/music/MusicPlayerBridge";
 import { setHapticsEnabled } from "@/lib/haptics";
+import { setSoundsEnabled } from "@/lib/sounds";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
@@ -82,6 +83,12 @@ function PrefsProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setHapticsEnabled(prefs.haptics);
   }, [prefs.haptics]);
+
+  // Sound design is off by default too, and one switch turns all four moments
+  // on. Turning it off also closes the AudioContext (see lib/sounds.ts).
+  useEffect(() => {
+    setSoundsEnabled(prefs.sounds);
+  }, [prefs.sounds]);
 
   useEffect(() => {
     if (!ready) return;

@@ -1,4 +1,5 @@
 "use client";
+import { sounds } from "@/lib/sounds";
 import { useEffect, useMemo, useRef } from "react";
 import type { ChatSummary } from "@/lib/chat-format";
 import { chatTitle, lastMessagePreview } from "@/lib/chat-format";
@@ -110,6 +111,11 @@ export function useMessageNotifications(args: {
 
       const body =
         lastMessagePreview(chat.lastMessage ?? null, chat.type) ?? "New message";
+      // 7.1 — the arrival tone, on its own switch. It is deliberately inside
+      // the same guards as the notification: muted chats, the chat you are
+      // looking at, and the first pass after load all stay silent, because a
+      // sound for something you can already see is just noise.
+      sounds.receive();
       void showLocalNotification({
         title: chatTitle(chat),
         body,

@@ -65,6 +65,8 @@ import { ComposerActions } from "./ComposerActions";
 import { CreatePollModal } from "./CreatePollModal";
 import { ReactionRosterSheet, useReactionRoster } from "./ReactionRosterSheet";
 import { useMessageTranslations } from "./use-message-translations";
+import { sounds } from "@/lib/sounds";
+import { useThreadOpenTone } from "./use-thread-open-tone";
 import { AttachMenu } from "./AttachMenu";
 import { StartGameModal } from "@/components/games/StartGameModal";
 import {
@@ -445,6 +447,7 @@ export function ChatWindow({
   }, [messages.length, typingPeople.length, stickToBottom, atBottom]);
 
   // Read marker and channel views — see components/chat/use-thread-marks.ts.
+  useThreadOpenTone(chatId);
   const markReadMutate = markRead.mutate;
   const markReadStable = useCallback(
     (input: { chatId: string; readAt: string }) => markReadMutate(input),
@@ -630,11 +633,13 @@ export function ChatWindow({
               onSuccess: () => {
                 sendAttempt.current = null;
                 haptics.success();
+                sounds.send();
                 requestAnimationFrame(stickToBottom);
               },
               onError: (err) => {
                 sendAttempt.current = { content, key: clientKey, failed: true };
                 haptics.error();
+                sounds.error();
                 console.error("secret send failed:", err);
               },
             }
@@ -659,9 +664,9 @@ export function ChatWindow({
       {
         onSuccess: () => {
           sendAttempt.current = null;
-          // The phone says "it left" — one short buzz, and only if the person
-          // turned vibration on. Nothing about the send depends on it.
+          // "It left" — buzz + tone, each on its own switch; neither can fail a send.
           haptics.success();
+          sounds.send();
           setDraft("");
           setReplyTo(null);
           setDraftAttachments([]);
@@ -676,6 +681,7 @@ export function ChatWindow({
         onError: (err) => {
           sendAttempt.current = { content, key: clientKey, failed: true };
           haptics.error();
+          sounds.error();
           console.error("send failed:", err);
         },
       }
@@ -1058,11 +1064,7 @@ export function ChatWindow({
     });
   }, [selectedMessages, currentUserId, clearSelection, deleteMessage, discardMessage]);
 
-  /**
-   * Scroll to a message and flash it. If it is not in the loaded page (a reply
-   * to last month, the pinned banner), fetch the window around it first —
-   * previously this gave up with a toast.
-   */
+  /** Scroll to a message and flash it, fetching the window around it if needed. */
   /** Tapping @someone opens their profile — the same place the header goes. */
   const handleMention = useCallback(
     (username: string) => {

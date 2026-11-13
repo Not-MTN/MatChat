@@ -116,6 +116,8 @@ export interface ChatPrefs {
   simpleMode: boolean;
   /** Vibration on press, send and refusal. Off unless asked for. */
   haptics: boolean;
+  /** Sound design (7.1). Off unless asked for. */
+  sounds: boolean;
   /**
    * Seconds a composer send waits before it leaves the device, so "Undo" can
    * still mean something (0 = off). Local only, on purpose: the server never
@@ -171,6 +173,12 @@ export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   compactPlayer: false,
   simpleMode: false,
   haptics: false,
+  /**
+   * Sound design (7.1): four synthesised tones for send / receive / open /
+   * error. Off by default — a chat that makes noise unprompted is the fastest
+   * way to be muted forever.
+   */
+  sounds: false,
   twoStep: false,
   autoDeleteMessages: false,
   passcodeLock: false,

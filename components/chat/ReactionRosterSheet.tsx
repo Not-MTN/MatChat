@@ -1,5 +1,6 @@
 "use client";
 import { Trans, useT } from "@/lib/i18n";
+import { RowSkeletonList } from "@/components/ui/RowSkeleton";
 import { useCallback, useEffect, useState } from "react";
 import { Sheet, SheetHeader } from "@/components/ui/Sheet";
 import { Avatar } from "@/components/ui/Avatar";
@@ -65,9 +66,9 @@ export function ReactionRosterSheet({
       <SheetHeader title={t("Reactions")} onClose={onClose} />
       <div className="max-h-[60vh] overflow-y-auto px-2 pb-3">
         {query.isLoading ? (
-          <p className="px-3 py-8 text-center text-[13px] text-fog">
-            <Trans text="Loading…" />
-          </p>
+          /* The roster has faces, so it draws faces — the sentence "Loading…"
+             was slower to read than the rows it stood in for. */
+          <RowSkeletonList rows={3} avatarSize={32} className="px-0" />
         ) : rows.length === 0 ? (
           <p className="px-3 py-8 text-center text-[13px] text-fog">
             <Trans text="No reactions on this message." />

@@ -1,5 +1,6 @@
 "use client";
 import { useT as useUiText } from "@/lib/i18n";
+import { LineSkeletonList } from "@/components/ui/RowSkeleton";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { toast } from "sonner";
@@ -205,7 +206,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
               Who has power ({staff.length})
             </h3>
             {roster.isPending ? (
-              <p className="text-[12px] text-fog">Loading…</p>
+              <LineSkeletonList rows={3} className="px-0" />
             ) : staff.length === 0 ? (
               <p className="text-[12px] text-fog"><PersianText text={"Nobody yet."} /></p>
             ) : (

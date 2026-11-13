@@ -75,13 +75,13 @@ import {
   MenuItem,
   MessageGroup,
   TypingIndicator,
+  dayLabel,
   senderLabel,
 } from "./MessageList";
 import {
   CheckIcon,
   CopyIcon,
   Dots,
-  Down,
   EditIcon,
   ForwardIcon,
   Paperclip,
@@ -300,6 +300,12 @@ export function ChatWindow({
     ? { text: activityText, online: true }
     : baseSubtitle;
   const hasVisibleMessages = messages.some((message) => !message.deletedAt);
+  /**
+   * The day the newest message belongs to, for the jump pill's "… · Today".
+   * A reader scrolled up has lost track of when they are; the pill is already
+   * pointing at the newest thing, so it may as well say when that is.
+   */
+
 
   // Mentions only resolve against real members, matching the server's rule.
   // DMs need no roster: the two usernames present are the only ones possible,
@@ -1381,7 +1387,13 @@ export function ChatWindow({
         ) : null}
       </div>
 
-      {!atBottom && hasVisibleMessages ? <JumpToLatest onJump={jumpToLatest} /> : null}
+      {!atBottom && hasVisibleMessages ? (
+        <JumpToLatest
+          onJump={jumpToLatest}
+          // Both facts on one control: where to go, and which day you land in.
+          day={dayLabel(messages[messages.length - 1]!.createdAt)}
+        />
+      ) : null}
 
       <ReactionRosterSheet messageId={reactionRoster.messageId} onClose={reactionRoster.close} />
 
@@ -1624,17 +1636,6 @@ export function ChatWindow({
         message={editHistoryFor}
         canRestore={!!editHistoryFor && editHistoryFor.senderId === currentUserId}
       />
-
-      {!atBottom && hasVisibleMessages && (
-        <button
-          onClick={stickToBottom}
-          aria-label={t("Jump to latest message")}
-          className="abs-center-x absolute z-10 flex h-10 w-10 items-center justify-center rounded-full border border-line/60 bg-panel/90 text-mist shadow-lg backdrop-blur-sm transition-colors hover:text-ink hover:shadow-xl hover:scale-105 active:scale-95"
-          style={{ bottom: "96px" }}
-        >
-          <Down />
-        </button>
-      )}
 
       {(sendMessage.isError || editMessage.isError || deleteMessage.isError || toggleReaction.isError || pinMessage.isError) && (
         <div className="px-5 pb-1 text-center text-xs text-danger">

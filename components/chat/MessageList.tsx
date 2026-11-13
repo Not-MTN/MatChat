@@ -327,7 +327,14 @@ export function dayKey(iso: string): string {
   return new Date(iso).toDateString();
 }
 
-function dayLabel(iso: string, now = Date.now()): string {
+/**
+ * "Today" / "Yesterday" / a long date.
+ *
+ * Exported because the jump pill says which day it is jumping to, and two
+ * spellings of the same day in the same thread would be a bug you read rather
+ * than a bug you see.
+ */
+export function dayLabel(iso: string, now = Date.now()): string {
   const d = new Date(iso);
   const today = new Date(now);
   if (d.toDateString() === today.toDateString()) return "Today";

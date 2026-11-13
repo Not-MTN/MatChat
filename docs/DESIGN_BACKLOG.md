@@ -130,7 +130,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | # | Item | Status |
 |---|---|---|
 | 4.1 | One row component, two densities; unread as a saturated pill rather than a number in fog | AI |
-| 4.2 | Skeletons on loading lists — one `RowSkeletonList` (same geometry as the real rows, `aria-busy` once) now used by contacts, discover, forward and the member sidebar; the music and games lists still say "Loading…" | **partial** |
+| 4.2 | Skeletons on loading lists — `RowSkeletonList` for faces, new `LineSkeletonList` for text rows and `TileSkeletonGrid` for media, all with `aria-busy` and one `sr-only` "Loading". The reaction roster, "who has seen this" and the staff roster were the last three panels answering a load with a sentence | **done** |
 | 4.3 | Reorderable **folder editor** (manage folders screen: icon, colour, which chats) | AI |
 | 4.4 | Swipe actions + pull-to-refresh with rubber-band | AI |
 
@@ -148,7 +148,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 ### Messages
 | # | Item | Status |
 |---|---|---|
-| 4.10 | Date separators (done) and a floating **"Jump to latest"** pill (`JumpToLatest`, only while scrolled up). Sticky date chip and unread divider still open | **partial** |
+| 4.10 | Date separators (Today / Yesterday / long date, exported as `dayLabel` so nothing re-invents it) and one **"Jump to latest"** pill, shown only while the reader is away from the bottom, which now also says which day it lands in. The second, round jump-down button that said the same thing was removed | **done** |
 | 4.11 | Scroll-position memory per chat, in `use-thread-scroll` — only a position away from the bottom is remembered, and it expires with the tab (**done**) | **done** |
 | 4.12 | Reply quotes carry a 34 px lazy thumbnail of the replied media and jump to the original on tap (`lib/queries.ts` `RawReplyPreview.thumbUrl` → `MessageList` reply quote) (**done**) | **done** |
 | 4.13 | Code blocks already had a language chip and a copy button in `MessageList` (**done**) | **done** |

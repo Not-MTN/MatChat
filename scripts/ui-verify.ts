@@ -12410,7 +12410,11 @@ async function main() {
       // Centering is the one place logical properties alone are not enough:
       // transform is physical, so start-1/2 + -translate-x-1/2 would sit a
       // full width off in RTL. The shared abs-center-x class flips the sign.
-      for (const rel of ["components/chat/EmojiPicker.tsx", "components/chat/StickerGifPanels.tsx", "components/chat/ChatWindow.tsx"]) {
+      // ChatWindow dropped out of this list when its centred round "jump down"
+      // button became the end-anchored pill (4.10): the pill hangs off one edge,
+      // so it follows the reading direction with a logical inset and needs no
+      // transform at all. Centring is still checked where it is still used.
+      for (const rel of ["components/chat/EmojiPicker.tsx", "components/chat/StickerGifPanels.tsx"]) {
         const src = readFileSync(join(process.cwd(), rel), "utf8");
         check(/abs-center-x/.test(src), `${rel} centers with the direction-aware abs-center-x, not a physical translate`);
       }
@@ -18564,8 +18568,12 @@ async function main() {
     const jumpLatest = read("components/chat/JumpToLatest.tsx");
     check(jumpLatest.includes('Trans text="Jump to latest"'), "a scrolled-up reader gets a way back to the newest message");
     check(
-      read("components/chat/ChatWindow.tsx").includes("{!atBottom && hasVisibleMessages ? <JumpToLatest"),
+      read("components/chat/ChatWindow.tsx").includes("{!atBottom && hasVisibleMessages ? ("),
       "…and it exists only while they are away from the bottom"
+    );
+    check(
+      !/aria-label=\{t\("Jump to latest message"\)\}/.test(read("components/chat/ChatWindow.tsx")),
+      "…one control, not a pill and a second round button saying the same thing"
     );
     check(jumpLatest.includes("onPointerDown"), "…without stealing the composer's focus");
 
@@ -18834,6 +18842,79 @@ async function main() {
       read("components/settings/SettingsModal.tsx").includes("<CachedMediaRow />"),
       "…and it is actually on the chat settings page"
     );
+  }
+
+  // ══ 4.2 / 4.10 · LOADING SHAPES AND THE WAY BACK ════════════════════════════
+  section("63s. A list that is loading looks like the list, and the way back says when");
+  {
+    const { RowSkeletonList, LineSkeletonList, TileSkeletonGrid } = await import("../components/ui/RowSkeleton");
+
+    // ── the shapes ──────────────────────────────────────────────────────────
+    const rows = await render(el(RowSkeletonList, { rows: 4, avatarSize: 32 }));
+    check(
+      rows.host.querySelectorAll('[aria-busy="true"] > div').length === 4,
+      "a row skeleton draws exactly as many rows as it is asked for",
+      String(rows.host.querySelectorAll('[aria-busy="true"] > div').length)
+    );
+    check(
+      rows.host.querySelector('[aria-busy="true"]') !== null &&
+        rows.host.querySelector(".sr-only")?.textContent === "Loading",
+      "…and says 'loading' once, to a screen reader, instead of a dozen empty strings"
+    );
+    const lines = await render(el(LineSkeletonList, { rows: 3 }));
+    check(
+      lines.host.querySelector('[aria-busy="true"]') !== null &&
+        lines.host.querySelectorAll(".skel").length >= 3,
+      "a text list gets bars, not circles — a circle would promise a face the rows do not have"
+    );
+    const tiles = await render(el(TileSkeletonGrid, { rows: 8 }));
+    check(
+      tiles.host.querySelectorAll(".aspect-square").length === 8,
+      "a tile grid is square, at the grid's own column count"
+    );
+    await act(async () => {
+      rows.root.unmount();
+      lines.root.unmount();
+      tiles.root.unmount();
+    });
+
+    // ── the screens that were still saying "Loading…" ───────────────────────
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    for (const [file, why] of [
+      ["components/chat/ReactionRosterSheet.tsx", "the reaction roster"],
+      ["components/chat/ReadByPanel.tsx", "who has seen this"],
+      ["components/admin/StaffPanel.tsx", "the staff roster"],
+    ] as const) {
+      const src = read(file);
+      check(
+        src.includes("SkeletonList") || src.includes("SkeletonGrid"),
+        `${why} draws its rows while loading instead of a sentence`
+      );
+    }
+
+    // ── the way back ────────────────────────────────────────────────────────
+    const { JumpToLatest } = await import("../components/chat/JumpToLatest");
+    const plain = await render(el(JumpToLatest, { onJump: () => {} }));
+    check(
+      (plain.host.textContent ?? "").includes("Jump to latest") &&
+        plain.host.querySelector("button") !== null,
+      "a scrolled-up reader still gets the pill back to the newest message"
+    );
+    const dated = await render(el(JumpToLatest, { onJump: () => {}, day: "Today" }));
+    check(
+      (dated.host.textContent ?? "").includes("Today"),
+      "…which says which day it lands in, in the same words as the day separators"
+    );
+    check(
+      dated.host.querySelector("button")?.getAttribute("onpointerdown") === null,
+      "…and is still a single control, not a pill plus a second round button"
+    );
+    await act(async () => {
+      plain.root.unmount();
+      dated.root.unmount();
+    });
   }
 
   // ══ 4.34 · THE PROFILE CARD EVERYWHERE ══════════════════════════════════════

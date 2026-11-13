@@ -1,12 +1,13 @@
 "use client";
 import { useT as useUiText } from "@/lib/i18n";
+import { RowSkeletonList } from "@/components/ui/RowSkeleton";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React from "react";
 import { createPortal } from "react-dom";
 import { useReadBy } from "@/lib/chat-queries";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfileCard } from "@/components/profile/ProfileCardProvider";
-import { CheckIcon, Spinner } from "./icons";
+import { CheckIcon } from "./icons";
 
 /**
  * "Who has seen this" — the group answer to the double tick.
@@ -75,8 +76,8 @@ export function ReadByPanel({
           <h2 className="text-sm font-semibold text-ink"><PersianText text={"Seen by"} /></h2>
 
           {isLoading ? (
-            <div className="flex items-center justify-center py-8 text-mist">
-              <Spinner />
+            <div className="mt-3">
+              <RowSkeletonList rows={3} avatarSize={32} className="px-0" />
             </div>
           ) : data && !data.visible ? (
             /* Mutuality: receipts are a two-way switch, so a viewer who turned

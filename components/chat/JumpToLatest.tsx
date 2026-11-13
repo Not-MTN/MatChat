@@ -18,7 +18,19 @@ import { Trans } from "@/lib/i18n";
  * reason this component exists at all is that a conversation pane growing to
  * 2,700 lines is how it got unreviewable.
  */
-export function JumpToLatest({ onJump }: { onJump: () => void }) {
+export function JumpToLatest({
+  onJump,
+  day,
+}: {
+  onJump: () => void;
+  /**
+   * Which day the newest message belongs to, spelled the way the day pill above
+   * it is — the caller owns the date, so this stays a dumb pill and gains no
+   * second vocabulary for the same day.
+   */
+  day?: string | null;
+}) {
+  const when = day ?? null;
   return (
     <button
       type="button"
@@ -42,6 +54,11 @@ export function JumpToLatest({ onJump }: { onJump: () => void }) {
         <path d="M12 5v14M5 12l7 7 7-7" />
       </svg>
       <Trans text="Jump to latest" />
+      {when ? (
+        <span className="rounded-full bg-hover-2 px-1.5 py-0.5 text-[11px] font-normal text-mist">
+          {when}
+        </span>
+      ) : null}
     </button>
   );
 }

@@ -50,3 +50,53 @@ export function RowSkeletonList({
     </div>
   );
 }
+
+/**
+ * The same idea for a list of short text lines — a device list, a history, an
+ * invite list. No avatar: a circle there would promise something the real rows
+ * do not have.
+ */
+export function LineSkeletonList({
+  rows = 4,
+  className = "",
+}: {
+  rows?: number;
+  className?: string;
+}) {
+  return (
+    <div aria-busy="true" className={`space-y-3 px-1 py-2 ${className}`}>
+      <span className="sr-only">Loading</span>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="space-y-1.5" aria-hidden="true">
+          {/* Descending widths: a list of identical bars reads as a barcode. */}
+          <Skeleton className="h-3" rounded="sm" />
+          <Skeleton className="h-2.5 w-[58%]" rounded="sm" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * A grid of tiles — the media library, a sticker pack, the games hub. Square,
+ * because that is what the real tiles are.
+ */
+export function TileSkeletonGrid({
+  rows = 6,
+  className = "",
+}: {
+  rows?: number;
+  className?: string;
+}) {
+  return (
+    <div
+      aria-busy="true"
+      className={`grid grid-cols-3 gap-2 px-1 py-2 sm:grid-cols-4 ${className}`}
+    >
+      <span className="sr-only">Loading</span>
+      {Array.from({ length: rows }, (_, i) => (
+        <span key={i} className="skel block aspect-square rounded-[var(--radius-md)]" aria-hidden="true" />
+      ))}
+    </div>
+  );
+}

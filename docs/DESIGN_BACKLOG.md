@@ -137,7 +137,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 ### Chat window / composer
 | # | Item | Status |
 |---|---|---|
-| 4.5 | One elevated composer bar with a single shadow token | AI |
+| 4.5 | One elevated composer bar with a single shadow token — `shadow-composer` and `--radius-md`, and focus is a ring + border instead of a bigger shadow, so the bar no longer jumps in elevation when you click into it (**done**) | **done** |
 | 4.6 | **Composer consolidation**: input + **+** + mic + send; schedule / timers / attach kinds live inside **+** | A 1 |
 | 4.7 | Quote + edit + scheduled + draft + attachment chips collapse into one **composer status strip** with one surface — `ComposerStatusStrip` replaces the three separately-designed cards (reply quote, attachment chips, edit state) with one: the stronger mode wins, attachments are a count until opened, and `ComposerQuote` / `DraftAttachmentChips` are deleted rather than left orphaned (**done**) | **done** |
 | 4.8 | One designed drag-and-drop overlay for the whole window | AI |
@@ -152,16 +152,16 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.11 | Scroll-position memory per chat, in `use-thread-scroll` — only a position away from the bottom is remembered, and it expires with the tab (**done**) | **done** |
 | 4.12 | Reply quotes carry a 34 px lazy thumbnail of the replied media and jump to the original on tap (`lib/queries.ts` `RawReplyPreview.thumbUrl` → `MessageList` reply quote) (**done**) | **done** |
 | 4.13 | Code blocks already had a language chip and a copy button in `MessageList` (**done**) | **done** |
-| 4.14 | Unified radius/gap for album tiles, photos, video, stickers, GIFs | AI |
+| 4.14 | Unified radius/gap for album tiles, photos, video, stickers, GIFs — album tiles and GIFs both take `--radius-md`, the same hairline ring and a 6px gap, so a two-photo album and a one-photo message read as the same object at different sizes (**done**) | **done** |
 | 4.15 | Media viewer: album filmstrip, swipe between album items, pinch-zoom with momentum, double-tap zoom, download | AI |
 | 4.16 | Video chrome already covers scrubber, timer, mute and PiP (`MediaViewer`, `MessageMedia`) (**done**) | **done** |
 | 4.17 | Reactions: a "who reacted" sheet (`ReactionRosterSheet` + `GET /api/messages/[id]/reactions`, long-press or right-click a pill), a one-hop count bump and a one-shot super-reaction shine on arrival, and custom pack emoji picked as reactions (**done**) | **done** |
 | 4.18 | Voice notes: real waveform, 1×/1.5×/2×, scrub with time tooltip | AI |
 | 4.19 | Read-by panel exists (`ReadByPanel`) and the bubble footer reports it (**done**) | **done** |
 | 4.20 | One attachment card already renders icon, name, size and download (`MessageMedia`) (**done**) | **done** |
-| 4.21 | Upload progress ring with cancel, everywhere | AI |
+| 4.21 | Upload progress ring with cancel, everywhere — `UploadRing` (a part-filled arc, not a spinner that only means 'wait') beside a named Cancel; `uploadFile` takes an `AbortSignal` that aborts the real PUT/XHR, and a cancelled upload toasts as a decision rather than as 'Upload failed' (**done**) | **done** |
 | 4.22 | Playful but minimal illustration set for the bespoke "No X yet" states — one `EmptyState` + seven line drawings in `currentColor` (no requests), adopted by the chat list, first-run sidebar, channel discovery and games hub (**done**) | **done**
-| 4.23 | Message hover: react + reply + ⋮ only (receiver too, on desktop) | D |
+| 4.23 | Message hover: react + reply + ⋮ only — one horizontal row instead of a vertical stack, with reply as a real button rather than something only a swipe or double-click could reach (**done**) | **done** |
 
 ### Emoji / stickers / GIFs
 | # | Item | Status |
@@ -177,7 +177,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.28 | One shared form kit (row / toggle / segmented / slider) — `components/ui/Field.tsx` gained a `Slider` (value shown and announced via `aria-valuetext`), `SettingRow` stopped rendering a `<label>` with no `for` (a span now, since the switch carries its own name), `Field` associates implicitly when given no id; Settings' `ToggleRow`/`SelectRow`/`Field` and the profile editor's `Field` and chorus slider all route through it, and no screen hand-rolls a switch or a raw range input (**done**) | **done** |
 | 4.29 | Collapse 8 pages to ~5 | AI |
 | 4.30 | "Reset appearance" — one button on the Themes page, resetting to `DEFAULT_CHAT_PREFS` for the nine appearance keys (no second copy of the defaults) | **done** |
-| 4.31 | Storage screen: "cached media — 340 MB — Clear" | **done** — `CachedMediaRow` on the chat settings page: the figure comes from `navigator.storage.estimate()` (KB under a megabyte), a browser that does not report it says "This browser does not report storage use." instead of showing zero, and Clear deletes only Cache Storage keys this app created, then re-measures so the number moves if it moved | AI |
+| 4.31 | Storage screen: "cached media — 340 MB — Clear" | **done** — `CachedMediaRow` on the chat settings page: the figure comes from `navigator.storage.estimate()` (KB under a megabyte), a browser that does not report it says "This browser does not report storage use." instead of showing zero, and Clear deletes only Cache Storage keys this app created, then re-measures so the number moves if it moved | **done** |
 | 4.32 | Simple mode — one switch that hides badges, folder chips and the third meta line (**done**) | **done** |
 
 ### Auth

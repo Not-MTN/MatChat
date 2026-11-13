@@ -52,6 +52,7 @@ import {
   ForwardMini,
   MoreSmall,
   PinMini,
+  ReplyIcon,
   SmileMini,
   TimerIcon,
 } from "./icons";
@@ -300,6 +301,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onStartTimed={onStartTimed}
                 timedOpening={timedOpening}
                 onShowReadBy={group ? setReadByMessageId : undefined}
+                onReply={onStartReply ? () => onStartReply(m) : undefined}
               />
               </div>
               </SwipeReplyRow>
@@ -440,6 +442,7 @@ export const Bubble = React.memo(function Bubble({
   translated,
   onJumpToMessage,
   onRetry,
+  onReply,
   showActions = true,
   seen,
   memberUsernames,
@@ -478,6 +481,8 @@ export const Bubble = React.memo(function Bubble({
   translated?: string;
   onJumpToMessage: (messageId: string) => void;
   onRetry: (messageId: string) => void;
+  /** The pointer route to reply (4.23) — a button, beside react and ⋮. */
+  onReply?: () => void;
   /** False hides the hover action cluster; see MessageGroup's prop of the same name. */
   showActions?: boolean;
   /** This message has been read by everyone else in the chat. */
@@ -566,8 +571,17 @@ export const Bubble = React.memo(function Bubble({
   // The action cluster sits on the inward-facing edge of the bubble so it never
   // runs off the side of the screen. (incoming bubble on the left → icons to the
   // right; outgoing bubble on the right → icons to the left)
+  /*
+   * 4.23 — three verbs, horizontal, one row.
+   *
+   * The cluster used to be a vertical stack of two round buttons pinned to the
+   * bottom of the bubble, which is a lot of empty column for two icons and, on a
+   * phone, sat under the thumb. Reply belongs here too: it is the most common
+   * thing anyone does to a message, and until now the only pointer route to it
+   * was a swipe or a double-click.
+   */
   const actions = showActions && !deleted && (
-    <div className="bubble-actions flex shrink-0 flex-col gap-0.5 self-end pb-0.5">
+    <div className="bubble-actions flex shrink-0 items-center gap-0.5 self-end pb-0.5">
       <BubbleAction
         label="React"
         active={reactActive}
@@ -577,6 +591,18 @@ export const Bubble = React.memo(function Bubble({
       >
         <SmileMini />
       </BubbleAction>
+      {onReply ? (
+        <button
+          type="button"
+          data-reply-trigger={message.id}
+          onClick={onReply}
+          aria-label="Reply"
+          title="Reply"
+          className="flex h-7 w-7 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink active:bg-pressed"
+        >
+          <ReplyIcon />
+        </button>
+      ) : null}
       <BubbleAction
         label="More actions"
         active={moreActive}

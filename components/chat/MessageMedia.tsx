@@ -132,19 +132,26 @@ export function MessageAttachments({
     const cols = 2;
     return (
       <>
-        <div className="mt-1.5 grid gap-1" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+        {/*
+          4.14 — albums had a 4px gap, a 6px radius and no ring, while a single
+          photo had a 12px radius and a ring, and stickers and GIFs had their own
+          third and fourth language. One geometry now: 6px gap, the media radius
+          token, and the same hairline ring on every tile — so a two-photo album
+          and a one-photo message read as the same object at different sizes.
+        */}
+        <div className="mt-1.5 grid gap-1.5" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
           {attachments.map((a) => (
             <button
               key={a.id}
               type="button"
               onClick={() => openViewer(a)}
               aria-label={`Open ${a.filename ?? "photo"}`}
-              className="block overflow-hidden"
+              className="media-ring block overflow-hidden rounded-[var(--radius-md)] bg-black/20 ring-1 ring-white/10"
             >
               <AttachmentImage
                 a={a}
                 alt={a.filename ?? "photo"}
-                className="aspect-square w-full rounded-md object-cover"
+                className="aspect-square w-full object-cover"
               />
             </button>
           ))}
@@ -203,7 +210,7 @@ function AttachmentView({
             type="button"
             onClick={() => onOpen?.(a)}
             aria-label={translateStaticLabel("Open GIF")}
-            className="media-ring relative block overflow-hidden rounded-xl bg-black/20 ring-1 ring-white/10"
+            className="media-ring relative block overflow-hidden rounded-[var(--radius-md)] bg-black/20 ring-1 ring-white/10"
             style={{ aspectRatio: String(ratio), width: "min(280px, 100%)" }}
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}

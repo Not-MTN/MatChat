@@ -42,6 +42,8 @@ import { useThreadScroll } from "@/components/chat/use-thread-scroll";
 import { useThreadMarks } from "@/components/chat/use-thread-marks";
 import { haptics } from "@/lib/haptics";
 import { ComposerStatusStrip } from "./ComposerStatusStrip";
+import { UploadRing, XGlyphMini } from "./UploadRing";
+import { HiddenFileInputs } from "./HiddenFileInputs";
 import { encodeMessageWithEffect, type MessageSendEffectId } from "@/lib/chat-themes";
 import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
@@ -904,6 +906,7 @@ export function ChatWindow({
     setPendingCaption,
     setPendingTimed,
     stageFiles,
+    cancelUpload,
     cancelPending,
     sendFiles,
     uploadRecording,
@@ -1694,9 +1697,7 @@ export function ChatWindow({
       >
         {mediaProgress && (
           <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line/60 bg-pop/90 px-3 py-2 shadow-sm backdrop-blur-sm">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
-              <Spinner className="h-4 w-4" />
-            </span>
+            <UploadRing fraction={mediaProgress.fraction} />
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline justify-between gap-2">
                 <span className="truncate text-sm text-ink">{mediaProgress.label}</span>
@@ -1712,6 +1713,14 @@ export function ChatWindow({
                 />
               </span>
             </span>
+            <button
+              type="button"
+              onClick={cancelUpload}
+              aria-label={t("Cancel upload")}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
+            >
+              <XGlyphMini />
+            </button>
           </div>
         )}
 
@@ -1796,41 +1805,7 @@ export function ChatWindow({
         )}
 
         {/* Hidden file inputs driven by the attach menu */}
-        <input
-          ref={imageInputRef}
-          type="file"
-          accept="image/*,video/*"
-          multiple
-          hidden
-          onChange={(e) => {
-            const files = e.target.files;
-            if (files && files.length) void stageFiles(Array.from(files));
-            e.target.value = "";
-          }}
-        />
-        <input
-          ref={docInputRef}
-          type="file"
-          multiple
-          hidden
-          onChange={(e) => {
-            const files = e.target.files;
-            if (files && files.length) void stageFiles(Array.from(files));
-            e.target.value = "";
-          }}
-        />
-        <input
-          ref={musicInputRef}
-          type="file"
-          accept="audio/*"
-          multiple
-          hidden
-          onChange={(e) => {
-            const files = e.target.files;
-            if (files && files.length) void stageFiles(Array.from(files), "audio");
-            e.target.value = "";
-          }}
-        />
+        <HiddenFileInputs imageInputRef={imageInputRef} docInputRef={docInputRef} musicInputRef={musicInputRef} onFiles={stageFiles} />
 
         <AttachMenu
           open={attachOpen}
@@ -1856,7 +1831,14 @@ export function ChatWindow({
           />
         )}
 
-        <div className="flex items-center gap-1.5 rounded-[24px] border border-line/80 bg-panel-2/90 px-2 py-1.5 shadow-composer backdrop-blur-sm transition-colors focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20 focus-within:shadow-lg">
+        {/*
+          4.5 — one bar, one shadow token, one radius.
+          The elevation used to change SHAPE on focus (shadow-composer, then
+          shadow-lg), so the bar visibly jumped when you clicked into it, and
+          the radius was a literal 24px that matched nothing else on screen.
+          Focus is now a ring and a border, and the elevation never moves.
+        */}
+        <div className="flex items-center gap-1.5 rounded-[var(--radius-md)] border border-line/80 bg-panel-2/90 px-2 py-1.5 shadow-composer backdrop-blur-sm transition-colors focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20">
           {isSecret ? (
             <button
               type="button"

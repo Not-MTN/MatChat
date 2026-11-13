@@ -18844,6 +18844,66 @@ async function main() {
     );
   }
 
+  // ══ 4.5 / 4.21 / 4.23 · THE COMPOSER BAR, THE RING, THE VERBS ═══════════════
+  section("63w. One bar, one ring with a cancel, three verbs");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const win = read("components/chat/ChatWindow.tsx");
+
+    // ── 4.5: the bar keeps its elevation ────────────────────────────────────
+    const bar = win.slice(win.indexOf("border-line/80 bg-panel-2/90"), win.indexOf("border-line/80 bg-panel-2/90") + 400);
+    check(
+      bar.includes("shadow-composer"),
+      "the composer bar uses the composer shadow token"
+    );
+    check(
+      !/focus-within:shadow-(lg|xl|2xl)/.test(win),
+      "…and does not swap to a bigger shadow on focus, which made it jump when clicked"
+    );
+    check(
+      win.includes("rounded-[var(--radius-md)]") && !win.includes("rounded-[24px]"),
+      "…and takes its radius from the token, not a literal that matches nothing else"
+    );
+
+    // ── 4.21: the ring, and a cancel that stops the bytes ───────────────────
+    const { UploadRing } = await import("../components/chat/UploadRing");
+    const ring = await render(el(UploadRing, { fraction: 0.25 }));
+    const arc = ring.host.querySelectorAll("circle")[1];
+    check(
+      !!arc && Number(arc.getAttribute("stroke-dashoffset")) > 0,
+      "progress draws as a ring that is part-filled, not a spinner that only means 'wait'"
+    );
+    await act(async () => ring.root.unmount());
+
+    check(
+      win.includes("cancelUpload") && win.includes('aria-label={t("Cancel upload")}'),
+      "…and the ring sits beside a named cancel button"
+    );
+    const uploads = read("components/chat/uploads.ts");
+    check(
+      uploads.includes("signal?: AbortSignal") && uploads.includes("isUploadCancel"),
+      "cancelling aborts the transfer — the bytes stop, rather than the bar merely disappearing"
+    );
+    const hooks = read("components/chat/use-chat-uploads.ts");
+    check(
+      hooks.includes("uploadAbortRef") && hooks.includes('toast("Upload cancelled")'),
+      "…and a cancel is reported as a decision, not as 'Upload failed'"
+    );
+
+    // ── 4.23: three verbs, one row ──────────────────────────────────────────
+    const list = read("components/chat/MessageList.tsx");
+    check(
+      list.includes("bubble-actions flex shrink-0 items-center gap-0.5"),
+      "the hover cluster is one horizontal row, not a column of two icons"
+    );
+    check(
+      list.includes('aria-label="Reply"') && list.includes("onReply"),
+      "…with reply as a real button, beside react and ⋮"
+    );
+  }
+
   // ══ 4.7 · ONE COMPOSER STATUS STRIP ═════════════════════════════════════════
   section("63v. The composer says one thing at a time, in one surface");
   {

@@ -7,6 +7,7 @@ import {
   compressImage,
   fetchUploadLimits,
   formatLimit,
+  isUploadCancel,
   probeFile,
   uploadFile,
   type UploadKind,
@@ -86,6 +87,15 @@ export function useChatUploads({
   const docInputRef = useRef<HTMLInputElement>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
   const [mediaProgress, setMediaProgress] = useState<(MediaProgress & { chatId: string }) | null>(null);
+  /**
+   * The cancel handle for the transfer that is running (4.21).
+   *
+   * One at a time on purpose: uploads run in sequence, so there is exactly one
+   * button that could mean "stop" and exactly one signal for it to abort. A
+   * cancel that merely hid the bar would leave the bytes moving and the message
+   * still arriving, which is worse than no cancel at all.
+   */
+  const uploadAbortRef = useRef<AbortController | null>(null);
   /** Files picked but not yet sent, awaiting an optional caption. */
   const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
   const [pendingKind, setPendingKind] = useState<UploadKind | undefined>(undefined);
@@ -216,6 +226,8 @@ export function useChatUploads({
   ) => {
     const list = (await checkSizes(Array.from(files), kind)).filter((f) => f.size > 0);
     if (!list.length) return;
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     try {
       const metas: UploadMeta[] = [];
       for (let i = 0; i < list.length; i++) {
@@ -237,6 +249,7 @@ export function useChatUploads({
           // authorize the key against it (only members may park bytes for a
           // chat) and so the cleanup job knows what the object was for.
           chatId: batch.chatId,
+          signal: controller.signal,
           onProgress: (fraction) =>
             setMediaProgress({
               label: f.name || "file",
@@ -257,12 +270,27 @@ export function useChatUploads({
         owners.current.onStaged(metas, caption, batch);
       }
     } catch (err) {
-      console.error(err);
-      toast("Upload failed", { description: (err as Error)?.message });
+      // A cancel is a decision that was carried out, not a failure to report:
+      // saying "Upload failed" to someone who just pressed Cancel would be the
+      // app arguing with them.
+      if (isUploadCancel(err)) {
+        toast("Upload cancelled");
+      } else {
+        console.error(err);
+        toast("Upload failed", { description: (err as Error)?.message });
+      }
     } finally {
+      uploadAbortRef.current = null;
       setMediaProgress(null);
     }
   };
+
+  /** Stop the transfer in flight, if there is one. */
+  const cancelUpload = useCallback(() => {
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    setMediaProgress(null);
+  }, []);
 
   const pickImages = () => imageInputRef.current?.click();
   const pickDocument = () => docInputRef.current?.click();
@@ -297,10 +325,13 @@ export function useChatUploads({
         fraction: 0,
         chatId: batch.chatId,
       });
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
       const recordOpts: UploadOptions = {
         kind,
         chatId: batch.chatId,
         duration: durationMs,
+        signal: controller.signal,
         onProgress: (fraction) =>
           setMediaProgress({
             label: kind === "voice" ? "Voice message" : "Video message",
@@ -314,9 +345,13 @@ export function useChatUploads({
       setMediaProgress(null);
       owners.current.onSendMedia([meta], "", null, batch);
     } catch (err) {
-      console.error(err);
-      toast("Couldn't send your recording", { description: (err as Error)?.message });
+      if (isUploadCancel(err)) toast("Upload cancelled");
+      else {
+        console.error(err);
+        toast("Couldn't send your recording", { description: (err as Error)?.message });
+      }
     } finally {
+      uploadAbortRef.current = null;
       setMediaProgress(null);
     }
   };
@@ -367,6 +402,7 @@ export function useChatUploads({
     setPendingCaption,
     setPendingTimed,
     stageFiles,
+    cancelUpload,
     cancelPending,
     sendFiles,
     uploadRecording,

@@ -40,6 +40,14 @@ export interface UploadOptions {
    * Chat media never sets this.
    */
   store?: "songs";
+  /**
+   * Cancel (4.21). The caller passes an `AbortSignal`; aborting it stops the
+   * transfer rather than merely hiding the progress bar — the point of a
+   * cancel is that the bytes stop moving. Rejection is an `AbortError`, which
+   * the caller is expected to swallow: a cancelled upload is not a failure to
+   * report, it is a decision that was carried out.
+   */
+  signal?: AbortSignal;
 }
 
 type InitResponse = {
@@ -70,6 +78,34 @@ function armStallGuard(xhr: XMLHttpRequest, onStall: () => void, quietMs = stall
   return () => { if (timer) clearTimeout(timer); };
 }
 
+/** A cancelled upload, as a distinctive error rather than a generic failure. */
+function abortError(): Error {
+  const err = new Error("Upload cancelled");
+  err.name = "AbortError";
+  return err;
+}
+
+export function isUploadCancel(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
+}
+
+/**
+ * One signal that fires when either input does. `AbortSignal.any` is not in
+ * every browser this ships to, and a polyfill for it would be more code than
+ * this.
+ */
+function anySignal(signals: AbortSignal[]): AbortSignal {
+  const controller = new AbortController();
+  for (const s of signals) {
+    if (s.aborted) {
+      controller.abort();
+      break;
+    }
+    s.addEventListener("abort", () => controller.abort(), { once: true });
+  }
+  return controller.signal;
+}
+
 async function fetchBounded(input: string, init: RequestInit, ms = FETCH_TIMEOUT_MS): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
@@ -87,7 +123,7 @@ export async function uploadFile(file: File, opts: UploadOptions = {}): Promise<
   const init = await startUpload(file, opts).catch(() => null);
   if (init && init.mode === "presigned" && init.url) {
     try {
-      await putToPresignedUrl(init.url, init.headers, file, opts.onProgress);
+      await putToPresignedUrl(init.url, init.headers, file, opts.onProgress, opts.signal);
     } catch (err) {
       if (!storeRefusedUs(err)) throw err;
       // The store itself said no (typically: it is full). Ask for a fresh
@@ -99,7 +135,7 @@ export async function uploadFile(file: File, opts: UploadOptions = {}): Promise<
       if (!again || again.mode !== "presigned" || !again.url || storeOf(again.objectKey) === storeOf(init.objectKey)) {
         throw err;
       }
-      await putToPresignedUrl(again.url, again.headers, file, opts.onProgress);
+      await putToPresignedUrl(again.url, again.headers, file, opts.onProgress, opts.signal);
       return completeUpload(again, file, opts);
     }
     return completeUpload(init, file, opts);
@@ -151,8 +187,10 @@ async function putToPresignedUrl(
   url: string,
   headers: Record<string, string> | undefined,
   file: File,
-  onProgress?: (fraction: number) => void
+  onProgress?: (fraction: number) => void,
+  signal?: AbortSignal
 ): Promise<void> {
+  if (signal?.aborted) throw abortError();
   const FAST_THRESHOLD = 10 * 1024 * 1024;
 
   if (file.size < FAST_THRESHOLD && typeof fetch !== "undefined") {
@@ -172,7 +210,7 @@ async function putToPresignedUrl(
           // and a body over the quota would throw and silently force the XHR
           // fallback for every file in the 64 KB–10 MB band.
           keepalive: file.size <= 64 * 1024,
-          signal: controller.signal,
+          signal: signal ? anySignal([controller.signal, signal]) : controller.signal,
         } as RequestInit & { priority?: string; keepalive?: boolean });
       } catch (err) {
         // If our stall timer fired, the abort is the story — not a retryable
@@ -211,6 +249,19 @@ async function putToPresignedUrl(
       disarm();
       reject(new Error("The upload stalled (no progress for a minute). Check your connection."));
     });
+    // A cancel mid-transfer aborts the request; the stall guard is disarmed so
+    // the rejection says "cancelled" rather than "stalled", which are different
+    // stories to the person who pressed the button.
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      disarm();
+      try {
+        xhr.abort();
+      } catch {}
+      reject(abortError());
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     xhr.upload.onprogress = (event) => {
       if (onProgress && event.lengthComputable && event.total > 0) {
         onProgress(Math.min(1, event.loaded / event.total));

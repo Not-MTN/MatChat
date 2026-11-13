@@ -32,24 +32,45 @@ export function Field({
   htmlFor?: string;
   children: React.ReactNode;
 }) {
+  const caption = (
+    <>
+      {label}
+      {required ? <span className="ms-0.5 text-danger">*</span> : null}
+    </>
+  );
+  const foot = error ? (
+    <p role="alert" className="text-[12px] font-medium text-danger">
+      {error}
+    </p>
+  ) : hint ? (
+    <p className="text-[12px] text-fog">{hint}</p>
+  ) : null;
+
+  /*
+   * Two ways to associate, both spelled here once. A caller with an `id` gets a
+   * `for`/`id` pair. A caller without one — the common case, where the field is
+   * a single input with no ref to hand out — gets the label WRAPPING the
+   * control, which the browser associates implicitly. The alternative, an
+   * unassociated label above an input, is what the copies of this component
+   * had been doing: a name with no connection to the thing it names.
+   */
+  if (htmlFor) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={htmlFor} className="text-[12.5px] font-semibold text-mist">
+          {caption}
+        </label>
+        {children}
+        {foot}
+      </div>
+    );
+  }
   return (
-    <div className="flex flex-col gap-1.5">
-      <label
-        htmlFor={htmlFor}
-        className="text-[12.5px] font-semibold text-mist"
-      >
-        {label}
-        {required ? <span className="ms-0.5 text-danger">*</span> : null}
-      </label>
+    <label className="flex flex-col gap-1.5">
+      <span className="text-[12.5px] font-semibold text-mist">{caption}</span>
       {children}
-      {error ? (
-        <p role="alert" className="text-[12px] font-medium text-danger">
-          {error}
-        </p>
-      ) : hint ? (
-        <p className="text-[12px] text-fog">{hint}</p>
-      ) : null}
-    </div>
+      {foot}
+    </label>
   );
 }
 
@@ -137,21 +158,90 @@ export function SettingRow({
   subtitle,
   children,
   htmlFor,
+  divided = false,
 }: {
   title: string;
   subtitle?: string;
   children?: React.ReactNode;
   htmlFor?: string;
+  /**
+   * Draw a hairline under the row. Off by default: a list that already has
+   * separators of its own would otherwise show two lines between rows.
+   */
+  divided?: boolean;
 }) {
   return (
-    <div className="flex min-h-14 items-center justify-between gap-4 border-b border-line py-2.5 last:border-b-0">
+    <div
+      className={`flex min-h-14 items-center justify-between gap-4 py-2.5 ${
+        divided ? "border-b border-line last:border-b-0" : ""
+      }`}
+    >
       <div className="min-w-0">
-        <label htmlFor={htmlFor} className="block text-[13.5px] font-medium text-ink">
-          {title}
-        </label>
+        {/*
+          * A <label> with no `for` labels nothing — it is a heading pretending to
+          * be a form label, and a screen reader announces the row's control with
+          * no name. Rows whose control already carries its own `aria-label` (a
+          * switch) use a span; rows that point at an input get the real label.
+          */}
+        {htmlFor ? (
+          <label htmlFor={htmlFor} className="block text-[13.5px] font-medium text-ink">
+            {title}
+          </label>
+        ) : (
+          <span className="block text-[13.5px] font-medium text-ink">{title}</span>
+        )}
         {subtitle ? <p className="mt-0.5 text-[12px] leading-snug text-fog">{subtitle}</p> : null}
       </div>
       <div className="shrink-0">{children}</div>
+    </div>
+  );
+}
+
+/**
+ * A labelled slider. The value is shown as text beside the label, because a
+ * thumb alone cannot tell you that the text size is 15px — and the four range
+ * inputs this replaces each printed the number in their own way, or not at all.
+ */
+export function Slider({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  onChange,
+  valueText,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  onChange: (next: number) => void;
+  /** What the number means, e.g. "15px" — announced as the slider's value text. */
+  valueText?: string;
+}) {
+  const id = useId();
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-baseline justify-between gap-3">
+        <label htmlFor={id} className="text-[12.5px] font-semibold text-mist">
+          {label}
+        </label>
+        {valueText ? (
+          <span className="text-[12px] tabular-nums text-fog">{valueText}</span>
+        ) : null}
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        aria-valuetext={valueText}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full rounded-full accent-[var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+      />
     </div>
   );
 }

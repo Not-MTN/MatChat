@@ -18836,6 +18836,135 @@ async function main() {
     );
   }
 
+  // ══ 4.28 · ONE FORM KIT ═════════════════════════════════════════════════════
+  /*
+   * Settings and the profile editor each grew their own label-over-input, their
+   * own switch, their own number-in-a-range. The kit in components/ui/Field had
+   * existed since the design pass and nothing imported it.
+   *
+   * The checks below are about what the copies got WRONG, not about pixels: a
+   * label that names nothing is invisible to a screen reader, and a switch with
+   * no accessible name is a button that says "button".
+   */
+  section("63o. One form kit, and the labels actually name their controls");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const { Field: KitField, SettingRow, Slider, Toggle } = await import("../components/ui/Field");
+
+    // ── Field: the label reaches the control ────────────────────────────────
+    const implicit = await render(
+      el(KitField, { label: "Display name" }, el("input", { id: "n1", type: "text" }))
+    );
+    const wrappedInput = implicit.host.querySelector("input")!;
+    const wrappingLabel = wrappedInput.closest("label");
+    check(
+      !!wrappingLabel && wrappingLabel.textContent?.includes("Display name"),
+      "without an id the label wraps the control, so the association is implicit but real"
+    );
+
+    const explicit = await render(
+      el(KitField, { label: "Bio", htmlFor: "bio-1" }, el("textarea", { id: "bio-1" }))
+    );
+    const forLabel = explicit.host.querySelector("label") as HTMLLabelElement | null;
+    check(
+      forLabel?.htmlFor === "bio-1" && explicit.host.querySelector("#bio-1") !== null,
+      "with an id it uses for/id instead — both spellings, one component"
+    );
+
+    const withHint = await render(
+      el(KitField, { label: "Phone", hint: "Digits only." }, el("input", { type: "tel" }))
+    );
+    check(withHint.host.textContent?.includes("Digits only."), "a hint renders below the control");
+    const withError = await render(
+      el(KitField, { label: "Phone", hint: "Digits only.", error: "Not a number." }, el("input", { type: "tel" }))
+    );
+    check(
+      !!withError.host.querySelector('[role="alert"]') && !withError.host.textContent?.includes("Digits only."),
+      "an error replaces the hint and is announced, rather than stacking under it"
+    );
+
+    await act(async () => {
+      implicit.root.unmount();
+      explicit.root.unmount();
+      withHint.root.unmount();
+      withError.root.unmount();
+    });
+
+    // ── SettingRow: never a <label> that labels nothing ─────────────────────
+    let flipped = 0;
+    const row = await render(
+      el(
+        SettingRow,
+        { title: "Sounds", subtitle: "A quiet tone." },
+        el(Toggle, { checked: false, onChange: () => { flipped++; }, label: "Sounds" })
+      )
+    );
+    const switchEl = row.host.querySelector('[role="switch"]') as HTMLButtonElement | null;
+    check(
+      switchEl?.getAttribute("aria-label") === "Sounds" && switchEl?.getAttribute("aria-checked") === "false",
+      "the row's switch carries its own name and state"
+    );
+    check(
+      row.host.querySelector("label") === null && row.host.querySelector("span")?.textContent === "Sounds",
+      "…and the row title is a span, not a <label> with no for="
+    );
+    await act(async () => {
+      switchEl?.click();
+    });
+    check(flipped === 1, "tapping it reports exactly one change");
+    await act(async () => {
+      row.root.unmount();
+    });
+
+    // ── Slider: the number means something and says so ──────────────────────
+    let sized = 0;
+    const slider = await render(
+      el(Slider, { label: "Text size", value: 15, min: 12, max: 20, valueText: "15px", onChange: (n: number) => { sized = n; } })
+    );
+    const range = slider.host.querySelector('input[type="range"]') as HTMLInputElement | null;
+    check(
+      !!range && range.getAttribute("aria-valuetext") === "15px",
+      "the slider announces what the number means, not just the number"
+    );
+    check(
+      (slider.host.querySelector("label") as HTMLLabelElement | null)?.htmlFor === range?.id && !!range?.id,
+      "…and its label points at it by id"
+    );
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+      setter?.call(range, "18");
+      range?.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    check(sized === 18, "dragging reports a number, not a string", String(sized));
+    await act(async () => {
+      slider.root.unmount();
+    });
+
+    // ── the copies are gone ─────────────────────────────────────────────────
+    const settingsSrc = read("components/settings/SettingsModal.tsx");
+    const profileSrc = read("components/profile/EditProfileModal.tsx");
+    check(
+      !settingsSrc.includes('role="switch"'),
+      "Settings no longer hand-rolls a switch — every one is the kit's"
+    );
+    check(
+      !/type="range"/.test(settingsSrc) && !/type="range"/.test(profileSrc),
+      "…nor a bare range input in either screen"
+    );
+    check(
+      settingsSrc.includes('from "@/components/ui/Field"') &&
+        profileSrc.includes('from "@/components/ui/Field"'),
+      "…because both screens import the kit"
+    );
+    check(
+      (settingsSrc.match(/<ToggleRow/g) ?? []).length >= 10,
+      "…and the rows that used to be bespoke now go through it",
+      String((settingsSrc.match(/<ToggleRow/g) ?? []).length)
+    );
+  }
+
   // ══ 4.27 · SEARCH INSIDE SETTINGS ═══════════════════════════════════════════
   section("63m. Finding the switch you came for");
   {

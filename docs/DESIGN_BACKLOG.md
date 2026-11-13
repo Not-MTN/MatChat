@@ -174,7 +174,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 |---|---|---|
 | 4.26 | Stop being a modal: a full route with a nested rail and deep-linkable sections (`SettingsModal` is 1,600+ lines) | AI |
 | 4.27 | **Search inside settings** instead of more categories — a static index of 21 switches with the words people type, in the rail, with page names from one `PAGE_TITLES` map (**done**) | **done**
-| 4.28 | One shared form kit (row / toggle / segmented / slider) — currently every section is bespoke | AI |
+| 4.28 | One shared form kit (row / toggle / segmented / slider) — `components/ui/Field.tsx` gained a `Slider` (value shown and announced via `aria-valuetext`), `SettingRow` stopped rendering a `<label>` with no `for` (a span now, since the switch carries its own name), `Field` associates implicitly when given no id; Settings' `ToggleRow`/`SelectRow`/`Field` and the profile editor's `Field` and chorus slider all route through it, and no screen hand-rolls a switch or a raw range input (**done**) | **done** |
 | 4.29 | Collapse 8 pages to ~5 | AI |
 | 4.30 | "Reset appearance" — one button on the Themes page, resetting to `DEFAULT_CHAT_PREFS` for the nine appearance keys (no second copy of the defaults) | **done** |
 | 4.31 | Storage screen: "cached media — 340 MB — Clear" | **done** — `CachedMediaRow` on the chat settings page: the figure comes from `navigator.storage.estimate()` (KB under a megabyte), a browser that does not report it says "This browser does not report storage use." instead of showing zero, and Clear deletes only Cache Storage keys this app created, then re-measures so the number moves if it moved | AI |

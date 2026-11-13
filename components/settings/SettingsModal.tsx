@@ -12,6 +12,7 @@ import { userLabel, type PrivacyScope, PRIVACY_LABELS, DEFAULT_PRIVACY } from "@
 import { signOutAndLeave } from "@/lib/auth-client";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
+import { Field as FormField, Select as FormSelect, SettingRow, Slider, Toggle } from "@/components/ui/Field";
 import { RecoveryBotsSection } from "@/components/settings/RecoveryBotsSection";
 import { usePrefs } from "@/components/providers";
 import {
@@ -752,20 +753,14 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
               <LanguageCard label="فارسی" selected={prefs.language === "fa"} onSelect={() => setPrefs({ language: "fa" })} />
             </div>
           </div>
-          <div>
-            <div className="mb-1 flex justify-between text-sm text-ink">
-              <span>{t("Text size")}</span>
-              <span className="text-fog">{prefs.textSize}px</span>
-            </div>
-            <input
-              type="range"
-              min={12}
-              max={20}
-              value={prefs.textSize}
-              onChange={(e) => setPrefs({ textSize: Number(e.target.value) })}
-              className="w-full accent-[var(--color-accent)]"
-            />
-          </div>
+          <Slider
+            label={t("Text size")}
+            value={prefs.textSize}
+            min={12}
+            max={20}
+            valueText={`${prefs.textSize}px`}
+            onChange={(next) => setPrefs({ textSize: next })}
+          />
           <div>
             <div className="mb-2 text-sm font-medium text-ink"><Trans text={"Chat wallpaper"} /></div>
             <div className="grid grid-cols-3 gap-2">
@@ -1654,14 +1649,16 @@ function NavRow({ label, hint, onClick }: { label: string; hint: string; onClick
   );
 }
 
+/**
+ * Every labelled input in this file now comes from the shared kit (4.28). The
+ * local copy was a label that LOOKED associated — it wrapped the control, so
+ * the browser's implicit association happened to work — but it had its own type
+ * scale (`text-xs` against the kit's 12.5px), its own spacing, and no way to
+ * say "required" or carry a hint. One screen grew one field look; this is it.
+ */
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   const t = useT();
-  return (
-    <label className="block">
-      <span className="mb-1 block text-xs font-medium text-mist">{t(label)}</span>
-      {children}
-    </label>
-  );
+  return <FormField label={t(label)}>{children}</FormField>;
 }
 
 /**
@@ -1798,22 +1795,12 @@ function NotificationsPage() {
                 <Trans text={"Get alerts on this device even when MatChat is closed."} />
               </p>
             </div>
-            <button
-              onClick={() => togglePush(!subscribed)}
+            <Toggle
+              checked={subscribed}
               disabled={busy || !enabled}
-              role="switch"
-              aria-checked={subscribed}
-              aria-label={translateStaticLabel("Background notifications")}
-              className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-40 ${
-                subscribed ? "bg-accent" : "bg-pressed"
-              }`}
-            >
-              <span
-                className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-colors ${
-                  subscribed ? "start-[22px]" : "start-0.5"
-                }`}
-              />
-            </button>
+              label={translateStaticLabel("Background notifications")}
+              onChange={(next) => togglePush(next)}
+            />
           </div>
         </>
       )}
@@ -1834,20 +1821,10 @@ function ToggleRow({
 }) {
   const t = useT();
   return (
-    <div className="flex items-center gap-3 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="text-[14px] font-medium text-ink">{t(title)}</div>
-        {description && <p className="mt-0.5 text-[13px] leading-snug text-mist">{t(description)}</p>}
-      </div>
-      <button
-        onClick={() => onChange(!checked)}
-        role="switch"
-        aria-checked={checked}
-        aria-label={t(title)}
-        className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-pressed"}`}
-      >
-        <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-colors ${checked ? "start-[22px]" : "start-0.5"}`} />
-      </button>
+    <div className="py-3">
+      <SettingRow title={t(title)} subtitle={description ? t(description) : undefined}>
+        <Toggle checked={checked} onChange={onChange} label={t(title)} />
+      </SettingRow>
     </div>
   );
 }
@@ -1865,16 +1842,15 @@ function SelectRow({
 }) {
   const t = useT();
   return (
-    <div>
-      <div className="mb-1 text-sm font-medium text-ink">{t(label)}</div>
-      <select className="mc-input" value={value} onChange={(e) => onChange(e.target.value)}>
+    <FormField label={t(label)}>
+      <FormSelect value={value} onChange={(e) => onChange(e.target.value)}>
         {options.map((o) => (
           <option key={o.id} value={o.id}>
             {t(o.label)}
           </option>
         ))}
-      </select>
-    </div>
+      </FormSelect>
+    </FormField>
   );
 }
 

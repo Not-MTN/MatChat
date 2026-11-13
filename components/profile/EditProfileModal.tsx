@@ -61,6 +61,7 @@ import {
   VectorParticleShape,
 } from "@/components/ui/AppIcons";
 import { Modal } from "@/components/ui/Modal";
+import { Field as FormField, Slider } from "@/components/ui/Field";
 import {
   compressImage,
   fetchUploadLimits,
@@ -1478,21 +1479,14 @@ function Editor({
                     ? `Current Anthem: ${me.anthemTrack.title} — ${me.anthemTrack.artist}`
                     : "Pin any track as your Anthem from the Music tab, then pick its best 15s hook below:"}
                 </p>
-                <div>
-                  <div className="flex justify-between text-[11px] text-mist">
-                    <span>Chorus Start Offset</span>
-                    <span>{Math.floor((styleDraft.anthemStartMs ?? 0) / 1000)}s (+15s hook)</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={180}
-                    step={1}
-                    value={Math.floor((styleDraft.anthemStartMs ?? 0) / 1000)}
-                    onChange={(e) => patchStyle({ anthemStartMs: Number(e.target.value) * 1000 })}
-                    className="mt-1 w-full accent-emerald-400"
-                  />
-                </div>
+                <Slider
+                  label="Chorus Start Offset"
+                  value={Math.floor((styleDraft.anthemStartMs ?? 0) / 1000)}
+                  min={0}
+                  max={180}
+                  valueText={`${Math.floor((styleDraft.anthemStartMs ?? 0) / 1000)}s (+15s hook)`}
+                  onChange={(next) => patchStyle({ anthemStartMs: next * 1000 })}
+                />
               </div>
 
               {/* #22 Pinned Synced-Lyric Quote Card */}
@@ -2383,6 +2377,11 @@ function isImageUrl(v: string): boolean {
   }
 }
 
+/**
+ * The profile editor's fields are the shared ones (4.28). It had its own copy —
+ * a span over an input, with no association between the two, so a screen reader
+ * reached the input with no name at all.
+ */
 function Field({
   label,
   children,
@@ -2390,12 +2389,7 @@ function Field({
   label: string;
   children: React.ReactNode;
 }) {
-  return (
-    <div className="block">
-      <span className="mb-1.5 block text-xs font-medium text-mist">{label}</span>
-      {children}
-    </div>
-  );
+  return <FormField label={label}>{children}</FormField>;
 }
 
 function Counter({ n, max }: { n: number; max: number }) {

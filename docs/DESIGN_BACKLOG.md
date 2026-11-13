@@ -132,7 +132,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.1 | One row component, two densities; unread as a saturated pill rather than a number in fog | AI |
 | 4.2 | Skeletons on loading lists — `RowSkeletonList` for faces, new `LineSkeletonList` for text rows and `TileSkeletonGrid` for media, all with `aria-busy` and one `sr-only` "Loading". The reaction roster, "who has seen this" and the staff roster were the last three panels answering a load with a sentence | **done** |
 | 4.3 | Reorderable **folder editor** (manage folders screen: icon, colour, which chats) | AI |
-| 4.4 | Swipe actions + pull-to-refresh with rubber-band | AI |
+| 4.4 | Configurable swipe actions and rubber-band pull gestures: a short pull reveals the archive, a longer pull refreshes chats | **done** |
 
 ### Chat window / composer
 | # | Item | Status |

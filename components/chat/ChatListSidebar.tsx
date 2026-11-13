@@ -3,10 +3,12 @@ import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { Trans, useT } from "@/lib/i18n";
 import React, { useCallback, useMemo, useRef, useState } from "react";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import type { ChatSummary, ContactSummary } from "@/lib/chat-format";
 import { chatTitle, presenceLabel, userLabel } from "@/lib/chat-format";
 import type { MessageSearchFilters } from "@/lib/chat-queries";
 import {
+  chatKeys,
   useContacts,
   useCreateChat,
   useEnsureSavedChat,
@@ -90,6 +92,9 @@ export function ChatListSidebar({
 }) {
   const localizedUi = useUiText();
   const t = useT();
+  const queryClient = useQueryClient();
+  const refreshingChats = useIsFetching({ queryKey: chatKeys.chats }) > 0;
+  const refreshChats = useCallback(() => { void queryClient.invalidateQueries({ queryKey: chatKeys.chats }); }, [queryClient]);
   const { data: me } = useMe();
   const { data: contacts } = useContacts();
   const createChat = useCreateChat();
@@ -165,10 +170,11 @@ export function ChatListSidebar({
   const {
     height: archiveHeight,
     dragging: archiveDragging,
+    refreshReady,
     collapse: collapseArchive,
     expand: expandArchive,
     handlers: archiveHandlers,
-  } = useArchiveReveal(tab === "chats" && folder !== "archive", listRef);
+  } = useArchiveReveal(tab === "chats" && folder !== "archive", listRef, refreshChats);
   const enterArchive = useCallback(() => {
     setFolder("archive");
     collapseArchive();
@@ -494,8 +500,11 @@ export function ChatListSidebar({
       <div
         ref={listRef}
         {...(tab === "chats" && folder !== "archive" ? archiveHandlers : {})}
-        className="min-h-0 flex-1 overflow-y-auto px-1 pb-2"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-1 pb-2"
       >
+        {(refreshReady || refreshingChats) && tab === "chats" && <div role="status" className="py-2 text-center text-xs text-mist" data-pull-refresh="">
+          {refreshReady ? t("Release to refresh") : t("Refreshing chats…")}
+        </div>}
         {/* Saved Messages: your personal space, pinned above everything. */}
         {tab === "chats" && folder === "inbox" && !q && (
           <button

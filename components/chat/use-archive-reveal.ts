@@ -27,6 +27,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export const ARCHIVE_ROW_HEIGHT = 56;
 const THRESHOLD = 44;
 const MAX_PULL = 84;
+export const REFRESH_PULL_THRESHOLD = 70;
 /** Wheel deltas decay so a single flick does not latch the row open. */
 const WHEEL_DECAY_MS = 220;
 
@@ -37,6 +38,8 @@ export interface ArchiveReveal {
   pinned: boolean;
   /** True while the finger/wheel is actively dragging it. */
   dragging: boolean;
+  /** A longer pull will refresh the list on release. */
+  refreshReady: boolean;
   /** Hide the row (e.g. after opening the archive). */
   collapse: () => void;
   /** Show it programmatically (e.g. when leaving the archive view). */
@@ -57,7 +60,8 @@ export interface ArchiveReveal {
  */
 export function useArchiveReveal(
   enabled: boolean,
-  scrollRef: React.RefObject<HTMLDivElement | null>
+  scrollRef: React.RefObject<HTMLDivElement | null>,
+  onRefresh?: () => void
 ): ArchiveReveal {
   const [pull, setPull] = useState(0);
   /** Mirrors `pull` so gesture handlers can read it without stale closures. */
@@ -127,7 +131,7 @@ export function useArchiveReveal(
     [enabled, dragging, scrollRef]
   );
 
-  const finishTouch = useCallback(() => {
+  const finishTouch = useCallback((cancelled = false) => {
     startY.current = null;
     startX.current = null;
     axis.current = "none";
@@ -135,10 +139,11 @@ export function useArchiveReveal(
     // The latch decision reads `pullRef`, not the `setPull` updater argument:
     // a state updater must be pure, and React may invoke it twice (StrictMode),
     // which would fire this side effect twice.
-    if (pullRef.current >= THRESHOLD) setPinned(true);
+    if (!cancelled && pullRef.current >= REFRESH_PULL_THRESHOLD && onRefresh) onRefresh();
+    else if (!cancelled && pullRef.current >= THRESHOLD) setPinned(true);
     pullRef.current = 0;
     setPull(0);
-  }, []);
+  }, [onRefresh]);
 
   const onScroll = useCallback(() => {
     // Scrolling the list back down puts the row away again, exactly like
@@ -189,13 +194,14 @@ export function useArchiveReveal(
     height,
     pinned: enabled && pinned,
     dragging,
+    refreshReady: enabled && pull >= REFRESH_PULL_THRESHOLD,
     collapse,
     expand,
     handlers: {
       onTouchStart,
       onTouchMove,
-      onTouchEnd: finishTouch,
-      onTouchCancel: finishTouch,
+      onTouchEnd: () => finishTouch(),
+      onTouchCancel: () => finishTouch(true),
       onScroll,
     },
   };

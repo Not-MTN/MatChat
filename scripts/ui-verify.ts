@@ -18968,6 +18968,17 @@ async function main() {
     );
   }
 
+  section("63zj. Pull-to-refresh coexists with archive reveal");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const gesture = fs.readFileSync(join(root, "components/chat/use-archive-reveal.ts"), "utf8");
+    const sidebar = fs.readFileSync(join(root, "components/chat/ChatListSidebar.tsx"), "utf8");
+    check(gesture.includes("REFRESH_PULL_THRESHOLD = 70") && gesture.includes("pullRef.current >= REFRESH_PULL_THRESHOLD"), "a longer pull triggers refresh instead of an archive reveal");
+    check(gesture.includes("onTouchCancel: () => finishTouch(true)"), "cancelling a gesture does not refresh");
+    check(sidebar.includes("invalidateQueries({ queryKey: chatKeys.chats })") && sidebar.includes('data-pull-refresh=""'), "the gesture refreshes the real chat query and displays status");
+  }
+
   section("63zi. Avatar and story-ring polish");
   {
     const fs = await import("node:fs");

@@ -52,6 +52,9 @@ export function StoriesBar({
   const [viewerStoryIndex, setViewerStoryIndex] = useState(0);
   const [storyProgress, setStoryProgress] = useState(0);
   const [viewerPaused, setViewerPaused] = useState(false);
+  const [replyFocused, setReplyFocused] = useState(false);
+  const holdStarted = useRef<number | null>(null);
+  const suppressStoryTap = useRef(false);
   const [replyDraft, setReplyDraft] = useState("");
   const [sendingReply, setSendingReply] = useState(false);
 
@@ -104,6 +107,9 @@ export function StoriesBar({
       setViewerStoryIndex(0);
       setStoryProgress(0);
       setReplyDraft("");
+      setViewerPaused(false);
+      setReplyFocused(false);
+      holdStarted.current = null;
       const first = ring.stories[0]!;
       void markViewed(first.id);
       if (first.musicTrack) {
@@ -151,8 +157,9 @@ export function StoriesBar({
   }, [activeStory, stepStory]);
 
   useEffect(() => {
-    if (!activeStory || viewerPaused || replyDraft.trim().length > 0) return;
+    if (!activeStory || viewerPaused || replyFocused || replyDraft.trim().length > 0) return;
     const interval = window.setInterval(() => {
+      if (document.hidden) return;
       setStoryProgress((prev) => {
         const next = prev + 100 / (STORY_DURATION_MS / 100);
         if (next >= 100) {
@@ -163,7 +170,7 @@ export function StoriesBar({
       });
     }, 100);
     return () => window.clearInterval(interval);
-  }, [activeStory, viewerPaused, replyDraft, stepStory]);
+  }, [activeStory, viewerPaused, replyFocused, replyDraft, stepStory]);
 
   if (!currentUserId) return null;
 
@@ -513,9 +520,6 @@ export function StoriesBar({
           size="md"
         >
           <div
-            onPointerDown={() => setViewerPaused(true)}
-            onPointerUp={() => setViewerPaused(false)}
-            onPointerCancel={() => setViewerPaused(false)}
             className="relative flex max-h-[86dvh] min-h-[390px] flex-col justify-between overflow-hidden rounded-2xl p-3.5 text-white select-none sm:min-h-[440px] sm:p-4"
             style={{
               background: activeStory.bgGradient || STORY_GRADIENTS[0],
@@ -653,7 +657,21 @@ export function StoriesBar({
 
             {/* Edge-Tap Navigation Zones + Story Body */}
             <div
+              onPointerDown={(e) => {
+                if (!e.isPrimary) return;
+                holdStarted.current = Date.now();
+                suppressStoryTap.current = false;
+                setViewerPaused(true);
+              }}
+              onPointerUp={() => {
+                if (holdStarted.current !== null) suppressStoryTap.current = Date.now() - holdStarted.current >= 350;
+                holdStarted.current = null;
+                setViewerPaused(false);
+              }}
+              onPointerCancel={() => { holdStarted.current = null; suppressStoryTap.current = true; setViewerPaused(false); }}
+              onPointerLeave={() => { if (holdStarted.current !== null) { holdStarted.current = null; suppressStoryTap.current = true; setViewerPaused(false); } }}
               onClick={(e) => {
+                if (suppressStoryTap.current) { suppressStoryTap.current = false; return; }
                 const rect = e.currentTarget.getBoundingClientRect();
                 const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
                 if (ratio < 0.3) stepStory(-1);
@@ -727,6 +745,8 @@ export function StoriesBar({
                 <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1.5 backdrop-blur-sm">
                   <input
                     value={replyDraft}
+                    onFocus={() => setReplyFocused(true)}
+                    onBlur={() => setReplyFocused(false)}
                     onChange={(e) => setReplyDraft(e.target.value.slice(0, 240))}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && replyDraft.trim()) {

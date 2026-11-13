@@ -19231,6 +19231,9 @@ async function main() {
     const header = fs.readFileSync(join(root, "components/chat/ChatHeader.tsx"), "utf8");
     check(avatar.includes("PALETTES[hash(label)") && avatar.includes("motion-safe:animate-pulse"), "avatar initials are deterministic and online animation respects reduced motion");
     check(stories.includes("mc-story-ring") && profile.includes("mc-story-ring"), "story and profile reuse the same ring style");
+    check(stories.includes("suppressStoryTap.current = Date.now() - holdStarted.current >= 350") && stories.includes("if (suppressStoryTap.current)"), "holding a story pauses without advancing when released");
+    check(stories.includes("viewerPaused || replyFocused || replyDraft.trim().length > 0") && stories.includes("if (document.hidden) return"), "story progress pauses during replies and in background tabs");
+    check(stories.includes("onPointerCancel={() => { holdStarted.current = null") && stories.includes("onPointerLeave={() =>"), "cancelled or abandoned holds resume the story timer");
     check(header.includes("lastSeenText"), "chat headers display human last-seen copy");
   }
 

@@ -195,7 +195,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 ### Stories
 | # | Item | Status |
 |---|---|---|
-| 4.37 | Full-screen player chrome: segmented progress bars, hold-to-pause, swipe-up viewers list, reply/react bar, seen-state fade, "your story" archive | AI |
+| 4.37 | Story viewer has segmented progress, reply/reactions, keyboard navigation and hold-to-pause without navigating on release; it pauses while replying or the document is hidden. Full-screen chrome, swipe-up viewers, seen-state fade and own-story archive remain | **partial** |
 | 4.38 | One story ring: `.mc-story-ring`, amber→red→violet for unseen, a grey hairline for seen (weight, not hue). The tray and the profile's highlights both use it | **done** |
 
 ### Music (beyond the mini player)

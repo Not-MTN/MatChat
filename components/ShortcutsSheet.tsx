@@ -27,7 +27,8 @@ const GROUPS: { title: string; rows: { keys: string[]; label: string }[] }[] = [
   {
     title: "Anywhere",
     rows: [
-      { keys: ["⌘", "K"], label: "Jump to a chat, a section or a setting" },
+      { keys: ["Ctrl / ⌘", "K"], label: "Jump to a chat, a section or a setting" },
+      { keys: ["Ctrl / ⌘", "Shift", "F"], label: "Search messages, chats and people" },
       { keys: ["?"], label: "This list" },
       { keys: ["Esc"], label: "Close whatever is open" },
     ],
@@ -44,8 +45,8 @@ const GROUPS: { title: string; rows: { keys: string[]; label: string }[] }[] = [
   {
     title: "In a conversation",
     rows: [
-      { keys: ["⌘", "F"], label: "Search this chat" },
-      { keys: ["Enter"], label: "Send · Shift+Enter for a new line" },
+      { keys: ["Ctrl / ⌘", "F"], label: "Search this chat" },
+      { keys: ["Enter"], label: "Send if enabled · Shift+Enter for a new line" },
       { keys: ["Esc"], label: "Close the search, picker or reply bar" },
     ],
   },
@@ -72,7 +73,7 @@ export function ShortcutsSheet({ open, onClose }: { open: boolean; onClose: () =
         {GROUPS.map((group) => (
           <section key={group.title} className="mb-4 last:mb-0">
             <h3 className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-fog">
-              {group.title}
+              {t(group.title)}
             </h3>
             <dl className="overflow-hidden rounded-[var(--radius-sm)] border border-line">
               {group.rows.map((row) => (
@@ -80,7 +81,7 @@ export function ShortcutsSheet({ open, onClose }: { open: boolean; onClose: () =
                   key={row.label}
                   className="flex items-center justify-between gap-3 border-b border-line px-3 py-2 last:border-b-0"
                 >
-                  <dt className="min-w-0 text-[13px] text-ink">{row.label}</dt>
+                  <dt className="min-w-0 text-[13px] text-ink">{t(row.label)}</dt>
                   <dd className="flex shrink-0 items-center gap-1">
                     {row.keys.map((key) => (
                       <kbd
@@ -102,7 +103,7 @@ export function ShortcutsSheet({ open, onClose }: { open: boolean; onClose: () =
           </h3>
           <ul className="space-y-1 text-[12px] text-fog">
             {NOT_KEYS.map((line) => (
-              <li key={line}>{line}</li>
+              <li key={line}>{t(line)}</li>
             ))}
           </ul>
         </section>

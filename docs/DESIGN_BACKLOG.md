@@ -246,7 +246,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 5.11 | Staff health section shows per-instance streams and operational failures, cleanup lag and blob usage; HTTP error rate remains unavailable until request/response counters are instrumented | **partial** |
 | 5.12 | Moderation queue moved to the staff panel with an open-report count badge; server-side role checks remain in place | **done** |
 | 5.13 | Feature flags, DB-backed, with a staff toggle screen | **done** |
-| 5.14 | `?` help sheet — built as `ShortcutsSheet` (it lists keys, and says what deliberately has no key); the inline-copy consolidation is still open | **partial** |
+| 5.14 | `?` help sheet consolidates keyboard guidance, including global search, both modifier conventions and the send preference; headings and descriptions are translated | **done** |
 
 ---
 

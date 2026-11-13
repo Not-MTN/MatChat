@@ -18511,6 +18511,9 @@ async function main() {
     );
 
     const shortcuts = read("components/ShortcutsSheet.tsx");
+    check(shortcuts.includes('"Ctrl / ⌘", "Shift", "F"'), "the help sheet documents global search for both modifier conventions");
+    check(shortcuts.includes("{t(row.label)}") && shortcuts.includes("{t(group.title)}"), "shortcut descriptions and group headings follow the selected language");
+    check(shortcuts.includes("Send if enabled"), "the Enter shortcut acknowledges the send preference");
     check(shortcuts.includes('e.key !== "?"'), "`?` opens the shortcut sheet");
     check(shortcuts.includes("isContentEditable === true"), "…except where a question mark is a character");
     check(

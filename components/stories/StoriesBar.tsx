@@ -345,7 +345,7 @@ export function StoriesBar({
                 type="button"
                 onClick={() => setComposerOpen(false)}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
-              >
+                aria-label={t("Close")}>
                 <CloseXIcon size={15} />
               </button>
             </div>
@@ -644,7 +644,7 @@ export function StoriesBar({
                     type="button"
                     onClick={() => setViewerRingIndex(null)}
                     className="flex h-7 w-7 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/60"
-                  >
+                    aria-label={t("Close")}>
                     <CloseXIcon size={14} />
                   </button>
                 </div>

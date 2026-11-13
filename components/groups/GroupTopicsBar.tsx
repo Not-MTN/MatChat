@@ -356,7 +356,7 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
                 type="button"
                 onClick={() => setEventsOpen(false)}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
-              >
+                aria-label={t("Close")}>
                 <CloseXIcon size={15} />
               </button>
             </div>

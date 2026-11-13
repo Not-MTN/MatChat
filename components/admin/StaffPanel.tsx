@@ -164,6 +164,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
                     type="button"
                     onClick={() => setRole(r)}
                     aria-pressed={role === r}
+                    aria-label={ROLE_LABELS[r]}
                     data-grant-role={r}
                     className={`rounded-full px-3 py-1.5 text-[12px] font-bold transition-colors ${
                       role === r ? "bg-accent text-white" : "bg-inset text-mist hover:bg-hover hover:text-ink"

@@ -18836,6 +18836,42 @@ async function main() {
     );
   }
 
+  // ══ 8.3 · EVERY CONTROL HAS A NAME ══════════════════════════════════════════
+  /*
+   * The audit that found this said "~500 buttons without an accessible name".
+   * The real number, measured over the JSX rather than guessed from a grep, was
+   * seven — every one of them an icon-only ✕ on a panel. A scary estimate and a
+   * small true number are both worth having; the fix is only possible with the
+   * second, and a gate is only useful if it stays true.
+   *
+   * scripts/a11y-names.ts walks the real AST: a control is named if it has text
+   * a person could read, or aria-label / aria-labelledby / title. It is imported
+   * here so a new icon-only button fails the build instead of shipping.
+   */
+  section("63q. No control in the app is a nameless button");
+  {
+    const { findUnnamedControls } = await import("./a11y-names");
+    const unnamed = findUnnamedControls();
+    check(
+      unnamed.length === 0,
+      "every button has a name a screen reader can say and voice control can press",
+      unnamed.slice(0, 6).map((u) => `${u.file}:${u.line}`).join(", ")
+    );
+
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const stories = read("components/stories/StoriesBar.tsx");
+    check(
+      (stories.match(/aria-label=\{t\("Close"\)\}/g) ?? []).length >= 2,
+      "…including the ✕ on a story, where the glyph was the only thing naming it"
+    );
+    check(
+      read("components/admin/StaffPanel.tsx").includes("aria-label={ROLE_LABELS[r]}"),
+      "…and the role pills, which said 'curator' only to people who could see"
+    );
+  }
+
   // ══ 5.5 · CALL SCREENS ══════════════════════════════════════════════════════
   /*
    * What used to exist: a toast in the corner when someone rang, and — when you

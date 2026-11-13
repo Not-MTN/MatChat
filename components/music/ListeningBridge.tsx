@@ -496,7 +496,7 @@ export function ListeningBridge() {
               type="button"
               onClick={() => setDrawerOpen(false)}
               className="flex h-6 w-6 items-center justify-center rounded-full text-fog hover:bg-hover hover:text-ink"
-            >
+              aria-label={t("Close")}>
               <CloseXIcon size={13} />
             </button>
           </div>

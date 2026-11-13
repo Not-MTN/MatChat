@@ -390,7 +390,7 @@ export function ChatCollabBar({
                 type="button"
                 onClick={() => setChecklistsOpen(false)}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
-              >
+                aria-label={t("Close")}>
                 <CloseXIcon size={15} />
               </button>
             </div>
@@ -614,7 +614,7 @@ export function ChatCollabBar({
                 type="button"
                 onClick={() => setTournamentsOpen(false)}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
-              >
+                aria-label={t("Close")}>
                 <CloseXIcon size={15} />
               </button>
             </div>

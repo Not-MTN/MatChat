@@ -39,6 +39,8 @@ export default function LoginPage({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [emailError, setEmailError] = useState("");
+  const [passwordError, setPasswordError] = useState("");
   const [loading, setLoading] = useState(false);
 
   /**
@@ -146,11 +148,15 @@ export default function LoginPage({
 
         <AuthField label="Email">
           {(id) => (
+            <>
             <input
               id={id}
               type="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => { setEmail(e.target.value); setEmailError(""); }}
+              onInvalid={(e) => setEmailError(e.currentTarget.validationMessage)}
+              aria-invalid={!!emailError || undefined}
+              aria-describedby={`${id}-error`}
               required
               // `webauthn` last enables the browser's passkey autofill
               // (conditional UI) on this field — see the effect above.
@@ -158,6 +164,8 @@ export default function LoginPage({
               className={inputClass}
               placeholder="you@example.com"
             />
+            <p id={`${id}-error`} aria-live="polite" className="min-h-4 text-xs text-danger">{emailError}</p>
+            </>
           )}
         </AuthField>
 
@@ -166,7 +174,9 @@ export default function LoginPage({
             <AuthPasswordInput
               id={id}
               value={password}
-              onChange={setPassword}
+              onChange={(value) => { setPassword(value); setPasswordError(""); }}
+              error={passwordError}
+              onInvalid={setPasswordError}
               autoComplete="current-password"
               placeholder="••••••••"
             />

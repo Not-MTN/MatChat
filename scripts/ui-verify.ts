@@ -11454,14 +11454,29 @@ async function main() {
       "…and the two ids are distinct, so one label cannot claim the other's field"
     );
 
-    const emailLabel = labels.find((l) => l.textContent === "Email")!;
-    const emailInput = inputs.find((i) => i.getAttribute("id") === emailLabel.getAttribute("for"));
+    let invalidPassword = "";
+    await act(async () => {
+      root.render(el(AuthField, { label: "Password" }, (id: string) => el(AuthPasswordInput, {
+        id, value: "", onChange: () => {}, autoComplete: "new-password", error: "Required", onInvalid: (message: string) => { invalidPassword = message; },
+      })));
+    });
+    const invalidInput = host.querySelector("input")!;
+    invalidInput.checkValidity();
+    const described = invalidInput.getAttribute("aria-describedby");
+    check(invalidInput.getAttribute("aria-invalid") === "true" && !!described && dom.window.document.getElementById(described)?.textContent === "Required", "password validation is associated with its inline error");
+    check(!!invalidPassword, "native validation reports the reason to the inline error handler");
+    await act(async () => { root.render(el(Probe, null)); });
+
+    const freshLabels = [...host.querySelectorAll("label")];
+    const freshInputs = [...host.querySelectorAll("input")];
+    const emailLabel = freshLabels.find((l) => l.textContent === "Email")!;
+    const emailInput = freshInputs.find((i) => i.getAttribute("id") === emailLabel.getAttribute("for"));
     check(
       emailInput?.getAttribute("type") === "email",
       "the Email label is attached to the email input, not to whichever field came first"
     );
 
-    const pwInput = inputs.find((i) => i.getAttribute("type") === "password")!;
+    const pwInput = freshInputs.find((i) => i.getAttribute("type") === "password")!;
     const toggle = host.querySelector('button[aria-label="Show password"]') as HTMLButtonElement | null;
     check(!!toggle, "there is a show-password control, so a failed sign-in is diagnosable");
     check(

@@ -29,6 +29,8 @@ export default function RegisterPage() {
   const [bio, setBio] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [emailError, setEmailError] = useState("");
+  const [passwordError, setPasswordError] = useState("");
   const [usernameError, setUsernameError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -116,6 +118,7 @@ export default function RegisterPage() {
                   setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase().slice(0, USERNAME_MAX));
                   setUsernameError("");
                 }}
+                onInvalid={(e) => setUsernameError(e.currentTarget.validationMessage)}
                 required
                 minLength={USERNAME_MIN}
                 maxLength={USERNAME_MAX}
@@ -136,16 +139,22 @@ export default function RegisterPage() {
 
         <AuthField label="Email">
           {(id) => (
+            <>
             <input
               id={id}
               type="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => { setEmail(e.target.value); setEmailError(""); }}
+              onInvalid={(e) => setEmailError(e.currentTarget.validationMessage)}
+              aria-invalid={!!emailError || undefined}
+              aria-describedby={`${id}-error`}
               required
               autoComplete="email"
               className={inputClass}
               placeholder="you@example.com"
             />
+            <p id={`${id}-error`} aria-live="polite" className="min-h-4 text-xs text-danger">{emailError}</p>
+            </>
           )}
         </AuthField>
 
@@ -167,7 +176,9 @@ export default function RegisterPage() {
             <AuthPasswordInput
               id={id}
               value={password}
-              onChange={setPassword}
+              onChange={(value) => { setPassword(value); setPasswordError(""); }}
+              error={passwordError}
+              onInvalid={setPasswordError}
               autoComplete="new-password"
               placeholder="8+ characters"
               minLength={8}

@@ -58,6 +58,8 @@ export function AuthPasswordInput({
   autoComplete,
   placeholder,
   minLength,
+  error,
+  onInvalid,
 }: {
   id: string;
   value: string;
@@ -66,6 +68,8 @@ export function AuthPasswordInput({
   placeholder?: string;
   /** Sign-up enforces a minimum length; sign-in must not. */
   minLength?: number;
+  error?: string;
+  onInvalid?: (message: string) => void;
 }) {
   const localizedUi = useUiText();
   const [shown, setShown] = useState(false);
@@ -79,6 +83,9 @@ export function AuthPasswordInput({
         autoComplete={autoComplete}
         placeholder={placeholder}
         minLength={minLength}
+        aria-invalid={!!error || undefined}
+        aria-describedby={`${id}-error`}
+        onInvalid={(event) => onInvalid?.(event.currentTarget.validationMessage)}
         required
         className={`${inputClass} pe-11`}
       />
@@ -87,10 +94,11 @@ export function AuthPasswordInput({
         onClick={() => setShown((v) => !v)}
         aria-label={shown ? localizedUi("Hide password") : localizedUi("Show password")}
         aria-pressed={shown}
-        className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded-lg p-2 text-mist transition-colors hover:bg-hover-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        className="absolute end-1.5 top-2 rounded-lg p-2 text-mist transition-colors hover:bg-hover-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
       >
         {shown ? <EyeOffGlyph /> : <EyeGlyph />}
       </button>
+      <p id={`${id}-error`} aria-live="polite" className="min-h-4 text-xs text-danger">{error}</p>
     </div>
   );
 }

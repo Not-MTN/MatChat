@@ -150,12 +150,12 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 |---|---|---|
 | 4.10 | Date separators (done) and a floating **"Jump to latest"** pill (`JumpToLatest`, only while scrolled up). Sticky date chip and unread divider still open | **partial** |
 | 4.11 | Scroll-position memory per chat, in `use-thread-scroll` — only a position away from the bottom is remembered, and it expires with the tab (**done**) | **done** |
-| 4.12 | Reply quotes carry a thumbnail of the replied media + jump-to-original (reuse the search-result jump/flash behaviour) | AI |
+| 4.12 | Reply quotes carry a 34 px lazy thumbnail of the replied media and jump to the original on tap (`lib/queries.ts` `RawReplyPreview.thumbUrl` → `MessageList` reply quote) (**done**) | **done** |
 | 4.13 | Code blocks already had a language chip and a copy button in `MessageList` (**done**) | **done** |
 | 4.14 | Unified radius/gap for album tiles, photos, video, stickers, GIFs | AI |
 | 4.15 | Media viewer: album filmstrip, swipe between album items, pinch-zoom with momentum, double-tap zoom, download | AI |
 | 4.16 | Video chrome already covers scrubber, timer, mute and PiP (`MediaViewer`, `MessageMedia`) (**done**) | **done** |
-| 4.17 | Reactions: "who reacted" sheet, pop when someone else reacts live, custom-emoji reactions picked (not typed) | AI |
+| 4.17 | Reactions: a "who reacted" sheet (`ReactionRosterSheet` + `GET /api/messages/[id]/reactions`, long-press or right-click a pill), a one-hop count bump and a one-shot super-reaction shine on arrival, and custom pack emoji picked as reactions (**done**) | **done** |
 | 4.18 | Voice notes: real waveform, 1×/1.5×/2×, scrub with time tooltip | AI |
 | 4.19 | Read-by panel exists (`ReadByPanel`) and the bubble footer reports it (**done**) | **done** |
 | 4.20 | One attachment card already renders icon, name, size and download (`MessageMedia`) (**done**) | **done** |

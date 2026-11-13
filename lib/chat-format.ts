@@ -540,6 +540,9 @@ export interface MessageReplyPreview {
   musicLabel?: string | null;
   /** The quoted message is a secret envelope this device could not open. */
   secretLocked?: boolean;
+  /** First attachment's URL and mime type, for the quote's thumbnail. */
+  thumbUrl?: string | null;
+  thumbMime?: string | null;
 }
 
 /**

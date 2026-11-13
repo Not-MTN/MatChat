@@ -63,6 +63,7 @@ import { AttachmentComposer } from "./AttachmentComposer";
 import { useComposerCaret } from "./use-composer-caret";
 import { ComposerActions } from "./ComposerActions";
 import { CreatePollModal } from "./CreatePollModal";
+import { ReactionRosterSheet, useReactionRoster } from "./ReactionRosterSheet";
 import { AttachMenu } from "./AttachMenu";
 import { StartGameModal } from "@/components/games/StartGameModal";
 import {
@@ -447,6 +448,7 @@ export function ChatWindow({
     (input: { chatId: string; readAt: string }) => markReadMutate(input),
     [markReadMutate]
   );
+  const reactionRoster = useReactionRoster();
   useThreadMarks({
     chatId,
     chatType: chat?.type,
@@ -1350,6 +1352,7 @@ export function ChatWindow({
           onToggleReactionPicker={openReaction}
           onToggleMoreMenu={openMore}
           onReact={reactToMessage}
+          onShowReactors={reactionRoster.open}
           onJumpToMessage={jumpToMessage}
           onRetryMessage={retryMessage}
           onOpenTimed={openTimed}
@@ -1371,6 +1374,8 @@ export function ChatWindow({
       </div>
 
       {!atBottom && hasVisibleMessages ? <JumpToLatest onJump={jumpToLatest} /> : null}
+
+      <ReactionRosterSheet messageId={reactionRoster.messageId} onClose={reactionRoster.close} />
 
       {/* Reaction picker — portal, viewport clamped (never overflows) */}
       <Popover

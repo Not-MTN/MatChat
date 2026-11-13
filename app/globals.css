@@ -826,6 +826,63 @@ body.day-mode .media-ring {
     "Segoe UI Symbol", sans-serif;
 }
 
+/*
+ * A Super Reaction is deliberately loud ONCE, at birth, then it is just a pill.
+ * The shine is a one-shot overlay (2.2s, mount-only) rather than a forever
+ * shimmer: an information-bearing control that keeps moving is a control the
+ * eye cannot stop returning to, and a thread full of them would be unusable.
+ */
+.mc-super-pill {
+  position: relative;
+  overflow: hidden;
+}
+.mc-super-pill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 30%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 70%
+  );
+  background-size: 250% 100%;
+  background-position: 180% 0;
+  animation: mcSuperShine 2.2s var(--mc-ease-out) 1 both;
+}
+@keyframes mcSuperShine {
+  from {
+    background-position: 180% 0;
+  }
+  to {
+    background-position: -80% 0;
+  }
+}
+
+/*
+ * The count gives a single small hop when it changes — live reaction, whoever
+ * sent it. The thread remounts the number on each change (`key={count}`) rather
+ * than holding a "did it grow?" effect: a remount is one node, no state, and no
+ * chance of the bump sticking if two reactions land in the same frame.
+ */
+.pill-count-bump {
+  animation: mcCountBump 320ms var(--mc-ease-out) 1;
+  display: inline-block;
+}
+@keyframes mcCountBump {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.28);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
 /* Reaction pill on a message bubble */
 .reaction-pill {
   display: inline-flex;
@@ -839,7 +896,11 @@ body.day-mode .media-ring {
   line-height: 1;
   cursor: pointer;
   user-select: none;
-  transition: all 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    background-color 0.15s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.15s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.15s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.15s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .reaction-pill:hover {
   transform: translateY(-1px) scale(1.05);

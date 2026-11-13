@@ -18462,6 +18462,57 @@ async function main() {
     );
   }
 
+  // ══ REPLY THUMBNAILS AND THE REACTION ROSTER ════════════════════════════════
+  section("63c. Reply thumbnails and \"who reacted\"");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    // 4.12 — the quote shows the picture, not a filename.
+    const queries = read("lib/queries.ts");
+    check(queries.includes("thumbUrl"), "reply metadata carries a thumbnail URL");
+    const reply = read("components/chat/MessageList.tsx");
+    check(
+      /loading="lazy"/.test(reply) && reply.includes("message.replyTo.thumbUrl"),
+      "…and the quote renders it lazily instead of typing \"photo.jpg\""
+    );
+    check(read("lib/chat-format.ts").includes("thumbUrl"), "…with the wire type to match");
+
+    // 4.17 — a count you can interrogate.
+    const route = read("app/api/messages/[id]/reactions/route.ts");
+    check(/export async function GET/.test(route), "the roster has an endpoint");
+    check(queries.includes("messageReactionRoster"), "…backed by a query that checks you can read the message");
+    const roster = read("components/chat/ReactionRosterSheet.tsx");
+    check(roster.includes("useReactionRoster"), "…and a sheet host the thread mounts once");
+    check(
+      read("components/chat/ChatWindow.tsx").includes("<ReactionRosterSheet"),
+      "…which is actually mounted"
+    );
+    check(
+      /onShowReactors/.test(reply) && /onPointerDown=\{startRosterHold\}/.test(reply),
+      "a long-press or right-click on a pill asks who, without stealing the tap-to-agree"
+    );
+
+    // 4.17 — custom emoji are picked, not typed, and the arrival is legible.
+    const picker = read("components/chat/EmojiPicker.tsx");
+    check(
+      picker.includes("CustomEmojiInline shortcode={it.shortcode} size={22}"),
+      "a custom pack emoji can be picked as a reaction, not typed as a shortcode"
+    );
+    check(
+      /onPointerDown=\{startRosterHold\}/.test(reply) &&
+        reply.includes("pill-count-bump"),
+      "the count hops once when it lands, instead of a permanent shimmer"
+    );
+    const gcss2 = read("app/globals.css");
+    check(
+      gcss2.includes(".mc-super-pill::after") && gcss2.includes("@keyframes mcSuperShine"),
+      "a super reaction shines once on arrival, then goes still"
+    );
+  }
+
   // ══ THE STYLESHEET MUST PARSE ═══════════════════════════════════════════════
   section("70b. globals.css parses — the sheet a type checker never looks at");
   {

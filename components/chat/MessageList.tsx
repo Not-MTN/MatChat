@@ -81,6 +81,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   onToggleReactionPicker,
   onToggleMoreMenu,
   onReact,
+  onShowReactors,
   onJumpToMessage,
   onRetryMessage,
   showActions,
@@ -118,6 +119,8 @@ export const MessageGroup = React.memo(function MessageGroup({
   onToggleReactionPicker: (messageId: string) => void;
   onToggleMoreMenu: (messageId: string) => void;
   onReact: (messageId: string, emoji: string, isSuper?: boolean) => void;
+  /** Long-press / right-click on a reaction pill: who reacted. */
+  onShowReactors?: (messageId: string) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetryMessage: (messageId: string) => void;
   /**
@@ -273,6 +276,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onToggleReactionPicker={onToggleReactionPicker}
                 onToggleMoreMenu={onToggleMoreMenu}
                 onReact={onReact}
+          onShowReactors={onShowReactors}
                 onJumpToMessage={onJumpToMessage}
                 onRetry={onRetryMessage}
                 showActions={showActions}
@@ -421,6 +425,7 @@ export const Bubble = React.memo(function Bubble({
   onToggleReactionPicker,
   onToggleMoreMenu,
   onReact,
+  onShowReactors,
   onJumpToMessage,
   onRetry,
   showActions = true,
@@ -455,6 +460,8 @@ export const Bubble = React.memo(function Bubble({
   onToggleReactionPicker: (messageId: string) => void;
   onToggleMoreMenu: (messageId: string) => void;
   onReact: (messageId: string, emoji: string, isSuper?: boolean) => void;
+  /** Long-press / right-click on a reaction pill: who reacted. */
+  onShowReactors?: (messageId: string) => void;
   onJumpToMessage: (messageId: string) => void;
   onRetry: (messageId: string) => void;
   /** False hides the hover action cluster; see MessageGroup's prop of the same name. */
@@ -495,6 +502,26 @@ export const Bubble = React.memo(function Bubble({
     () => (mine && group && onShowReadBy ? () => onShowReadBy(message.id) : undefined),
     [mine, group, onShowReadBy, message.id]
   );
+
+  // Long-press on a reaction pill opens the roster of who reacted. The timer
+  // lives in a ref so pointerup/leave/cancel can clear it without juggling
+  // listeners on a synthetic event (whose currentTarget is nulled on dispatch).
+  const rosterHoldTimer = useRef<number | null>(null);
+  const cancelRosterHold = useCallback(() => {
+    if (rosterHoldTimer.current !== null) {
+      window.clearTimeout(rosterHoldTimer.current);
+      rosterHoldTimer.current = null;
+    }
+  }, []);
+  const startRosterHold = useCallback(() => {
+    if (!onShowReactors) return;
+    cancelRosterHold();
+    rosterHoldTimer.current = window.setTimeout(() => {
+      rosterHoldTimer.current = null;
+      onShowReactors(message.id);
+    }, 450);
+  }, [onShowReactors, message.id, cancelRosterHold]);
+  useEffect(() => cancelRosterHold, [cancelRosterHold]);
 
   const status: DeliveryStatus = message.pending
     ? "pending"
@@ -718,10 +745,32 @@ export const Bubble = React.memo(function Bubble({
       {message.replyTo && (
         <button
           onClick={() => onJumpToMessage(message.replyTo!.id)}
-          className="reply-quote mb-1.5 block w-full rounded-xl bg-black/10 px-2 py-1 text-start text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
+          className="reply-quote mb-1.5 flex w-full items-center gap-2 rounded-xl bg-black/10 px-2 py-1 text-start text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
         >
-          <div className="font-semibold text-accent">{senderLabel(message.replyTo)}</div>
-          <div className="truncate opacity-80">{previewText(message.replyTo)}</div>
+          {/*
+            Replying to a photo used to say "Photo" — the reader had to jump to
+            the original to remember WHICH photo, which defeats the point of a
+            quote. The thumbnail is the same object the media bubble loads, at
+            34 px: no extra request beyond the one the browser already has for
+            the full-size image in most cases, and `loading="lazy"` when it does
+            not.
+          */}
+          {message.replyTo.thumbUrl && message.replyTo.thumbMime?.startsWith("image/") ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={message.replyTo.thumbUrl}
+              alt=""
+              width={34}
+              height={34}
+              loading="lazy"
+              decoding="async"
+              className="h-[34px] w-[34px] shrink-0 rounded-md object-cover"
+            />
+          ) : null}
+          <span className="min-w-0 flex-1">
+            <span className="block font-semibold text-accent">{senderLabel(message.replyTo)}</span>
+            <span className="block truncate opacity-80">{previewText(message.replyTo)}</span>
+          </span>
         </button>
       )}
       {musicOnly ? (
@@ -1063,6 +1112,20 @@ export const Bubble = React.memo(function Bubble({
               <button
                 key={r.emoji}
                 onClick={(e) => onReact(message.id, r.emoji, e.shiftKey)}
+                /*
+                 * The count is tappable-to-see-who only by long-press: a plain
+                 * tap already means "me too", which is the far more common
+                 * intent on this control. Context menu covers the keyboard and
+                 * desktop right-click path to the same roster.
+                 */
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  if (onShowReactors) onShowReactors(message.id);
+                }}
+                onPointerDown={startRosterHold}
+                onPointerUp={cancelRosterHold}
+                onPointerLeave={cancelRosterHold}
+                onPointerCancel={cancelRosterHold}
                 title={
                   r.isSuper
                     ? `Super Reaction ${r.emoji} (Shift+click for Super)`
@@ -1079,7 +1142,10 @@ export const Bubble = React.memo(function Bubble({
                 ) : (
                   <span className="emoji-text">{r.emoji}</span>
                 )}
-                <span className="pill-count">{r.count}</span>
+                {/* Remount on change: the hop is the arrival, not a state flag. */}
+                <span key={r.count} className="pill-count pill-count-bump">
+                  {r.count}
+                </span>
               </button>
             );
           })}

@@ -2144,6 +2144,15 @@ type RawReplyPreview = {
   type?: string | null;
   musicLabel?: string | null;
   gameLabel?: string | null;
+  /**
+   * The quoted message's first attachment, reduced to what a 34 px square can
+   * actually use. The quote used to be text-only, so replying to a photo showed
+   * "Photo" — the person had to jump to the original to remember WHICH photo.
+   * Only the URL and mime type travel; no sizes, no dimensions, no second query
+   * beyond the one already made for the quote itself.
+   */
+  thumbUrl?: string | null;
+  thumbMime?: string | null;
 };
 
 type RawAttachment = {
@@ -2281,6 +2290,14 @@ async function hydrateMessages(
 
   const replyIds = Array.from(new Set(rows.map((r) => r.replyToId).filter((id): id is string => !!id)));
   const replyMap = new Map<string, RawReplyPreview>();
+  /**
+   * One attachment per quoted message, for the thumbnail in the quote. It is a
+   * second query rather than a join on the query above because the quote query
+   * joins users and returns one row per message; joining attachments there
+   * would multiply the reply rows by their attachment count for a field that is
+   * only ever the first one.
+   */
+  const thumbs = new Map<string, { url: string; mimeType: string | null }>();
   if (replyIds.length > 0) {
     const replyRows = await db
       .select({
@@ -2296,6 +2313,26 @@ async function hydrateMessages(
       .from(messages)
       .innerJoin(users, eq(users.id, messages.senderId))
       .where(inArray(messages.id, replyIds));
+    const thumbRows = await db
+      .select({
+        messageId: attachments.messageId,
+        url: attachments.url,
+        key: attachments.key,
+        mimeType: attachments.mimeType,
+        createdAt: attachments.createdAt,
+      })
+      .from(attachments)
+      .where(inArray(attachments.messageId, replyIds))
+      // First file is the album's cover, so the order has to be defined rather
+      // than "whatever the planner returns".
+      .orderBy(attachments.createdAt);
+    for (const t of thumbRows) {
+      // First by creation time wins: an album's cover is the first file, not
+      // whichever row the database happened to return first.
+      const existing = thumbs.get(t.messageId);
+      if (!existing) thumbs.set(t.messageId, { url: servingUrlFor(t.key, t.url), mimeType: t.mimeType });
+    }
+
     for (const r of replyRows) {
       let musicLabel: string | null = null;
       if (r.type === "music" && r.metadata && typeof r.metadata === "object") {
@@ -2322,6 +2359,8 @@ async function hydrateMessages(
         type: r.type,
         musicLabel,
         gameLabel,
+        thumbUrl: thumbs.get(r.id)?.url ?? null,
+        thumbMime: thumbs.get(r.id)?.mimeType ?? null,
       });
     }
   }
@@ -3479,6 +3518,72 @@ export async function toggleReaction(
   }
 
   return getMessageForUser(db, messageId, userId);
+}
+
+/**
+ * Who reacted to one message, and with what.
+ *
+ * Scoped by `getMessageForUser`, which is the same read path the message itself
+ * uses — a caller who cannot read the message cannot enumerate its reactions.
+ * Returns null (the route answers 404) rather than an empty list when the
+ * message is not theirs: "no reactions" and "not your message" must not look
+ * the same to a prober.
+ *
+ * The reaction rows are ordered emoji-then-time so the sheet can group without
+ * sorting, group by group: a reaction roster is a small set read rarely, and
+ * client-side sorting of an unordered payload is how a sheet's order becomes
+ * non-deterministic between two readers of the same message.
+ */
+export type ReactionRosterEntry = {
+  emoji: string;
+  isSuper: boolean;
+  userId: string;
+  name: string | null;
+  displayName: string | null;
+  username: string;
+  image: string | null;
+};
+
+export async function messageReactionRoster(
+  db: Db,
+  viewerId: string,
+  messageId: string
+): Promise<ReactionRosterEntry[] | null> {
+  const message = await getMessageForUser(db, messageId, viewerId);
+  if (!message) return null;
+
+  const rows = await db
+    .select({
+      emoji: reactions.emoji,
+      isSuper: reactions.isSuper,
+      userId: reactions.userId,
+      name: users.name,
+      displayName: groupMemberProfiles.nickname,
+      username: users.username,
+      image: users.image,
+      createdAt: reactions.createdAt,
+    })
+    .from(reactions)
+    .innerJoin(users, eq(users.id, reactions.userId))
+    .leftJoin(
+      groupMemberProfiles,
+      and(
+        eq(groupMemberProfiles.userId, reactions.userId),
+        eq(groupMemberProfiles.chatId, message.chatId)
+      )
+    )
+    .where(eq(reactions.messageId, messageId))
+    .orderBy(reactions.emoji, reactions.createdAt);
+
+  return rows.map((r) => ({
+    emoji: r.emoji,
+    isSuper: r.isSuper,
+    userId: r.userId,
+    name: r.name,
+    displayName: r.displayName ?? null,
+    username: r.username,
+    image: r.image,
+  }));
 }
 
 // ── Users ────────────────────────────────────────────────────────────────────

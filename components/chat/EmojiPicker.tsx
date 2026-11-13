@@ -378,6 +378,39 @@ export function EmojiPickerPanel({
         </div>
       )}
 
+      {/*
+       * Custom packs, available as REACTIONS.
+       *
+       * The pack grid below already renders these, and clicking one puts the
+       * `:shortcode:` token into the composer — which is right for a message and
+       * wrong for a reaction, where the token would have to be parsed again on
+       * every render of every pill. The server stores the shortcode as the
+       * reaction's emoji, and `MessageList` resolves it back to the animated art,
+       * so a reaction picked here is the same object the pack grid draws, one
+       * tap shorter.
+       */}
+      {tab === "emoji" && quickRow && !searching && emojiPacks.length > 0 && (
+        <div className="flex items-center gap-0.5 overflow-x-auto border-b border-line/50 bg-inset/15 px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <span className="me-1.5 shrink-0 ps-0.5 text-[10px] font-bold uppercase tracking-wider text-fog">
+            <PersianText text={"Packs"} />
+          </span>
+          {emojiPacks.slice(0, 2).flatMap((pack) =>
+            pack.items.slice(0, 10).map((it) => (
+              <button
+                key={`${pack.id}-${it.shortcode}`}
+                type="button"
+                title={`:${it.shortcode}: — ${it.label}`}
+                aria-label={`React with :${it.shortcode}:`}
+                onClick={() => pickEmoji(`:${it.shortcode}:`)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition hover:scale-110 hover:bg-hover-2 active:scale-95"
+              >
+                <CustomEmojiInline shortcode={it.shortcode} size={22} />
+              </button>
+            ))
+          )}
+        </div>
+      )}
+
       {/* Dual-Pane Discord × Telegram Emoji Studio */}
       {tab === "emoji" && (
         <div className="flex min-h-0">

@@ -23,5 +23,27 @@
   "categories": [
     "social",
     "music"
-  ]
+  ],
+  "share_target": {
+    "action": "/share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "files",
+          "accept": [
+            "image/*",
+            "video/*",
+            "audio/*",
+            "text/plain",
+            "application/pdf"
+          ]
+        }
+      ]
+    }
+  }
 }

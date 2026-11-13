@@ -4129,9 +4129,27 @@ async function main() {
   section("5z2. Secret push previews stay a label, and no key can reach the push path");
   {
     const swSrc = readFileSync(join(process.cwd(), "public/sw.js"), "utf8");
+    /*
+     * 7.7 gave the worker ONE job that needs storage: holding a shared payload
+     * between the OS's POST and the page that reads it. That is a handoff, not a
+     * store — it is written by one request, deleted by one page view, and it
+     * only ever contains what the user themselves chose to share. The invariant
+     * this check exists for is unchanged and now stated exactly: no durable
+     * storage, no code loaded from elsewhere, and the ONLY cache the worker can
+     * open is the share one. A chat key could not be put in it by any path here,
+     * and there is no other cache name in the file.
+     */
     check(
-      !/localStorage|indexedDB|caches\.|importScripts/.test(swSrc),
-      "the service worker reads no storage: it cannot hold a chat key"
+      !/localStorage|indexedDB|importScripts/.test(swSrc),
+      "the service worker has no durable storage: it cannot hold a chat key"
+    );
+    check(
+      !/caches\.open\((?!\s*SHARE_CACHE)/.test(swSrc) && !/caches\.keys\(|delete\(["']matchat-(?!share)/.test(swSrc),
+      "…and the only cache it can open is the share handoff"
+    );
+    check(
+      swSrc.includes('const SHARE_CACHE = "matchat-share-v1"'),
+      "…whose name is one constant, so a second cache cannot appear by accident"
     );
     check(
       !/crypto\.subtle|deriveKey|deriveBits|AES-GCM/.test(swSrc),

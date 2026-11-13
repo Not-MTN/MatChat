@@ -18721,6 +18721,65 @@ async function main() {
     );
   }
 
+  // ══ 7.7 · THE OS CAN SHARE INTO MATCHAT ═════════════════════════════════════
+  section("63i. Share to MatChat, without a POST that goes nowhere");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const manifest = JSON.parse(read("public/manifest.webmanifest")) as {
+      share_target?: { action?: string; method?: string; params?: { files?: unknown } };
+    };
+    const target = manifest.share_target;
+
+    check(!!target, "the manifest declares a share target");
+    check(target?.action === "/share", "…pointing at /share");
+    check(target?.method === "POST", "…as a POST, which is the only way a share carries a file");
+    check(Array.isArray(target?.params?.files), "…and it accepts files, not just a URL");
+
+    /*
+     * A service worker is the only thing that can answer that POST — a Next
+     * route would have to return a page the OS then navigates to, which is what
+     * the redirect trick avoids. The cache is the handoff, and it must be
+     * emptied by the reader: a shared photo is not a draft to keep.
+     */
+    const sw = read("public/sw.js");
+    check(
+      sw.includes('url.pathname !== "/share"') && sw.includes("formData()"),
+      "the worker parses the shared form"
+    );
+    check(
+      sw.includes("matchat-share-v1") && sw.includes("Response.redirect"),
+      "…stashes it where the page can read it, and redirects to the page"
+    );
+    const receiver = read("app/share/ShareReceiver.tsx");
+    check(
+      receiver.includes('cache.delete("/share-payload/meta")'),
+      "the receiver empties the stash once it has read it"
+    );
+    check(
+      receiver.includes('p.get("text")'),
+      "…and a share that arrived as a URL still works without a worker"
+    );
+    check(
+      !receiver.includes("fetch("),
+      "nothing is re-uploaded from a page that has no chat context"
+    );
+
+    // The handoff into the composer: a DRAFT, never a send.
+    const route = read("app/(app)/page.tsx");
+    check(route.includes('params.get("share")'), "the app reads the shared text from its own URL");
+    const draftHook = read("components/chat/use-shared-draft.ts");
+    check(
+      draftHook.includes("prev.trim() ? prev : initialDraft"),
+      "…into the composer as a draft, without overwriting one already being written"
+    );
+    check(
+      route.includes("onDraftConsumed") && read("components/chat/ChatWindow.tsx").includes("useSharedDraft("),
+      "…consumed once, so switching conversations does not paste it again"
+    );
+  }
+
   // ══ 7.1 · SOUND DESIGN ══════════════════════════════════════════════════════
   section("63h. Four tones, one switch, nothing to download");
   {

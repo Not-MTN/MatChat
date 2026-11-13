@@ -67,6 +67,7 @@ import { ReactionRosterSheet, useReactionRoster } from "./ReactionRosterSheet";
 import { useMessageTranslations } from "./use-message-translations";
 import { sounds } from "@/lib/sounds";
 import { useThreadOpenTone } from "./use-thread-open-tone";
+import { useSharedDraft } from "./use-shared-draft";
 import { AttachMenu } from "./AttachMenu";
 import { StartGameModal } from "@/components/games/StartGameModal";
 import {
@@ -121,6 +122,8 @@ export function ChatWindow({
   onOpenMemberProfile,
   onSearch,
   focusComposerToken = 0,
+  initialDraft,
+  onDraftConsumed,
   jumpRequest,
   subHeader,
 }: {
@@ -139,6 +142,13 @@ export function ChatWindow({
    * second request for the same chat still fires.
    */
   focusComposerToken?: number;
+  /**
+   * Text to seed the composer with — a message shared from another app (7.7).
+   * Consumed once and reported back, so switching conversations does not paste
+   * the same thing twice.
+   */
+  initialDraft?: string;
+  onDraftConsumed?: () => void;
   /** Land on one message: what tapping a search result asks for (see use-jump-request). */
   jumpRequest?: { messageId: string; token: number } | null;
   subHeader?: React.ReactNode;
@@ -186,6 +196,7 @@ export function ChatWindow({
 
   const { draft, setDraft, draftAttachments, setDraftAttachments, replyTo, setReplyTo,
     editing, setEditing, secretTimer, setSecretTimer } = useComposerState(chatId);
+  useSharedDraft(initialDraft, setDraft, onDraftConsumed);
   // Persist the draft across tabs/devices (load on chat change, debounced
   // autosave, flush on leave) without changing the composer's own state shape.
   // The snapshot is the whole composer state — text, quote, staged uploads — so a
@@ -244,15 +255,6 @@ export function ChatWindow({
   const attachBtnRef = useRef<HTMLButtonElement>(null);
   // Answering from a notification: the caret goes in the composer (the hook explains when).
   useComposerFocusRequest(focusComposerToken, inputRef);
-  /**
-   * Self-destruct timer for the next message in a SECRET chat, in seconds, or
-   * null for a message that stays.
-   *
-   * Timed media already had its own toggle in the attachment composer; this is
-   * the same clock applied to the words. It is offered only here because it is
-   * only honest here — in an ordinary chat the text is stored in the clear, so a
-   * countdown would be theatre, and the send route refuses it.
-   */
 
   /** Messages queued for the "forward to…" picker. */
   const [forwarding, setForwarding] = useState<MessageRow[] | null>(null);
@@ -673,11 +675,8 @@ export function ChatWindow({
           closeAllPopovers();
           requestAnimationFrame(stickToBottom);
         },
-        // The draft is deliberately NOT cleared here: this is the one case where
-        // the user might still want to edit what they typed, and the failed bubble
-        // already offers retry/discard. The optimistic row keeps the key, so both
-        // paths — tapping the bubble, or sending the same text again — repeat the
-        // same attempt rather than duplicating it.
+        // The draft is NOT cleared here: the failed bubble offers retry/discard,
+        // and keeping the key means either path repeats one attempt.
         onError: (err) => {
           sendAttempt.current = { content, key: clientKey, failed: true };
           haptics.error();

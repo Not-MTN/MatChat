@@ -358,6 +358,32 @@ export default function ChatApp() {
    * on a phone means the keyboard jumping up on every chat you tap.
    */
   const [focusRequest, setFocusRequest] = React.useState<{ chatId: string; token: number } | null>(null);
+  /**
+   * 7.7 — text handed over by the OS share sheet, waiting for a chat.
+   *
+   * `/share` shows the payload and links back here with it in the query; the
+   * composer takes it once a conversation is open. It is held in state rather
+   * than written into a draft immediately because there is no chat yet at the
+   * moment the link is followed — and a draft belongs to a conversation, not to
+   * the window.
+   */
+  const [sharedText, setSharedText] = React.useState<string | null>(null);
+  const sharedConsumed = React.useRef(false);
+  React.useEffect(() => {
+    if (sharedConsumed.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const shared = params.get("share");
+    if (!shared) return;
+    sharedConsumed.current = true;
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+    /*
+     * Deferred out of the effect body for the same reason the deep link above
+     * is queued: reading the URL is a reaction to navigation, not state the
+     * first render depends on, and setting it synchronously here would cascade
+     * a second render pass before anything is on screen.
+     */
+    queueMicrotask(() => setSharedText(shared.slice(0, 2000)));
+  }, []);
   React.useEffect(() => {
     if (deepLinked.current || chats.length === 0) return;
     const params = new URLSearchParams(window.location.search);
@@ -513,6 +539,8 @@ export default function ChatApp() {
                     chatId={activeChat.id}
                     chat={activeChat}
                     focusComposerToken={focusRequest?.chatId === activeChat.id ? focusRequest.token : 0}
+                    initialDraft={sharedText ?? undefined}
+                    onDraftConsumed={() => setSharedText(null)}
                     jumpRequest={
                       jumpRequest?.chatId === activeChat.id
                         ? { messageId: jumpRequest.messageId, token: jumpRequest.token }

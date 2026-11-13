@@ -283,7 +283,7 @@ Ranked by likely impact.
 | 7.4 | Desktop affordances: right-click context menus, resizable sidebar, density setting | AI |
 | 7.5 | `prefers-reduced-transparency` and `forced-colors` passes so glass degrades instead of breaking | AI |
 | 7.6 | Install prompt: real `beforeinstallprompt` where it exists, Share → Add to Home Screen copy on iOS, dismissal remembered permanently (**partial** — splash screens and per-section `theme-color` still open) | **partial** |
-| 7.7 | OS **share target** in the manifest so "Share → MatChat" works on Android | AI |
+| 7.7 | OS **share target** — `share_target` in the manifest, the worker reads the POST into a cache and redirects to `app/share/`, which shows the payload and hands the text to the composer as a draft (**done**) | **done**
 | 7.8 | Unread count in `document.title` — already implemented in `lib/use-notifications` (**done**) | **done** |
 | 7.9 | Undo toasts instead of confirmation modals — remove chat (`POST /api/chats/[id]/restore` + `rejoinChat`), leave group and unsubscribe from channel all act at once and offer Undo (**done**) | **done** |
 | 7.10 | **DND / Focus mode** — one toggle and one icon; music/games focus mode hides the chat bar, `Esc` to exit | AI |

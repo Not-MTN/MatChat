@@ -239,7 +239,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 5.4 | Connection indicator — one dot, only after a failed reconnect, and it distinguishes "you are offline" from "we are reconnecting" (done, wave 4) | **done** |
 | 5.5 | **No call screens**: ringing screen (avatar, accept/decline), in-call surface (tiles, active speaker, mute/camera/share/leave dock, quality dot), group video grid, screen-share presenter view, call-ended summary | AI |
 | 5.6 | **No onboarding** — first run drops you into an empty list. Photo → name → notifications, plus three one-time coach marks max | AI |
-| 5.7 | **No global search sheet** (Chats / Messages / People / Files tabs; the endpoint already supports the filters) | AI |
+| 5.7 | Global search sheet — ⌘⇧F, tabs for Chats / Messages / People with counts, message hits open the thread *at* the hit (done, wave 4). **Files** is not a tab: there is no file-index endpoint, only message filters — it needs a query before it can be honest | **partial** |
 | 5.8 | ⌘K command palette — jump to a chat, a surface or a settings section (done, wave 4) | **done** |
 | 5.9 | Keyboard shortcuts — ⌘K, ⌘F, `j/k` + Enter over the visible list, Esc, Shift+F10, and a `?` sheet listing exactly what works (done, wave 4) | **done** |
 | 5.10 | **No in-app analytics of any kind** — nothing measurable today | AI |
@@ -335,6 +335,7 @@ Ranked by likely impact.
 | 3 | Real-time first: stream is the update path, poll demoted to a 20s/30s repair pass (fast intervals only while disconnected) |
 | 4 | Chat cold-open skeleton (`ThreadSkeleton`); emoji status picker de-advertised and animated
 | 4 | **Connection dot** (`ConnectionDot`): nothing while the stream delivers, one sentence after a 2.5 s grace period, and "offline" is never blamed on the server |
+| 4 | **⌘⇧F global search** (`GlobalSearchSheet`): one box, tabs for chats (in-memory) / messages (server) / people (server, one tap to a chat), counts that explain the ranking |
 | 4 | **Shortcuts**: `j/k` + Enter over the filtered list (`use-list-keys`), `?` → `ShortcutsSheet`, and the palette's "Keyboard shortcuts" row |
 | 4 | **⌘K command palette** (`CommandPalette` + `components/use-jump.ts`): chats from the query cache, every surface, each settings section; arrows/Enter/Escape; ⌘F opens in-thread search. Settings opens on the section the palette named |
 | Gate | ui-verify now parses `globals.css`, bounds the estates motion scan to the estates block, and pins this wave (§60b, §70b) |
@@ -369,7 +370,7 @@ forgotten; it is sequenced.
 | Item | Why it is not done yet |
 |---|---|
 | **6.5 thumbnails / blurhash** | Needs an image pipeline at upload (sharp is already bundled for the Next optimizer). Server-side work, not a component change — and it must not run in the request path of a 200 MB video upload. |
-| **6.3 blur budget**, 4.5 composer, 4.10 separators, 4.26 settings route, 4.34 profile everywhere, 5.5 call screens, 5.3 activity, 5.7 search | Each is a screen-scale redesign. They are the next waves; doing them all in one commit is how a regression ships. |
+| **6.3 blur budget**, 4.5 composer, 4.10 separators, 4.26 settings route, 4.34 profile everywhere, 5.5 call screens, 5.3 activity, a Files tab for search | Each is a screen-scale redesign. They are the next waves; doing them all in one commit is how a regression ships. |
 | **5.2 offline cache** | Needs a service-worker caching strategy *and* a conflict story for queued sends. Its own project (the SW docblock says as much). |
 | **2.2 / 2.3 / 2.4 Fluent packs, upload-your-own, GIF→emoji** | The renderer and the URL contract are in place; the upload path needs a moderation decision for user-supplied art (5.11's report flow is the natural hook) and a size cap in `lib/constants.ts`. |
 | **5.10 analytics** | Self-hosted counters are a new table + a write path on hot routes. Cheap, but it is a schema decision, not a styling one. |

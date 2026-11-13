@@ -18257,7 +18257,8 @@ async function main() {
     const listeners =
       shell +
       read("components/chat/ChatSearchPanel.tsx") +
-      read("components/ShortcutsSheet.tsx");
+      read("components/ShortcutsSheet.tsx") +
+      read("components/GlobalSearchSheet.tsx");
     const unwired = emitted.filter((name) => !listeners.includes(name));
     check(
       unwired.length === 0,
@@ -18284,7 +18285,7 @@ async function main() {
   }
 
   // ══ SHORTCUTS, LIST KEYS, CONNECTION ════════════════════════════════════════
-  section("62b. j/k, `?`, and the one dot that admits the stream is down");
+  section("62b. j/k, `?`, ⌘⇧F search, and the one dot that admits the stream is down");
   {
     const fs = await import("node:fs");
     const path = await import("node:path");
@@ -18310,6 +18311,17 @@ async function main() {
     check(
       read("components/use-jump.ts").includes('shortcuts: () => emit("matchat:open-shortcuts")'),
       "the jump registry knows it too"
+    );
+
+    const search = read("components/GlobalSearchSheet.tsx");
+    check(search.includes('"messages"') && search.includes('"people"'), "search has tabs: chats, messages, people");
+    check(search.includes("useSearchMessages") && search.includes("useSearchUsers"), "…backed by the two endpoints that already existed");
+    check(search.includes("chats.data ?? []"), "…and chats are filtered in memory, not re-requested per keystroke");
+    check(search.includes("openChat(hit.chatId, hit.id)"), "a message hit opens the thread AT the hit");
+    check(search.includes("createChat.mutate"), "a person you are not in a chat with is one tap from one");
+    check(
+      read("components/chat/CommandPalette.tsx").includes("jump.searchAll()"),
+      "…and ⌘K has a row for it, so neither shortcut is a secret"
     );
 
     const dot = read("components/ConnectionDot.tsx");

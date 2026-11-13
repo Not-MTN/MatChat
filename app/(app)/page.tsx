@@ -25,6 +25,7 @@ import { startDirectCall } from "@/lib/voice-room-rtc";
 import { SettingsModal } from "@/components/settings/SettingsModal";
 import { CommandPaletteHost } from "@/components/chat/CommandPalette";
 import { ShortcutsHost } from "@/components/ShortcutsSheet";
+import { GlobalSearchHost } from "@/components/GlobalSearchSheet";
 import { SecurityModal } from "@/components/settings/SecurityModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
@@ -596,6 +597,14 @@ export default function ChatApp() {
       {/* ⌘K and `?`: mounted once each, render nothing until asked. */}
       <CommandPaletteHost />
       <ShortcutsHost />
+      <GlobalSearchHost
+        onOpenChat={(chatId, messageId) => {
+          setMusicOpen(false);
+          setGamesOpen(false);
+          setActiveChatId(chatId);
+          if (messageId) setJumpRequest({ chatId, messageId, token: Date.now() });
+        }}
+      />
 
       {/* Overlays */}
       <NewChatModal

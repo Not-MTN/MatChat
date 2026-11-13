@@ -19005,6 +19005,40 @@ async function main() {
     check(source.includes("ordinaryChat && userId && !activeTopicId") && source.includes("hadOfflineSnapshot ? allCurrent.filter"), "only ordinary non-topic chats persist and a server refresh replaces stale snapshots");
   }
 
+  section("63zr. Chat-scoped game rooms");
+  {
+    const { ChatArenaSheet } = await import("../components/games/ChatArenaSheet");
+    const { CurrentUserProvider } = await import("../lib/current-user");
+    const realFetch = g.fetch;
+    const calls: string[] = [];
+    let partyBody: Record<string, unknown> | null = null;
+    g.fetch = (async (url: string, options?: RequestInit) => {
+      const path = String(url);
+      calls.push(`${options?.method ?? "GET"} ${path}`);
+      if (path === "/api/party-games" && options?.method === "POST") partyBody = JSON.parse(options.body as string);
+      const response = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+      if (path === "/api/chats") return response([{ id: "chat-1", type: "group", name: "Friends", peer: null }, { id: "secret-1", type: "secret", name: "Private", peer: null }]);
+      if (path.startsWith("/api/tournaments?")) return response({ tournaments: [] });
+      if (path.startsWith("/api/party-games?")) return response({ rooms: [] });
+      if (path === "/api/party-games" && options?.method === "POST") return response({ room: {} });
+      return (realFetch as typeof fetch)(url, options);
+    }) as unknown as typeof fetch;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = await render(el(QueryClientProvider, { client }, el(CurrentUserProvider, { userId: "u1" }, el(ChatArenaSheet, { open: true, onClose: () => {} }))));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    const select = view.host.querySelector("select")!;
+    check([...select.options].some((option) => option.value === "chat-1") && ![...select.options].some((option) => option.value === "secret-1"), "room picker offers member chats but excludes secret chats");
+    await act(async () => { select.value = "chat-1"; select.dispatchEvent(new dom.window.Event("change", { bubbles: true })); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    check(calls.some((call) => call.includes("/api/tournaments?chatId=chat-1")) && calls.some((call) => call.includes("/api/party-games?chatId=chat-1")), "both room lists are requested in the selected chat context");
+    const create = [...view.host.querySelectorAll("button")].find((button) => button.textContent === "Create room");
+    await act(async () => { create?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    check(calls.includes("POST /api/party-games") && (partyBody as Record<string, unknown> | null)?.chatId === "chat-1", "party-room creation carries the chosen chat id");
+    await act(async () => { view.root.unmount(); });
+    g.fetch = realFetch;
+    const backend = readFileSync(join(process.cwd(), "lib/games-arena.ts"), "utf8");
+    check(backend.includes('if (room.hostId !== input.userId) return null;'), "the server, not just the button, limits advancing rounds to the host");
+  }
+
   section("63zq. Honest game replay");
   {
     const { reconstructReplay } = await import("../lib/games-arena");

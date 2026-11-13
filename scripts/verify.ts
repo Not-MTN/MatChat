@@ -22745,6 +22745,10 @@ async function main() {
       "Multiplayer Party Arcade creates active rooms with masked hints and live scoreboards"
     );
 
+    const nonHostAdvance = await actInPartyGameRoom(db, { roomId: party.id, chatId: grpId, userId: p2!.id, userName: "Beta", action: "next_round" });
+    const hostAdvance = await actInPartyGameRoom(db, { roomId: party.id, chatId: grpId, userId: p1!.id, userName: "Alpha", action: "next_round" });
+    check(nonHostAdvance === null && hostAdvance?.room.round === 2, "only the room host can advance a party round");
+
     // 7. Security & Privacy Hardening Checks (IDOR, Story Privacy, CSS Exfil, Blend Gate)
     check(
       !isSafeStoryGradient("url(https://evil.example/ip.png)") &&

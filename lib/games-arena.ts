@@ -701,6 +701,9 @@ export async function actInPartyGameRoom(
     }
     }
   } else if (input.action === "next_round") {
+    // Advancing decides when everyone loses their current round; only its host
+    // may do that, regardless of whether a different client exposes a button.
+    if (room.hostId !== input.userId) return null;
     if (round >= room.totalRounds) {
       status = "finished";
     } else {

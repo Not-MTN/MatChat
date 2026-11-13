@@ -217,7 +217,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.48 | Consistent "your turn / waiting" status language — one `turnBadge()` in `components/games/game-ui.ts`, used by Estates and Backgammon (**done**) | **done** |
 | 4.49 | Finished-game replay has a scrubber, accessible controls and honest unavailable/loading states; chess coordinates now reconstruct and incomplete histories are rejected. Replay coverage for all engines and fullscreen layouts remains | **partial** |
 | 4.50 | Estates property cards + trade dialogs design pass before launch | AI |
-| 4.51 | Tournaments + party games get a **single card and a sheet** in the Games hub — the APIs exist (`/api/tournaments`, `/api/party-games`) and nothing in the UI reaches them | AI |
+| 4.51 | One Games hub card opens a chat-scoped tournament and party-game sheet with creation, joins, brackets and room actions; secret chats are excluded and the APIs enforce permissions | **done** |
 
 ### Shell / chrome
 | # | Item | Status |

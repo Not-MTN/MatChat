@@ -29,6 +29,7 @@ import type { GameSummary } from "@/lib/games/client";
 import { useChats } from "@/lib/chat-queries";
 import { useQueryClient } from "@tanstack/react-query";
 import { GameBoardSurface } from "./GameBoardSurface";
+import { ChatArenaSheet } from "./ChatArenaSheet";
 import { GameCardSkeleton, GameSpinner, LivePulse, StatTile } from "./GameChrome";
 import { summaryOpponentName, summaryTurnName, summaryVersus } from "./game-ui";
 
@@ -60,6 +61,7 @@ export function GameLibraryHub({
   const topbarRef = useTopbarHeight();
   const [openGameId, setOpenGameId] = useState<string | null>(initialGameId);
   const [newGameKind, setNewGameKind] = useState<string | null>(null);
+  const [arenaOpen, setArenaOpen] = useState(false);
   const mine = useMyGames(true);
   const history = useGameHistory(true);
   const qc = useQueryClient();
@@ -181,6 +183,9 @@ export function GameLibraryHub({
       </header>
 
       <div className="relative z-10 mx-auto min-h-0 w-full max-w-[1080px] flex-1 overflow-y-auto px-4 pb-8">
+            <button type="button" onClick={() => setArenaOpen(true)} className="mb-4 w-full rounded-xl border border-white/10 bg-white/5 p-4 text-start transition-colors hover:bg-white/10">
+              <span className="block font-bold">Chat tournaments & party games</span><span className="text-sm text-white/60">Choose a conversation to play together.</span>
+            </button>
         {/* Loading */}
         {mine.isPending ? (
           <div className="mt-2 space-y-3">
@@ -352,6 +357,8 @@ export function GameLibraryHub({
           </>
         )}
       </div>
+
+      <ChatArenaSheet open={arenaOpen} onClose={() => setArenaOpen(false)} />
 
       {/* New game modal */}
       <NewGameModal

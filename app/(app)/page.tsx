@@ -74,6 +74,7 @@ import { useMainPaneBack } from "@/components/use-back-navigation";
 import { usePrefs } from "@/components/providers";
 import { DEFAULT_CHAT_PREFS, type ChatPrefs } from "@/lib/app-prefs";
 import { chatListClass } from "@/components/pane-layout";
+import { SidebarResizeHandle, useSidebarWidth } from "@/components/chat/SidebarResizeHandle";
 import {
   useMessageNotifications,
   useUnreadBadge,
@@ -113,6 +114,7 @@ export default function ChatApp() {
   const localizedUi = useUiText();
   // Provided by app/(app)/layout.tsx from the already-validated server session.
   const currentUserId = useCurrentUserId();
+  const sidebarWidth = useSidebarWidth();
 
   // Mark this user online + keep last-seen fresh (privacy settings gate who sees it).
   usePresenceHeartbeat();
@@ -460,6 +462,7 @@ export default function ChatApp() {
     >
       <div
         className={chatListClass({ showList, immersive: immersivePane })}
+        style={{ "--chat-list-width": `${sidebarWidth.width}px` } as React.CSSProperties}
       >
         <ChatListSidebar
           chats={chats}
@@ -488,6 +491,8 @@ export default function ChatApp() {
           }}
         />
       </div>
+
+      {!immersivePane && <SidebarResizeHandle width={sidebarWidth.width} onChange={sidebarWidth.change} />}
 
       <div
         className={`${

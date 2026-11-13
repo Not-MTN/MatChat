@@ -31,6 +31,6 @@ export function chatListClass({
   // On a phone the list is either the whole pane or gone.
   const own = showList ? "flex w-full " : "hidden ";
   // At md+ it is a column beside the main pane — unless a pane owns the window.
-  const column = immersive ? "" : "md:flex md:w-[340px] ";
+  const column = immersive ? "" : "md:flex md:w-[var(--chat-list-width,340px)] ";
   return `${own}${column}h-full shrink-0 flex-col border-e border-line bg-panel`;
 }

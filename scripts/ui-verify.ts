@@ -14354,13 +14354,13 @@ async function main() {
       );
       const thread = chatListClass({ showList: false, immersive: false });
       check(
-        /^hidden /.test(thread) && /md:flex md:w-\[340px\]/.test(thread),
+        /^hidden /.test(thread) && /md:flex md:w-\[var\(--chat-list-width,340px\)\]/.test(thread),
         "…and only while one is open: a thread still hides the list on a phone and keeps it as a column on a desktop",
         thread
       );
       const list = chatListClass({ showList: true, immersive: false });
       check(
-        /^flex w-full /.test(list) && /md:flex md:w-\[340px\]/.test(list),
+        /^flex w-full /.test(list) && /md:flex md:w-\[var\(--chat-list-width,340px\)\]/.test(list),
         "…and with nothing open the list is the pane on a phone and the column on a desktop, exactly as before",
         list
       );
@@ -19003,6 +19003,20 @@ async function main() {
     check(!storage.getItem(OFFLINE_CACHE_PREFIX + "offline-user-a"), "sign-out can clear all local message snapshots");
     const source = readFileSync(join(process.cwd(), "lib/chat-queries.ts"), "utf8");
     check(source.includes("ordinaryChat && userId && !activeTopicId") && source.includes("hadOfflineSnapshot ? allCurrent.filter"), "only ordinary non-topic chats persist and a server refresh replaces stale snapshots");
+  }
+
+  section("63zs. Resizable chat sidebar");
+  {
+    const { clampSidebarWidth, SidebarResizeHandle } = await import("../components/chat/SidebarResizeHandle");
+    check(clampSidebarWidth(100, 1200) === 260 && clampSidebarWidth(900, 1200) === 480 && clampSidebarWidth(480, 768) === 448, "sidebar width respects bounds and leaves room for the conversation");
+    let width = 340;
+    const view = await render(el(SidebarResizeHandle, { width, onChange: (next: number) => { width = next; } }));
+    const separator = view.host.querySelector('[role="separator"]')!;
+    await act(async () => { separator.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    check(width === 350 && separator.getAttribute("aria-valuenow") === "340", "the splitter exposes its value and supports arrow keys");
+    await act(async () => { separator.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+    check(width === 260, "Home returns the sidebar to its minimum width");
+    await act(async () => { view.root.unmount(); });
   }
 
   section("63zr. Chat-scoped game rooms");

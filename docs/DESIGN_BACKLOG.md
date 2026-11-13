@@ -280,7 +280,7 @@ Ranked by likely impact.
 | 7.1 | **Sound design** — four synthesised tones (no assets, no requests) in `lib/sounds.ts`, one Settings switch, off by default: send / receive / open / error (**done**) | **done** |
 | 7.2 | Haptics — one `lib/haptics` vocabulary (tap/success/warn/error), off by default, wired to the Vibration preference (**done**) | **done** |
 | 7.3 | **Shared-element transitions**: avatar → profile, tile → viewer, row → conversation (the one legitimate home for framer-motion) | AI |
-| 7.4 | Desktop affordances: right-click context menus, resizable sidebar, density setting | AI |
+| 7.4 | Desktop chat list supports a persisted, keyboard-accessible resizable sidebar, contextual menus and density settings | **done** |
 | 7.5 | `prefers-reduced-transparency` (every blurred pane goes solid) and `forced-colors` (gradients → Canvas, real borders, system focus ring) passes (**done**) | **done**
 | 7.6 | Install prompt: real `beforeinstallprompt` where it exists, Share → Add to Home Screen copy on iOS, dismissal remembered permanently (**partial** — splash screens and per-section `theme-color` still open) | **partial** |
 | 7.7 | OS **share target** — `share_target` in the manifest, the worker reads the POST into a cache and redirects to `app/share/`, which shows the payload and hands the text to the composer as a draft (**done**) | **done**

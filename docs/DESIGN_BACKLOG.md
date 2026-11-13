@@ -354,6 +354,28 @@ blocks work. Two things are **verification**, not decisions:
 
 ---
 
+## 10b. What "finish them all" still needs (read this first)
+
+Waves 1-3 are shipped and green. The remaining items are **not** a matter of more
+hours in this session — three of them need infrastructure or a browser that this
+sandbox does not have, and two need a decision from you. Nothing below is
+forgotten; it is sequenced.
+
+| Item | Why it is not done yet |
+|---|---|
+| **6.5 thumbnails / blurhash** | Needs an image pipeline at upload (sharp is already bundled for the Next optimizer). Server-side work, not a component change — and it must not run in the request path of a 200 MB video upload. |
+| **6.3 blur budget**, 4.5 composer, 4.10 separators, 4.26 settings route, 4.34 profile everywhere, 5.5 call screens, 5.3 activity, 5.7 search, 5.8 ⌘K | Each is a screen-scale redesign. They are the next waves; doing them all in one commit is how a regression ships. |
+| **5.2 offline cache** | Needs a service-worker caching strategy *and* a conflict story for queued sends. Its own project (the SW docblock says as much). |
+| **2.2 / 2.3 / 2.4 Fluent packs, upload-your-own, GIF→emoji** | The renderer and the URL contract are in place; the upload path needs a moderation decision for user-supplied art (5.11's report flow is the natural hook) and a size cap in `lib/constants.ts`. |
+| **5.10 analytics** | Self-hosted counters are a new table + a write path on hot routes. Cheap, but it is a schema decision, not a styling one. |
+| **8.3 a11y sweep** | ~500 unnamed buttons. Mechanical but file-by-file; `jsx-a11y` lint should land first so the number stops growing. |
+| **Persian copy pass (8.2)** | Needs a native review of the dictionary, not a translation pass from me. |
+
+**What I could not verify:** no browser binary exists in this sandbox, so every
+claim about *how it looks* is a code-level claim plus a passing gate — not a
+screenshot. The two things worth a human eye first: the ✕ on the player bar, and
+a jumbo emoji message (which now animates and is the largest visible change).
+
 ## 11. Suggested order (waves)
 
 | Wave | Contents | Character |

@@ -1,0 +1,355 @@
+# MatChat — design, UX & performance backlog
+
+The consolidated record of everything discussed between the product owner and the
+agent, with status. Nothing in this file is implemented unless it says so.
+
+## Decisions taken (owner, 2026-11-13)
+
+The six open questions are answered. Everything below is now **in scope** — there
+is no "later" bucket; the waves in §11 are order, not deferral.
+
+| Question | Decision |
+|---|---|
+| Emoji artwork | **Both** — Noto for reactions, Fluent (3D) for packs |
+| Animation format | *"Whichever looks good and smoother, and not laggy"* → animated WebP/GIF first (zero new dependency, no bundle cost, plays on every device); Lottie evaluated against it before any `.tgs` work |
+| Realtime | **Everything real-time** — `/api/events` becomes the primary transport; polling only as fallback |
+| Persian | English first, Persian second (wave 4) |
+| Visual scope | **Full token cleanup** across all files |
+| Analytics / dropped list | Best free option → **self-hosted counters** (no third party under the CSP); dropped list stays dropped |
+
+## Status legend
+
+| Mark | Meaning |
+|---|---|
+| **A** | **Approved** — the owner asked for it explicitly. Build it. |
+| **AI** | **Approved in principle** — the owner said "keep it in mind". Backlog, not scheduled. |
+| **D** | **Decided by us** — a rule/constraint that governs how the above is built. |
+| **?** | **Needs a decision from the owner** before work starts. |
+| **✕** | **Dropped** — deliberately removed, usually as clutter. Kept here so it is not re-proposed. |
+
+Nothing here has been coded. The only change in the repo so far is this document.
+
+---
+
+## 0. The governing rules (D)
+
+Set by the owner and applied to every item below:
+
+1. **Minimal, not messy.** Easy to use beats feature-complete. Too many buttons
+   confuse people. Every screen must survive a first-time user.
+2. **One primary action per screen.**
+3. **One sheet at a time** — never a modal on a sheet on a popover.
+4. **Progressive disclosure** — hover / long-press / expand reveals the rest.
+   Default state shows ≤ 3 controls.
+5. **Gestures over chrome** — swipe to reply, long-press for menu, pull to
+   refresh, instead of visible buttons.
+6. **No new top-level destinations.** New things live inside an existing
+   surface, not as a new tab, pane or rail item.
+7. **Cap any toolbar at three icons.**
+8. **Delete one control for every control we add.** The rule that keeps the app
+   calm a year from now.
+9. **44 px minimum tap target**, which usually forces consolidation as well.
+
+---
+
+## 1. Music player — the mini player (A)
+
+Requested directly by the owner: *when minimised it should not take much space,
+and you should be able to close the song fully and easily.*
+
+Current state found in `components/music/MiniPlayerBar.tsx`: **11 controls** in one
+strip (open-full, heart, share, queue, seek, shuffle, prev, play/pause, next,
+mute, volume); **stop is only reachable by right-click or long-press** on
+play/pause; **no visible close**; `backdrop-blur-2xl` plus a blurred artwork
+glow; wraps to two rows on narrow phones.
+
+| # | Change | Status |
+|---|---|---|
+| 1.1 | Compact bar: one **56 px row** — artwork 40 px + title/artist + play/pause + ⋯ + ✕ | **done** |
+| 1.2 | Visible **✕ on the right edge**, 44 px target — one tap hides the bar | **done** |
+| 1.3 | **✕ hides, music keeps playing** (a small "playing" chip in the header brings it back); **Stop** lives in the bar's ⋯ menu and ends playback | **done** |
+| 1.4 | Progressive disclosure: shuffle / prev / next / volume appear on hover (desktop) or on tap-to-expand (mobile), expanding in place and never covering the composer | **done** |
+| 1.5 | Drop `backdrop-blur-2xl` and the blurred artwork layer; plain `bg-panel` + 2 px progress hairline | **done** |
+| 1.6 | Dismissal remembered for the session; the bar returns only on a new track or by tapping the chip | **done** |
+| 1.7 | Hide the bar on scroll-down in a chat, reveal on scroll-up | A |
+| 1.10 | Volume + skip + shuffle + share + queue + save moved into the ⋯ menu (from 11 controls in the strip) | **done** |
+| 1.11 | Touch devices show prev/next/shuffle permanently (no hover to reveal them); pointer devices on hover | **done** |
+| 1.12 | `Stop and close player` in ⋯ ends playback and clears the queue | **done** |
+| 1.8 | Optional **"tiny bar"** preference: artwork + play/pause + ✕, ~40 px | A |
+| 1.9 | `stop()` already exists in `lib/player.ts` — reuse, do not add a second concept | D |
+
+---
+
+## 2. Animated emoji — Telegram Premium / Discord Nitro style (AI)
+
+The original request. What was found: built-in "premium" packs render a static
+hand-drawn SVG (`BuiltinEmojiSvg`) with a CSS wobble; the `imageUrl` pointing at
+Noto animations is dead code for built-ins; custom packs only accept a pasted
+URL; the only real animation lives in the Stickers tab.
+
+| # | Item | Status |
+|---|---|---|
+| 2.1 | Real animated assets inline (`:shortcode:`), in reactions, in jumbo messages, in the picker — animated WebP with GIF fallback, 20 px inline / 72–112 px jumbo | AI |
+| 2.2 | Real **Telegram-style 3D packs** (Microsoft **Fluent Emoji**, MIT — closest legal match to the glossy premium look) | AI |
+| 2.3 | Custom packs become real Nitro packs: **upload** GIF/WebP/APNG instead of pasting a URL, sniff bytes, cap ~256 KB, resize to 128 px, through the existing storage pipeline | AI |
+| 2.4 | **"Save GIF as emoji"** — one tap in the GIF tab turns a GIF into a pickable animated emoji in your own pack (the single most Nitro-feeling feature) | AI |
+| 2.5 | Animated **emoji status** (currently fakes it with the same static SVG) | AI |
+| 2.6 | Fix duplicate glyphs (`nitro_boost` and `nitro_rocket` are both 🚀) | AI |
+| 2.7 | Remove the fake-brand badges ("NITRO FREE", "TG PREMIUM FREE") | AI |
+| 2.8 | Reduced-motion → still frame; pause off-screen animations | D |
+| 2.9 | Which assets: Noto (CC BY 4.0, already half-wired) vs Fluent (MIT, 3D) | ? |
+| 2.10 | WebP first (no new dependency) or Lottie (sharper at jumbo, +~60 KB JS + `.tgs` decompressor) | ? |
+| 2.11 | Meme emoji (Pepe, CatJam, parrot) must be **user-uploaded** — bundling them is copyright infringement | D |
+
+---
+
+## 3. Foundation — the reason "some buttons look bad" (AI)
+
+Findings: there is **no `Button` component** (837 hand-rolled `<button>` tags);
+five competing radii; 310 hardcoded `text-[11px]`-style sizes; **Inter is named
+but never loaded** (no `next/font`, no `@font-face`) so every OS renders a
+different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
+10 `focus-visible` usages in the whole app.
+
+| # | Item | Status |
+|---|---|---|
+| 3.1 | Build the missing primitives: `Button` (primary/secondary/ghost/danger × 3 sizes), `Field`, `Toggle`, `Segmented`, `Sheet`, `Skeleton` | AI |
+| 3.2 | Collapse radii to three tokens (currently `full` ×552, `xl` ×357, `lg` ×215, `2xl` ×193, `md` ×44, plus `[26px]`, `[32px]`, `[10px]`) | AI |
+| 3.3 | Replace the ad-hoc type scale with a real ramp | AI |
+| 3.4 | Load **Inter via `next/font`** (self-hosted, no external request) | AI |
+| 3.5 | Replace 130 raw `shadow-lg/xl/2xl` with the four existing `--mc-shadow-*` tokens | AI |
+| 3.6 | A visible focus ring on every interactive element | AI |
+| 3.7 | `transition-all` → `transition-colors` / `transition-transform` (69 occurrences) | AI |
+| 3.8 | Design-token cleanup (touches many files) vs per-screen polish only | ? |
+
+---
+
+## 4. Per-section visual upgrades (AI)
+
+### Chat list / sidebar
+| # | Item | Status |
+|---|---|---|
+| 4.1 | One row component, two densities; unread as a saturated pill rather than a number in fog | AI |
+| 4.2 | Skeletons on every loading list (only the chat list and Games have them today) | AI |
+| 4.3 | Reorderable **folder editor** (manage folders screen: icon, colour, which chats) | AI |
+| 4.4 | Swipe actions + pull-to-refresh with rubber-band | AI |
+
+### Chat window / composer
+| # | Item | Status |
+|---|---|---|
+| 4.5 | One elevated composer bar with a single shadow token | AI |
+| 4.6 | **Composer consolidation**: input + **+** + mic + send; schedule / timers / attach kinds live inside **+** | A 1 |
+| 4.7 | Quote + edit + scheduled + draft + attachment chips collapse into one **composer status strip** with one height | AI |
+| 4.8 | One designed drag-and-drop overlay for the whole window | AI |
+| 4.9 | Paste-to-send for images and text | AI |
+
+1 Approved as part of the minimalism directive.
+
+### Messages
+| # | Item | Status |
+|---|---|---|
+| 4.10 | Date separators, unread divider, sticky date chip, floating "jump to latest (N)" pill | AI |
+| 4.11 | Scroll-position memory per chat | AI |
+| 4.12 | Reply quotes carry a thumbnail of the replied media + jump-to-original (reuse the search-result jump/flash behaviour) | AI |
+| 4.13 | Code blocks: language chip + copy button | AI |
+| 4.14 | Unified radius/gap for album tiles, photos, video, stickers, GIFs | AI |
+| 4.15 | Media viewer: album filmstrip, swipe between album items, pinch-zoom with momentum, double-tap zoom, download | AI |
+| 4.16 | Video chrome: scrubber, timer, mute, PiP | AI |
+| 4.17 | Reactions: "who reacted" sheet, pop when someone else reacts live, custom-emoji reactions picked (not typed) | AI |
+| 4.18 | Voice notes: real waveform, 1×/1.5×/2×, scrub with time tooltip | AI |
+| 4.19 | Read-by avatar stack in the group bubble footer | AI |
+| 4.20 | One attachment card shape for files (icon, name, size, download, preview) | AI |
+| 4.21 | Upload progress ring with cancel, everywhere | AI |
+| 4.22 | Playful but minimal illustration set for the ~15 bespoke "No X yet" states, built on one `EmptyState` component | AI |
+| 4.23 | Message hover: react + reply + ⋮ only (receiver too, on desktop) | D |
+
+### Emoji / stickers / GIFs
+| # | Item | Status |
+|---|---|---|
+| 4.24 | Search-first single sheet, rail on the side, tinted pack covers, unified tile size, no badges | AI |
+| 4.25 | `useDeferredValue` for picker and search typing | AI |
+
+### Settings
+| # | Item | Status |
+|---|---|---|
+| 4.26 | Stop being a modal: a full route with a nested rail and deep-linkable sections (`SettingsModal` is 1,600+ lines) | AI |
+| 4.27 | **Search inside settings** instead of more categories | AI |
+| 4.28 | One shared form kit (row / toggle / segmented / slider) — currently every section is bespoke | AI |
+| 4.29 | Collapse 8 pages to ~5 | AI |
+| 4.30 | **"Reset appearance"** single button | AI |
+| 4.31 | Storage screen: "cached media — 340 MB — Clear" | AI |
+| 4.32 | One **Simple mode** switch that hides badges and secondary header icons | AI |
+
+### Auth
+| # | Item | Status |
+|---|---|---|
+| 4.33 | One field component with a real focus ring; inline error that does not shift layout; single primary CTA; poster-grade split layout | AI |
+
+### Profile
+| # | Item | Status |
+|---|---|---|
+| 4.34 | **Open the profile card everywhere** — message avatars, group sender names, member sidebar, reactions, mentions, search results (the `ProfileCardProvider` plumbing already exists) | AI |
+| 4.35 | `DiscordUserBar` gains a self-card popover (bio, emoji status, badges, set status) | AI |
+| 4.36 | Avatar polish: hashed-hue initials, animated online dot, "last seen" copy, story ring reused instead of a second ring language | AI |
+
+### Stories
+| # | Item | Status |
+|---|---|---|
+| 4.37 | Full-screen player chrome: segmented progress bars, hold-to-pause, swipe-up viewers list, reply/react bar, seen-state fade, "your story" archive | AI |
+| 4.38 | Unify the 8 ad-hoc ring gradients into one ring language | AI |
+
+### Music (beyond the mini player)
+| # | Item | Status |
+|---|---|---|
+| 4.39 | Strip blur/glow layers from mini bar, sheets and surface; make the scrubber the hero | AI |
+| 4.40 | Now-playing bar: artwork + title + scrubber in one line | AI |
+| 4.41 | Full player: giant artwork, lyric focus mode, queue drag-reorder | AI |
+| 4.42 | Listening-party room panel (logic exists in `ListeningBridge`) | AI |
+| 4.43 | Present "Made for you" / mood playlists as designed shelves, not lists | AI |
+| 4.44 | **Sleep timer** — one row in ⋯ ("15/30/60 min / end of track") | AI |
+| 4.45 | Resume chip instead of a whole `ResumeStrip` bar | AI |
+| 4.46 | Crossfade / gapless / "continue where you left off" toast | AI |
+
+### Games
+| # | Item | Status |
+|---|---|---|
+| 4.47 | One card system for the hub so it matches the quality of the boards | AI |
+| 4.48 | Consistent "your turn / waiting" status language | AI |
+| 4.49 | Replay of a finished game as a scrubbable timeline (every move is stored) | AI |
+| 4.50 | Estates property cards + trade dialogs design pass before launch | AI |
+| 4.51 | Tournaments + party games get a **single card and a sheet** in the Games hub — the APIs exist (`/api/tournaments`, `/api/party-games`) and nothing in the UI reaches them | AI |
+
+### Shell / chrome
+| # | Item | Status |
+|---|---|---|
+| 4.52 | Toasts, modals and sheets moved onto the same design system | AI |
+| 4.53 | Scrollbar colour follows theme (it is hardcoded teal, including in day-mode white panels) | AI |
+| 4.54 | Menu drawer: 6 rows + "More" (currently 10) | AI |
+| 4.55 | Themes become a **presets grid** + one "Advanced" link | AI |
+
+---
+
+## 5. Missing surfaces (AI)
+
+| # | Item | Status |
+|---|---|---|
+| 5.1 | **No `error.tsx`, `not-found.tsx` or `global-error.tsx` anywhere** — any throw is a blank white page. Design a crash screen, a 404 and a failed-search state | AI |
+| 5.2 | **No offline behaviour** — `public/sw.js` only receives push. Add a read-only shell (last N messages per chat), an offline bar, and queued sends replayed on reconnect | AI |
+| 5.3 | **No notification centre / Activity panel** — mentions, replies, reactions, joins | AI |
+| 5.4 | **No connection indicator** — a single dot that appears only when something is wrong | AI |
+| 5.5 | **No call screens**: ringing screen (avatar, accept/decline), in-call surface (tiles, active speaker, mute/camera/share/leave dock, quality dot), group video grid, screen-share presenter view, call-ended summary | AI |
+| 5.6 | **No onboarding** — first run drops you into an empty list. Photo → name → notifications, plus three one-time coach marks max | AI |
+| 5.7 | **No global search sheet** (Chats / Messages / People / Files tabs; the endpoint already supports the filters) | AI |
+| 5.8 | **No ⌘K command palette** — jump to chat, open settings, start call | AI |
+| 5.9 | **Almost no keyboard shortcuts** — only one in `ImageEditor` and Space/K in the player. Add ⌘K, ⌘F, `j/k`, `Esc`, and a `?` help sheet | AI |
+| 5.10 | **No in-app analytics of any kind** — nothing measurable today | AI |
+| 5.11 | Admin health dashboard: error rate, live stream connections, job lag, blob usage (a `blob-usage` script already exists) | AI |
+| 5.12 | Move the moderation queue out of Settings → Privacy → Password & sessions → Moderation into the staff panel, with a badge | AI |
+| 5.13 | Feature flags, DB-backed, with a staff toggle screen | AI |
+| 5.14 | `?` help sheet: one page that replaces scattered inline explanation copy | AI |
+
+---
+
+## 6. Performance — the lag (AI)
+
+Ranked by likely impact.
+
+| # | Item | Status |
+|---|---|---|
+| 6.1 | **Polling is the default transport**: `MESSAGES_POLL_MS = 900`, `CHATS_POLL_MS = 2500`, `TYPING_POLL_MS = 1200`, typing pings every 2 s, presence every 25 s | ? |
+| 6.2 | **Message list is not windowed** — `use-list-window` exists but only the chat list uses it | AI |
+| 6.3 | **Blur budget**: 103 `backdrop-blur-*` (26 × `-xl`, 19 × `-2xl`), several stacked; cap at two blurred layers on screen | AI |
+| 6.4 | **Images**: 52 raw `<img>`, only 17 lazy, `next/image` used 3 times, no `images` block in `next.config.ts` | AI |
+| 6.5 | **Generated thumbnails + blurhash/dominant-colour placeholders at upload** (none today; biggest media-scroll win) | AI |
+| 6.6 | Kill the **250 ms interval** in `MessageList` (line 1771) that re-renders 4×/s for a countdown | AI |
+| 6.7 | **`framer-motion` is a full dependency used in one file** (`ChatList`) — use it properly or drop it | AI |
+| 6.8 | `content-visibility: auto` on message rows | AI |
+| 6.9 | Split `globals.css` (7,559 lines, 104 keyframes) into cascade layers and prune dead rules | AI |
+| 6.10 | Lazy-load Settings / Profile / Contacts / Discover / New\* — today only Music and Games are `dynamic()` | AI |
+| 6.11 | `useDeferredValue` + `startTransition` for search and tab switches | AI |
+| 6.12 | Trial React Compiler (available in Next 16) | AI |
+| 6.13 | **Dev-only perf HUD** (FPS, long tasks, in-flight requests, render counts) — do this first, it stops the guessing | AI |
+| 6.14 | `/api/events` — is the stream actually live in production, or is polling intended? | ? |
+
+---
+
+## 7. Signature / premium feel (AI)
+
+| # | Item | Status |
+|---|---|---|
+| 7.1 | **Sound design**, off by default, one toggle: send / receive / open / close / error | AI |
+| 7.2 | **Haptics** (`navigator.vibrate`) on send, react, long-press | AI |
+| 7.3 | **Shared-element transitions**: avatar → profile, tile → viewer, row → conversation (the one legitimate home for framer-motion) | AI |
+| 7.4 | Desktop affordances: right-click context menus, resizable sidebar, density setting | AI |
+| 7.5 | `prefers-reduced-transparency` and `forced-colors` passes so glass degrades instead of breaking | AI |
+| 7.6 | PWA polish: iOS splash screens, designed install prompt, per-section `theme-color`, **"update ready — reload"** toast (the SW already `skipWaiting`s) | AI |
+| 7.7 | OS **share target** in the manifest so "Share → MatChat" works on Android | AI |
+| 7.8 | Unread count in `document.title` and the favicon badge | AI |
+| 7.9 | Undo toasts for every destructive action instead of confirmation modals | AI |
+| 7.10 | **DND / Focus mode** — one toggle and one icon; music/games focus mode hides the chat bar, `Esc` to exit | AI |
+| 7.11 | Snooze chat from long-press (1 h / tomorrow) | AI |
+| 7.12 | Copy link to message (deep-link, no visible UI) | AI |
+| 7.13 | Swipe/tap to reply with no menu at all | AI |
+| 7.14 | "Translate message" tap (high value for the Persian audience) | AI |
+
+---
+
+## 8. Localisation & accessibility (AI)
+
+| # | Item | Status |
+|---|---|---|
+| 8.1 | **No Persian font is loaded** — `--font-sans` has no Arabic-script family; some text still uses `Georgia, serif`. Add Vazirmatn (or Noto Naskh) via `next/font` | AI |
+| 8.2 | i18n is a flat English→Persian string map (single file, two languages, no plurals, no number/date formatting) → `Intl.*` per locale | AI |
+| 8.3 | Only 10 `focus-visible` usages; ~500 buttons without an accessible name; 11 `aria-live`; 15 `role="dialog"` | AI |
+| 8.4 | Add `jsx-a11y` lint rules so new code cannot regress | AI |
+| 8.5 | Contrast audit for **day mode** (night tokens are pinned and documented; day is not) | AI |
+| 8.6 | Verify the "Text size" preference actually scales everything (hardcoded `text-[11px]` will not) | AI |
+| 8.7 | Is the Persian audience the priority (it would move 8.1 to the top of the queue)? | ? |
+
+---
+
+## 9. Dropped — do not re-propose (✕)
+
+| Item | Why |
+|---|---|
+| Badges of any kind in the picker ("NITRO FREE", "TG PREMIUM FREE", caps labels) | Loudest clutter in the app |
+| Desktop navigation rail | Contradicts "no new top-level destinations" |
+| Full theme **builder** | Replace with presets + one "Advanced" link |
+| Tournaments as a new page | A card + sheet in Games is enough |
+| Spectator mode / matchmaking | Each adds a destination; park |
+| More than three coach marks | Becomes the clutter it was meant to prevent |
+
+---
+
+## 9b. Blockers fixed on the way
+
+| Item | Status |
+|---|---|
+| **The app could not boot at all** on the base commit: `app/api/groups/[chatId]/` and `app/api/groups/[id]/` are sibling dynamic folders with different slug names, which Next 16 rejects at compile time (`You cannot use different slug names for the same dynamic path`). The `[id]/my-profile` route was moved under `[chatId]` and its parameter renamed | **done** |
+| `docs/DESIGN_BACKLOG.md` was not discoverable from the README, which `npm run verify` fails on — linked from the Documentation table | **done** |
+
+## 10. Open questions (?)
+
+All six original questions are answered (see the top of this file). Nothing
+blocks work. Two things are **verification**, not decisions:
+
+1. Confirm `/api/events` streams correctly on the deployed Vercel target before
+   polling is demoted to fallback (§6.1).
+2. Confirm the self-hosted counter table is acceptable for the retention policy
+   (it stores aggregate counts only, no identifiers).
+
+---
+
+## 11. Suggested order (waves)
+
+| Wave | Contents | Character |
+|---|---|---|
+| **0** | 6.13 perf HUD, visual snapshots, 5.10 analytics | measure first |
+| **1** | §1 mini player (**done**), §3 primitives + Inter + radii + shadows + focus ring | visible in a day |
+| **2** | 5.1 error/404/offline screens, §9 deletions, 4.6 composer consolidation | subtraction + safety |
+| **3** | 6.2 windowing, 6.3 blur budget, 6.4/6.5 images, 6.6–6.10 | the actual lag |
+| **4** | §2 animated emoji, 4.34 profile everywhere, 5.5 call screens | signature |
+| **5** | 5.3 activity, 5.7 search, 5.8 ⌘K, 4.26 settings route | completeness |
+| **6** | 6.1 event-stream transport, 5.2 offline cache | architecture, own project |
+
+Wave 1 is the only one that should start before the open questions are answered.

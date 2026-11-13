@@ -43,13 +43,13 @@ const putSchema = z.object({
   bio: z.string().trim().max(240).nullable().optional(),
 });
 
-export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
+export async function GET(req: NextRequest, ctx: { params: Promise<{ chatId: string }> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
   const locked = await gateTwoStep(req, user.id);
   if (locked) return locked;
 
-  const { id } = await ctx.params;
+  const { chatId: id } = await ctx.params;
   if (!z.uuid().safeParse(id).success) return notFound("Group");
 
   const [member] = await db
@@ -63,7 +63,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   return NextResponse.json({ profile });
 }
 
-export async function PUT(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
+export async function PUT(req: NextRequest, ctx: { params: Promise<{ chatId: string }> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
   const locked = await gateTwoStep(req, user.id);
@@ -72,7 +72,7 @@ export async function PUT(req: NextRequest, ctx: { params: Promise<{ id: string 
   const limited = await enforceLimit(db, "groupProfileOp", `user:${user.id}`);
   if (limited) return limited;
 
-  const { id } = await ctx.params;
+  const { chatId: id } = await ctx.params;
   if (!z.uuid().safeParse(id).success) return notFound("Group");
 
   const [member] = await db

@@ -1620,6 +1620,10 @@ export const estates: GameEngine<EstatesState, EstatesMove> = {
         const auction = { ...phase, topBid: move.amount, topBidder: seat, cursor: (phase.cursor + 1) % phase.bidders.length };
         let next: EstatesState = { ...state, phase: auction };
         next = logged(next, { kind: "bid", seat, amount: move.amount, space: phase.space });
+        // A sole remaining bidder wins on their first bid. Otherwise the cursor
+        // wraps back to the same bidder, allowing them to outbid themselves
+        // indefinitely and leaving a bot turn stuck at the move limit.
+        if (auction.bidders.length === 1) next = closeAuction({ ...next, phase: auction }, phase.extra ? "decide" : "end");
         return settled(next, moves);
       }
       case "fold": {

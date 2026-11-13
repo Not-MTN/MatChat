@@ -20647,6 +20647,8 @@ async function main() {
         fold0.ok && fold0.state.phase.t === "auction" && estates.seatOf(fold0.state) === 1,
         "one folder walks the gavel on to the next bidder — a lone paddle is not crowned mid-walk"
       );
+      const soleBid = apply(stateOf(fold0), { action: "bid", amount: 25 }, seatN(1));
+      check(soleBid.ok && soleBid.state.phase.t === "end" && soleBid.state.deeds[TRAM]!.owner === 1 && soleBid.state.players[1]!.cash === 1475 && soleBid.state.log.some((entry) => entry.kind === "auction-sold" && entry.amount === 25), "a lone bidder wins immediately at their first bid, without outbidding themselves");
       const fold1 = apply(stateOf(fold0), { action: "fold" }, seatN(1));
       check(
         fold1.ok && fold1.state.deeds[TRAM]!.owner === null && fold1.state.phase.t === "end" &&

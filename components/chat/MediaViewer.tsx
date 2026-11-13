@@ -61,7 +61,31 @@ export function MediaViewer({
   const translateStaticLabel = usePersianText();
   const dialogRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<Element | null>(null);
-  const [zoomed, setZoomed] = useState(false);
+  const [zoom, setZoom] = useState({ scale: 1, x: 0, y: 0 });
+  const zoomRef = useRef(zoom);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
+  const gesture = useRef<{ distance: number; scale: number; x: number; y: number; startX: number; startY: number; lastX: number; lastY: number; time: number; vx: number; vy: number; moved: boolean } | null>(null);
+  const lastTap = useRef<{ time: number; x: number; y: number } | null>(null);
+  const momentum = useRef<number | null>(null);
+  const zoomed = zoom.scale > 1;
+  const stopMomentum = useCallback(() => {
+    if (momentum.current !== null) cancelAnimationFrame(momentum.current);
+    momentum.current = null;
+  }, []);
+  useEffect(() => () => stopMomentum(), [stopMomentum]);
+  const applyZoom = useCallback((scale: number, x: number, y: number) => {
+    const bounded = Math.max(1, Math.min(4, scale));
+    const stage = stageRef.current;
+    const image = imageRef.current;
+    // Contain movement to the zoomed image's edges, including small images.
+    const maxX = stage && image ? Math.max(0, (image.clientWidth * bounded - stage.clientWidth) / 2) : 0;
+    const maxY = stage && image ? Math.max(0, (image.clientHeight * bounded - stage.clientHeight) / 2) : 0;
+    const next = { scale: bounded, x: Math.max(-maxX, Math.min(maxX, x)), y: Math.max(-maxY, Math.min(maxY, y)) };
+    zoomRef.current = next;
+    setZoom(next);
+  }, []);
+  const resetZoom = useCallback(() => { stopMomentum(); gesture.current = null; lastTap.current = null; applyZoom(1, 0, 0); }, [applyZoom, stopMomentum]);
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
   const suppressSwipeClick = useRef(false);
 
@@ -97,10 +121,10 @@ export function MediaViewer({
   const go = useCallback(
     (delta: number) => {
       if (count < 2) return;
-      setZoomed(false);
+      resetZoom();
       onIndexChange((index + delta + count) % count);
     },
-    [count, index, onIndexChange]
+    [count, index, onIndexChange, resetZoom]
   );
 
   // Once the current item is local, quietly warm the neighbours so stepping
@@ -219,34 +243,87 @@ export function MediaViewer({
 
       {/* Stage */}
       <div
-        className="relative flex min-h-0 flex-1 items-center justify-center px-2 pb-2"
-        style={{ touchAction: zoomed ? "auto" : "pan-y pinch-zoom" }}
+        ref={stageRef}
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-2 pb-2"
+        style={{ touchAction: isVideo ? "auto" : "none" }}
         onTouchStart={(event) => {
           const target = event.target as HTMLElement;
-          if (zoomed || event.touches.length !== 1 || target.closest("button, video")) {
+          if (target.closest("button, video")) return;
+          stopMomentum();
+          const touches = event.touches;
+          if (touches.length === 2 && target.closest("img")) {
+            const a = touches[0], b = touches[1];
+            const cx = (a.clientX + b.clientX) / 2, cy = (a.clientY + b.clientY) / 2;
+            gesture.current = { distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), scale: zoomRef.current.scale, x: zoomRef.current.x, y: zoomRef.current.y, startX: cx, startY: cy, lastX: cx, lastY: cy, time: Date.now(), vx: 0, vy: 0, moved: true };
             swipeStart.current = null;
-            return;
+            lastTap.current = null;
+          } else if (touches.length === 1) {
+            const touch = touches[0];
+            swipeStart.current = { x: touch.clientX, y: touch.clientY };
+            suppressSwipeClick.current = false;
+            if (zoomRef.current.scale > 1 && target.closest("img")) {
+              gesture.current = { distance: 0, scale: zoomRef.current.scale, x: zoomRef.current.x, y: zoomRef.current.y, startX: touch.clientX, startY: touch.clientY, lastX: touch.clientX, lastY: touch.clientY, time: Date.now(), vx: 0, vy: 0, moved: false };
+            }
           }
-          const touch = event.touches[0];
-          swipeStart.current = { x: touch.clientX, y: touch.clientY };
-          suppressSwipeClick.current = false;
         }}
         onTouchMove={(event) => {
-          if (event.touches.length !== 1) swipeStart.current = null;
+          const g = gesture.current;
+          if (!g) { if (event.touches.length !== 1) swipeStart.current = null; return; }
+          const a = event.touches[0], b = event.touches[1];
+          if (!a || (g.distance > 0 && !b)) return;
+          event.preventDefault();
+          const cx = b ? (a.clientX + b.clientX) / 2 : a.clientX;
+          const cy = b ? (a.clientY + b.clientY) / 2 : a.clientY;
+          const now = Date.now(), elapsed = Math.max(1, now - g.time);
+          g.vx = (cx - g.lastX) / elapsed; g.vy = (cy - g.lastY) / elapsed;
+          g.lastX = cx; g.lastY = cy; g.time = now;
+          if (Math.hypot(cx - g.startX, cy - g.startY) > 8) g.moved = true;
+          const scale = b && g.distance ? g.scale * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / g.distance : g.scale;
+          applyZoom(scale, g.x + cx - g.startX, g.y + cy - g.startY);
         }}
-        onTouchCancel={() => { swipeStart.current = null; }}
+        onTouchCancel={() => { swipeStart.current = null; gesture.current = null; lastTap.current = null; }}
         onTouchEnd={(event) => {
+          const g = gesture.current;
+          if (g && event.touches.length === 0) {
+            gesture.current = null;
+            if (g.moved) {
+              suppressSwipeClick.current = true;
+              window.setTimeout(() => { suppressSwipeClick.current = false; }, 500);
+              if (!g.distance && zoomRef.current.scale > 1 && Date.now() - g.time < 100 && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+                let vx = g.vx * 16, vy = g.vy * 16;
+                const coast = () => {
+                  vx *= 0.90; vy *= 0.90;
+                  if (Math.hypot(vx, vy) < 0.3) { momentum.current = null; return; }
+                  const currentZoom = zoomRef.current;
+                  applyZoom(currentZoom.scale, currentZoom.x + vx, currentZoom.y + vy);
+                  momentum.current = requestAnimationFrame(coast);
+                };
+                momentum.current = requestAnimationFrame(coast);
+              }
+              swipeStart.current = null;
+              return;
+            }
+          }
           const start = swipeStart.current;
           swipeStart.current = null;
-          if (!start || event.changedTouches.length !== 1 || count < 2) return;
+          if (!start || event.changedTouches.length !== 1) return;
           const touch = event.changedTouches[0];
-          const dx = touch.clientX - start.x;
-          const dy = touch.clientY - start.y;
-          if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+          const dx = touch.clientX - start.x, dy = touch.clientY - start.y;
+          if (Math.abs(dx) >= 60 && Math.abs(dx) >= Math.abs(dy) * 1.5 && count > 1 && !zoomed) {
+            suppressSwipeClick.current = true;
+            window.setTimeout(() => { suppressSwipeClick.current = false; }, 500);
+            go(dx < 0 ? 1 : -1);
+            return;
+          }
+          if (Math.hypot(dx, dy) > 12 || !(event.target as HTMLElement).closest("img")) return;
+          event.preventDefault();
           suppressSwipeClick.current = true;
-          // Some browsers synthesize no click after a swipe. Do not consume the next deliberate tap.
           window.setTimeout(() => { suppressSwipeClick.current = false; }, 500);
-          go(dx < 0 ? 1 : -1);
+          const previous = lastTap.current;
+          if (previous && Date.now() - previous.time < 320 && Math.hypot(touch.clientX - previous.x, touch.clientY - previous.y) < 40) {
+            applyZoom(zoomRef.current.scale > 1 ? 1 : 2, 0, 0);
+            lastTap.current = null;
+          } else lastTap.current = { time: Date.now(), x: touch.clientX, y: touch.clientY };
         }}
         onClickCapture={(event) => {
           if (!suppressSwipeClick.current) return;
@@ -299,20 +376,21 @@ export function MediaViewer({
         ) : (
           /* eslint-disable-next-line @next/next/no-img-element */
           <img
+            ref={imageRef}
             src={src}
             alt={current.filename ?? "Photo"}
+            style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` }}
             onClick={(e) => {
               // Click-to-zoom, but the backdrop still closes: only the image
               // itself swallows the event.
               e.stopPropagation();
-              setZoomed((z) => !z);
+              stopMomentum();
+              applyZoom(zoomRef.current.scale > 1 ? 1 : 2, 0, 0);
             }}
             onContextMenu={protectedView ? (e) => e.preventDefault() : undefined}
             draggable={false}
             className={
-              zoomed
-                ? "max-h-none max-w-none cursor-zoom-out"
-                : "max-h-full max-w-full cursor-zoom-in object-contain"
+              `max-h-full max-w-full object-contain ${zoomed ? "cursor-zoom-out" : "cursor-zoom-in"}`
             } loading="lazy" decoding="async" />
         )}
 
@@ -335,7 +413,7 @@ export function MediaViewer({
       {count > 1 && !protectedView && (
         <div aria-label={translateStaticLabel("Album items")} className="flex shrink-0 justify-center gap-2 overflow-x-auto px-3 pb-3">
           {items.map((item, itemIndex) => Math.abs(itemIndex - index) <= 1 ? (
-            <AlbumThumbnail key={item.id} item={item} index={itemIndex} selected={itemIndex === index} onSelect={() => { setZoomed(false); onIndexChange(itemIndex); }} />
+            <AlbumThumbnail key={item.id} item={item} index={itemIndex} selected={itemIndex === index} onSelect={() => { resetZoom(); onIndexChange(itemIndex); }} />
           ) : null)}
         </div>
       )}

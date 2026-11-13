@@ -2263,6 +2263,23 @@ async function main() {
     await act(async () => { previousThumb?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); });
     check(index === 1 && !closed, "selecting a filmstrip thumbnail changes the item without closing");
 
+    await act(async () => { await flush(); });
+    const zoomPhoto = mv.host.querySelector("img") as HTMLElement;
+    const imageTouch = (type: string, points: { clientX: number; clientY: number }[], changed = points) => {
+      const e = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "touches", { value: points });
+      Object.defineProperty(e, "changedTouches", { value: changed });
+      zoomPhoto.dispatchEvent(e);
+    };
+    const p1 = { clientX: 100, clientY: 100 }, p2 = { clientX: 200, clientY: 100 };
+    await act(async () => { imageTouch("touchstart", [p1]); imageTouch("touchend", [], [p1]); imageTouch("touchstart", [p1]); imageTouch("touchend", [], [p1]); });
+    check(zoomPhoto.style.transform.includes("scale(2)"), "double tap zooms the photo without closing or navigating");
+    await act(async () => { imageTouch("touchstart", [p1, p2]); imageTouch("touchmove", [p1, { clientX: 250, clientY: 100 }]); imageTouch("touchend", [], [p1, p2]); });
+    check(zoomPhoto.style.transform.includes("scale(3)"), "pinch changes zoom and remains bounded");
+    await act(async () => { imageTouch("touchstart", [p1]); imageTouch("touchend", [], [p1]); imageTouch("touchstart", [p1]); imageTouch("touchend", [], [p1]); });
+    check(zoomPhoto.style.transform.includes("scale(1)"), "double tap resets the zoom");
+    await act(async () => { zoomPhoto.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true })); });
+
     check(!closed, "nothing has closed the viewer yet");
     await press("Escape");
     check(closed, "Escape closes the viewer");
@@ -19176,8 +19193,8 @@ async function main() {
   {
     const fs = await import("node:fs");
     const source = fs.readFileSync(join(resolve(__dirname, ".."), "components/chat/MediaViewer.tsx"), "utf8");
-    check(source.includes("Math.abs(dx) < 60") && source.includes("Math.abs(dy) * 1.5"), "album swipes require a horizontal threshold");
-    check(source.includes('target.closest("button, video")') && source.includes("event.touches.length !== 1"), "album navigation leaves controls and multi-touch gestures alone");
+    check(source.includes("Math.abs(dx) >= 60") && source.includes("Math.abs(dy) * 1.5"), "album swipes require a horizontal threshold");
+    check(source.includes('target.closest("button, video")') && source.includes("touches.length === 2"), "album navigation leaves controls and multi-touch gestures alone");
     check(source.includes("suppressSwipeClick.current = true") && source.includes("onClickCapture"), "a swipe does not toggle zoom or close the viewer via its trailing click");
   }
 

@@ -19204,6 +19204,15 @@ async function main() {
     check(route.includes('req.headers.get("x-matchat-expected-user")') && route.includes("expectedUser !== user.id"), "server refuses replay under a different signed-in account");
   }
 
+  section("63zz. Mini player follows the actual thread scroller");
+  {
+    const bridge = readFileSync(join(process.cwd(), "components/music/MusicPlayerBridge.tsx"), "utf8");
+    const thread = readFileSync(join(process.cwd(), "components/chat/ChatWindow.tsx"), "utf8");
+    check(thread.includes('data-thread-scroll=""') && bridge.includes('target.matches("[data-thread-scroll]")'), "the dock listens specifically to the chat thread scroller");
+    check(bridge.includes('document.addEventListener("scroll", onScroll, { capture: true') && bridge.includes("target.scrollTop"), "non-bubbling thread scroll is captured and measured on the scroll container");
+    check(bridge.includes("onFocusCapture={() => setScrollingAway(false)}") && bridge.includes("onPointerEnter={() => setScrollingAway(false)}"), "interacting with the dock restores it");
+  }
+
   section("63zn. Media album touch navigation");
   {
     const fs = await import("node:fs");

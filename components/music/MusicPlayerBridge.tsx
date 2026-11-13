@@ -110,23 +110,29 @@ export function MusicPlayerBridge() {
   const [scrollingAway, setScrollingAway] = useState(false);
   useEffect(() => {
     if (!showMini) return;
-    let last = window.scrollY || 0;
+    let last = 0;
+    let source: HTMLElement | null = null;
     let raf = 0;
-    const onScroll = () => {
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !target.matches("[data-thread-scroll]")) return;
+      if (target !== source) { source = target; last = target.scrollTop; return; }
       if (raf) return;
       raf = window.requestAnimationFrame(() => {
         raf = 0;
-        const y = window.scrollY || 0;
+        const y = target.scrollTop;
         const delta = y - last;
-        if (Math.abs(delta) < 12) return; // ignore jitter and rubber-band
+        if (Math.abs(delta) < 12) return;
         last = y;
         setScrollingAway(delta > 0 && y > 72);
       });
     };
-    window.addEventListener("scroll", onScroll, { passive: true });
+    // Element scroll events do not bubble; capture at the document so the
+    // currently mounted thread works even when a conversation is replaced.
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => {
       if (raf) window.cancelAnimationFrame(raf);
-      window.removeEventListener("scroll", onScroll);
+      document.removeEventListener("scroll", onScroll, true);
     };
   }, [showMini]);
 
@@ -219,6 +225,8 @@ export function MusicPlayerBridge() {
       {showMini ? (
         <div
           data-mini-player-dock=""
+          onPointerEnter={() => setScrollingAway(false)}
+          onFocusCapture={() => setScrollingAway(false)}
           className={`pointer-events-none fixed inset-x-0 top-0 z-40 flex justify-center transition-transform duration-200 ${
             scrollingAway ? "-translate-y-[140%]" : "translate-y-0"
           }`}

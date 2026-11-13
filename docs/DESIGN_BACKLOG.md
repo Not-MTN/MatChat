@@ -66,14 +66,14 @@ glow; wraps to two rows on narrow phones.
 | # | Change | Status |
 |---|---|---|
 | 1.1 | Compact bar: one **56 px row** — artwork 40 px + title/artist + play/pause + ⋯ + ✕ | **done** |
-| 1.2 | Visible **✕ on the right edge**, 44 px target — one tap hides the bar | **done** |
-| 1.3 | **✕ hides, music keeps playing** (a small "playing" chip in the header brings it back); **Stop** lives in the bar's ⋯ menu and ends playback | **done** |
+| 1.2 | Visible **✕ on the right edge** — one tap stops playback and closes the bar | **done** |
+| 1.3 | **✕ stops playback** and clears the queue, matching the request to close the song fully; Stop also lives in ⋯. The earlier hide-only proposal is superseded by 1.9 | **done** |
 | 1.4 | Progressive disclosure: shuffle / prev / next / volume appear on hover (desktop) or on tap-to-expand (mobile), expanding in place and never covering the composer | **done** |
 | 1.5 | Drop `backdrop-blur-2xl` and the blurred artwork layer; plain `bg-panel` + 2 px progress hairline | **done** |
-| 1.6 | Dismissal remembered for the session; the bar returns only on a new track or by tapping the chip | **done** |
+| 1.6 | Hide-only dismissal and a restore chip were superseded by the stop-and-close behavior in 1.9 | **superseded** |
 | 1.7 | Hide the bar on scroll-down in a chat, reveal on scroll-up | **done** |
 | 1.10 | Volume + skip + shuffle + share + queue + save moved into the ⋯ menu (from 11 controls in the strip) | **done** |
-| 1.11 | Touch devices show prev/next/shuffle permanently (no hover to reveal them); pointer devices on hover | **done** |
+| 1.11 | Hover-capable wider layouts reveal prev/next/shuffle; on narrow touch layouts these actions remain in ⋯ rather than permanently visible | **partial** |
 | 1.12 | `Stop and close player` in ⋯ ends playback and clears the queue | **done** |
 | 1.8 | Optional **"tiny bar"** preference: artwork + play/pause + ✕, 44 px (Settings → Other settings, and in the bar's own ⋯ menu) | **done** |
 | 1.9 | `lib/player.ts` has exactly one `stop()` — it pauses, clears the source, empties the queue, resets position and media session. The mini player's ✕ and the full player's Stop both call it, and neither clears a queue by hand (**done**) | **done** |

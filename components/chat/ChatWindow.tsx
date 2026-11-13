@@ -1318,6 +1318,7 @@ export function ChatWindow({
       {/* Messages */}
       <div
         ref={scrollRef}
+        data-thread-scroll=""
         onScroll={onScroll}
         className="chat-backdrop min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-[calc(0.75rem+var(--mc-mini-player-h,0px))] sm:px-6"
       >

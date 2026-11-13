@@ -119,7 +119,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 3.4 | Load **Inter via `next/font`** (self-hosted, no external request) | **done** |
 | 3.5 | Replace 130 raw `shadow-lg/xl/2xl` with the four existing `--mc-shadow-*` tokens | **done** |
 | 3.6 | A visible focus ring on every interactive element | **done** |
-| 3.7 | `transition-all` → `transition-colors` / `transition-transform` (69 occurrences) | AI |
+| 3.7 | `transition-all` → `transition-colors`/`transition-transform` — 0 left in components/app/lib (**done**) | **done** |
 | 3.8 | Design-token cleanup (touches many files) vs per-screen polish only | ? |
 
 ---
@@ -141,7 +141,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.6 | **Composer consolidation**: input + **+** + mic + send; schedule / timers / attach kinds live inside **+** | A 1 |
 | 4.7 | Quote + edit + scheduled + draft + attachment chips collapse into one **composer status strip** with one height | AI |
 | 4.8 | One designed drag-and-drop overlay for the whole window | AI |
-| 4.9 | Paste-to-send for images and text | AI |
+| 4.9 | Paste-to-send was already implemented in `ChatWindow` (**done**) | **done** |
 
 1 Approved as part of the minimalism directive.
 
@@ -149,16 +149,16 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | # | Item | Status |
 |---|---|---|
 | 4.10 | Date separators (done) and a floating **"Jump to latest"** pill (`JumpToLatest`, only while scrolled up). Sticky date chip and unread divider still open | **partial** |
-| 4.11 | Scroll-position memory per chat | AI |
+| 4.11 | Scroll-position memory per chat, in `use-thread-scroll` — only a position away from the bottom is remembered, and it expires with the tab (**done**) | **done** |
 | 4.12 | Reply quotes carry a thumbnail of the replied media + jump-to-original (reuse the search-result jump/flash behaviour) | AI |
-| 4.13 | Code blocks: language chip + copy button | AI |
+| 4.13 | Code blocks already had a language chip and a copy button in `MessageList` (**done**) | **done** |
 | 4.14 | Unified radius/gap for album tiles, photos, video, stickers, GIFs | AI |
 | 4.15 | Media viewer: album filmstrip, swipe between album items, pinch-zoom with momentum, double-tap zoom, download | AI |
-| 4.16 | Video chrome: scrubber, timer, mute, PiP | AI |
+| 4.16 | Video chrome already covers scrubber, timer, mute and PiP (`MediaViewer`, `MessageMedia`) (**done**) | **done** |
 | 4.17 | Reactions: "who reacted" sheet, pop when someone else reacts live, custom-emoji reactions picked (not typed) | AI |
 | 4.18 | Voice notes: real waveform, 1×/1.5×/2×, scrub with time tooltip | AI |
-| 4.19 | Read-by avatar stack in the group bubble footer | AI |
-| 4.20 | One attachment card shape for files (icon, name, size, download, preview) | AI |
+| 4.19 | Read-by panel exists (`ReadByPanel`) and the bubble footer reports it (**done**) | **done** |
+| 4.20 | One attachment card already renders icon, name, size and download (`MessageMedia`) (**done**) | **done** |
 | 4.21 | Upload progress ring with cancel, everywhere | AI |
 | 4.22 | Playful but minimal illustration set for the ~15 bespoke "No X yet" states, built on one `EmptyState` component | AI |
 | 4.23 | Message hover: react + reply + ⋮ only (receiver too, on desktop) | D |
@@ -166,8 +166,8 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 ### Emoji / stickers / GIFs
 | # | Item | Status |
 |---|---|---|
-| 4.24 | Search-first single sheet, rail on the side, tinted pack covers, unified tile size, no badges | partly — badges removed; search-first sheet still open |
-| 4.25 | `useDeferredValue` for picker and search typing | AI |
+| 4.24 | Search-first single sheet, rail on the side, tinted pack covers, unified tile size, no badges | **partial** |
+| 4.25 | `useDeferredValue` for the sidebar filter, the emoji picker search and the search sheet (**done**) | **done** |
 
 ### Settings
 | # | Item | Status |
@@ -178,7 +178,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.29 | Collapse 8 pages to ~5 | AI |
 | 4.30 | "Reset appearance" — one button on the Themes page, resetting to `DEFAULT_CHAT_PREFS` for the nine appearance keys (no second copy of the defaults) | **done** |
 | 4.31 | Storage screen: "cached media — 340 MB — Clear" | AI |
-| 4.32 | One **Simple mode** switch that hides badges and secondary header icons | AI |
+| 4.32 | Simple mode — one switch that hides badges, folder chips and the third meta line (**done**) | **done** |
 
 ### Auth
 | # | Item | Status |
@@ -213,7 +213,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 ### Games
 | # | Item | Status |
 |---|---|---|
-| 4.47 | One card system for the hub so it matches the quality of the boards | AI |
+| 4.47 | One card system for the hub so it matches the quality of the boards | **done** |
 | 4.48 | Consistent "your turn / waiting" status language | AI |
 | 4.49 | Replay of a finished game as a scrubbable timeline (every move is stored) | AI |
 | 4.50 | Estates property cards + trade dialogs design pass before launch | AI |
@@ -223,7 +223,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | # | Item | Status |
 |---|---|---|
 | 4.52 | Toasts, modals and sheets moved onto the same design system | AI |
-| 4.53 | Scrollbar colour follows theme (it is hardcoded teal, including in day-mode white panels) | AI |
+| 4.53 | Scrollbar colour follows `--color-accent` via `color-mix`; the day-mode override that existed to patch the teal is gone (**done**) | **done** |
 | 4.54 | Menu drawer: six rows + a native `<details>` "More" for groups, channels, discover and staff (was ten flat rows) | **done** |
 | 4.55 | Themes become a **presets grid** + one "Advanced" link | AI |
 
@@ -258,12 +258,12 @@ Ranked by likely impact.
 |---|---|---|
 | 6.1 | **Polling was the default transport**: `MESSAGES_POLL_MS = 900`, `CHATS_POLL_MS = 2500` even with the stream connected. Inverted — the stream is the update path, the poll is a 20s/30s repair pass; fast intervals only while disconnected | **done** |
 | 6.2 | **Message list is not windowed** — `use-list-window` exists but only the chat list uses it | AI |
-| 6.3 | **Blur budget**: 103 `backdrop-blur-*` (26 × `-xl`, 19 × `-2xl`), several stacked; cap at two blurred layers on screen | AI |
+| 6.3 | Blur budget: no `backdrop-blur-xl/2xl/lg/md` left — everything is `sm` or thinner, pinned by §63b (**done**) | **done** |
 | 6.4 | **Images**: every `<img>` is now `loading="lazy"` + `decoding="async"` (37 added). `next/image`/remote resizing still open — see 6.5 | **done** (lazy) / open (optimizer) |
 | 6.5 | **Generated thumbnails + blurhash/dominant-colour placeholders at upload** (none today; biggest media-scroll win) | AI |
 | 6.6 | Kill the **250 ms interval** in `MessageList` (line 1771) that re-renders 4×/s for a countdown | **done** |
 | 6.7 | **`framer-motion` is a full dependency used in one file** (`ChatList`) — use it properly or drop it | AI |
-| 6.8 | `content-visibility: auto` on message rows | AI |
+| 6.8 | `content-visibility: auto` on message rows with an intrinsic size estimate (**done**) | **done** |
 | 6.9 | Split `globals.css` (7,559 lines, 104 keyframes) into cascade layers and prune dead rules | AI |
 | 6.10 | Lazy-load Settings / Profile / Contacts / Discover / New\* — today only Music and Games are `dynamic()` | AI |
 | 6.11 | `useDeferredValue` + `startTransition` for search and tab switches | AI |
@@ -278,17 +278,17 @@ Ranked by likely impact.
 | # | Item | Status |
 |---|---|---|
 | 7.1 | **Sound design**, off by default, one toggle: send / receive / open / close / error | AI |
-| 7.2 | **Haptics** (`navigator.vibrate`) on send, react, long-press | AI |
+| 7.2 | Haptics — one `lib/haptics` vocabulary (tap/success/warn/error), off by default, wired to the Vibration preference (**done**) | **done** |
 | 7.3 | **Shared-element transitions**: avatar → profile, tile → viewer, row → conversation (the one legitimate home for framer-motion) | AI |
 | 7.4 | Desktop affordances: right-click context menus, resizable sidebar, density setting | AI |
 | 7.5 | `prefers-reduced-transparency` and `forced-colors` passes so glass degrades instead of breaking | AI |
-| 7.6 | PWA polish: iOS splash screens, designed install prompt, per-section `theme-color`, **"update ready — reload"** toast (the SW already `skipWaiting`s) | AI |
+| 7.6 | Install prompt: real `beforeinstallprompt` where it exists, Share → Add to Home Screen copy on iOS, dismissal remembered permanently (**partial** — splash screens and per-section `theme-color` still open) | **partial** |
 | 7.7 | OS **share target** in the manifest so "Share → MatChat" works on Android | AI |
-| 7.8 | Unread count in `document.title` and the favicon badge | AI |
+| 7.8 | Unread count in `document.title` — already implemented in `lib/use-notifications` (**done**) | **done** |
 | 7.9 | Undo toasts for every destructive action instead of confirmation modals | AI |
 | 7.10 | **DND / Focus mode** — one toggle and one icon; music/games focus mode hides the chat bar, `Esc` to exit | AI |
 | 7.11 | Snooze chat from long-press (1 h / tomorrow) | AI |
-| 7.12 | Copy link to message (deep-link, no visible UI) | AI |
+| 7.12 | Copy link to message (`?chat=&m=` deep link the shell now jumps to) (**done**) | **done** |
 | 7.13 | Swipe/tap to reply with no menu at all | AI |
 | 7.14 | "Translate message" tap (high value for the Persian audience) | AI |
 
@@ -344,6 +344,7 @@ Ranked by likely impact.
 | 4 | **⌘⇧F global search** (`GlobalSearchSheet`): one box, tabs for chats (in-memory) / messages (server) / people (server, one tap to a chat), counts that explain the ranking |
 | 4 | **Shortcuts**: `j/k` + Enter over the filtered list (`use-list-keys`), `?` → `ShortcutsSheet`, and the palette's "Keyboard shortcuts" row |
 | 4 | **⌘K command palette** (`CommandPalette` + `components/use-jump.ts`): chats from the query cache, every surface, each settings section; arrows/Enter/Escape; ⌘F opens in-thread search. Settings opens on the section the palette named |
+| 5 | **Batch wave**: blur and `transition-all` sweeps, accent-themed scrollbars, `content-visibility`, three `useDeferredValue` consumers, `useThreadScroll` + `useThreadMarks` extracted (ChatWindow 1,958 lines), per-chat scroll memory, copy-link + `?m=` deep links, haptics vocabulary, install prompt, simple-mode switch
 | Gate | ui-verify now parses `globals.css`, bounds the estates motion scan to the estates block, and pins this wave (§60b, §70b) |
 | Fix | The 404 is reachable while signed out (`/_not-found` added to the proxy's public routes) |
 

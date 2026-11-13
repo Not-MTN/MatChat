@@ -108,6 +108,15 @@ export interface ChatPrefs {
    */
   compactPlayer: boolean;
   /**
+   * Simple mode: hide secondary chrome (badges, group marks, folder chips,
+   * "last seen"-style meta) so a screen shows only what it is for. The owner's
+   * rule is one primary action per screen; this is the switch that enforces it
+   * for people who want it, without taking the information away from everyone.
+   */
+  simpleMode: boolean;
+  /** Vibration on press, send and refusal. Off unless asked for. */
+  haptics: boolean;
+  /**
    * Seconds a composer send waits before it leaves the device, so "Undo" can
    * still mean something (0 = off). Local only, on purpose: the server never
    * holds a message, so this cannot make a send slower for anyone else, and a
@@ -160,6 +169,8 @@ export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   sendWithEnter: true,
   undoSendWindow: 0,
   compactPlayer: false,
+  simpleMode: false,
+  haptics: false,
   twoStep: false,
   autoDeleteMessages: false,
   passcodeLock: false,

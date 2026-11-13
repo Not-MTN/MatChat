@@ -71,7 +71,11 @@ export function ChatList({
 }) {
   const { prefs } = usePrefs();
   const activities = useChatActivityMap();
-  const three = prefs.chatListView === "three";
+  // Simple mode folds the secondary layer of every row: no folder chips, and
+  // the row's third line of meta is dropped. Nothing else about the list
+  // changes — the same conversations, the same actions, less furniture.
+  const simple = prefs.simpleMode;
+  const three = prefs.chatListView === "three" && !simple;
 
   // Pinned chats always sort to the head of `chats` (compareChats / the server
   // ORDER BY), so the split is a stable partition.
@@ -576,6 +580,11 @@ const ChatRow = React.memo(function ChatRow({
   gripLabel?: string;
   onGripPointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
 }) {
+  // Read the preference here rather than plumbing it through three wrappers:
+  // simple mode is a display rule about this row, and ChatRow is where the row
+  // is drawn.
+  const { prefs: rowPrefs } = usePrefs();
+  const simple = rowPrefs.simpleMode;
   const title = chatTitle(c);
   const presence = c.peer ? presenceLabel(c.peer) : { text: "", online: false };
   const preview = lastMessagePreview(c.lastMessage, c.type);
@@ -663,7 +672,7 @@ const ChatRow = React.memo(function ChatRow({
             {/* The tick rides on the person, not the conversation: only a direct
                 chat has a peer to be ticked, and a group's title is its own. */}
             <OfficialMark id={c.peer?.id} size={13} />
-            {c.folder ? (
+            {c.folder && !simple ? (
               <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-accent">
                 {c.folder}
               </span>

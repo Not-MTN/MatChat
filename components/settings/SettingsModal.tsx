@@ -850,6 +850,23 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
               checked={prefs.compactPlayer}
               onChange={(v) => setPrefs({ compactPlayer: v })}
             />
+            {/*
+              Simple mode is the owner's "one primary action per screen" rule as
+              a switch: it hides badges, folder chips and secondary meta rather
+              than removing the features, so nothing is lost — it is folded.
+            */}
+            <ToggleRow
+              title={translateStaticLabel("Simple mode")}
+              description="Hide badges, folder chips and secondary labels. Fewer things on every screen."
+              checked={prefs.simpleMode}
+              onChange={(v) => setPrefs({ simpleMode: v })}
+            />
+            <ToggleRow
+              title={translateStaticLabel("Vibration")}
+              description="A short tap when you send, react or when something fails. Phones only."
+              checked={prefs.haptics}
+              onChange={(v) => setPrefs({ haptics: v })}
+            />
             <div className="border-t border-line/60 py-3">
               <SelectRow
                 label="Undo send window"

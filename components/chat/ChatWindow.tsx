@@ -41,6 +41,7 @@ import { ThreadSkeleton } from "@/components/chat/ThreadSkeleton";
 import { JumpToLatest } from "@/components/chat/JumpToLatest";
 import { useThreadScroll } from "@/components/chat/use-thread-scroll";
 import { useThreadMarks } from "@/components/chat/use-thread-marks";
+import { haptics } from "@/lib/haptics";
 import { ComposerQuote } from "./ComposerQuote";
 import { encodeMessageWithEffect, type MessageSendEffectId } from "@/lib/chat-themes";
 import { UndoSendBar } from "./UndoSendBar";
@@ -620,10 +621,12 @@ export function ChatWindow({
             {
               onSuccess: () => {
                 sendAttempt.current = null;
+                haptics.success();
                 requestAnimationFrame(stickToBottom);
               },
               onError: (err) => {
                 sendAttempt.current = { content, key: clientKey, failed: true };
+                haptics.error();
                 console.error("secret send failed:", err);
               },
             }
@@ -648,6 +651,9 @@ export function ChatWindow({
       {
         onSuccess: () => {
           sendAttempt.current = null;
+          // The phone says "it left" — one short buzz, and only if the person
+          // turned vibration on. Nothing about the send depends on it.
+          haptics.success();
           setDraft("");
           setReplyTo(null);
           setDraftAttachments([]);
@@ -661,6 +667,7 @@ export function ChatWindow({
         // same attempt rather than duplicating it.
         onError: (err) => {
           sendAttempt.current = { content, key: clientKey, failed: true };
+          haptics.error();
           console.error("send failed:", err);
         },
       }

@@ -9,6 +9,7 @@ import {
   type ChatPrefs,
 } from "@/lib/app-prefs";
 import { MusicPlayerBridge } from "@/components/music/MusicPlayerBridge";
+import { setHapticsEnabled } from "@/lib/haptics";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
@@ -75,6 +76,12 @@ function PrefsProvider({ children }: { children: React.ReactNode }) {
     applyPrefsToDocument(loaded);
     setReady(true);
   }, []);
+
+  // Haptics are off by default and follow the preference, not the device: a
+  // tablet with a motor is still not a phone in your hand.
+  useEffect(() => {
+    setHapticsEnabled(prefs.haptics);
+  }, [prefs.haptics]);
 
   useEffect(() => {
     if (!ready) return;

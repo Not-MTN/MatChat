@@ -26,6 +26,7 @@ import { SettingsModal } from "@/components/settings/SettingsModal";
 import { CommandPaletteHost } from "@/components/chat/CommandPalette";
 import { ShortcutsHost } from "@/components/ShortcutsSheet";
 import { GlobalSearchHost } from "@/components/GlobalSearchSheet";
+import { InstallPrompt } from "@/components/InstallPrompt";
 import { SecurityModal } from "@/components/settings/SecurityModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
@@ -605,6 +606,8 @@ export default function ChatApp() {
       {/* ⌘K and `?`: mounted once each, render nothing until asked. */}
       <CommandPaletteHost />
       <ShortcutsHost />
+      {/* One line, once, and never while the app is still being met. */}
+      <InstallPrompt />
       <GlobalSearchHost
         onOpenChat={(chatId, messageId) => {
           setMusicOpen(false);

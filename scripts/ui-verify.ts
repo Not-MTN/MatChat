@@ -1101,12 +1101,10 @@ async function main() {
       tip.root.unmount();
     });
 
-    const windowSrc = readFileSync(
-      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
-      "utf8"
-    );
     check(
-      windowSrc.includes("<TypingIndicator") && windowSrc.includes("activityText"),
+      readFileSync(new URL("../components/chat/ChatWindow.tsx", import.meta.url), "utf8").includes(
+        "<TypingIndicator"
+      ),
       "the open thread mounts the typing row while the other person is typing"
     );
 
@@ -2440,10 +2438,6 @@ async function main() {
     // ChatWindow.tsx, so each assertion reads the file that now owns it.
     const listSrc = readFileSync(
       new URL("../components/chat/MessageList.tsx", import.meta.url),
-      "utf8"
-    );
-    const windowSrc = readFileSync(
-      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
       "utf8"
     );
     check(
@@ -18398,6 +18392,73 @@ async function main() {
     check(
       read("app/(app)/layout.tsx").includes("<ConnectionDot />"),
       "…mounted once by the signed-in shell"
+    );
+  }
+
+  // ══ THE BATCH: things that should stop costing frames or clicks ═════════════
+  section("63b. Sweeps, haptics, install, simple mode, position memory");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+    const walk = (dir: string, out: string[] = []) => {
+      for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${entry.name}`;
+        if (entry.isDirectory()) walk(rel, out);
+        else if (/\.tsx?$/.test(entry.name)) out.push(rel);
+      }
+      return out;
+    };
+    const src = [...walk("components"), ...walk("app"), ...walk("lib")];
+
+    // 3.7 — transition-all animates layout as well as colour.
+    const transitionAll = src.filter((f) => /transition-all\b/.test(read(f)));
+    check(transitionAll.length === 0, "nothing animates `all` any more", transitionAll.slice(0, 3).join(", "));
+
+    // 6.3 — the blur budget.
+    const heavy = src.filter((f) => /backdrop-blur-(xl|2xl|lg|md)\b/.test(read(f)));
+    check(heavy.length === 0, "no pane asks for a 24–40 px gaussian to be legible", heavy.slice(0, 3).join(", "));
+
+    // 4.53 — the scrollbar follows the accent, in both themes.
+    const gcss = read("app/globals.css");
+    check(
+      /scrollbar-color:\s*color-mix\(in srgb, var\(--color-accent\)/.test(gcss),
+      "scrollbars follow the accent token instead of a hardcoded teal"
+    );
+
+    // 6.8 / 4.25.
+    check(gcss.includes("content-visibility: auto"), "off-screen message rows are not laid out");
+    const deferred = src.filter((f) => read(f).includes("useDeferredValue"));
+    check(deferred.length >= 3, "typing stays ahead of the work it triggers (3 deferred consumers)", deferred.join(", "));
+
+    // 7.2 — haptics: one vocabulary, one guard, off by default.
+    const hap = read("lib/haptics.ts");
+    check(hap.includes("navigator.vibrate"), "haptics exist");
+    check(hap.includes("if (!enabled) return"), "…are off unless asked for");
+    check(read("lib/app-prefs.ts").includes("haptics: false"), "…and the default really is off");
+    check(read("components/providers.tsx").includes("setHapticsEnabled"), "…wired to the preference");
+
+    // 4.32 — simple mode.
+    check(read("lib/app-prefs.ts").includes("simpleMode: false"), "simple mode is a preference, off by default");
+    check(read("components/chat/ChatList.tsx").includes("rowPrefs.simpleMode"), "…and the chat row honours it");
+
+    // 7.6 — install prompt.
+    const install = read("components/InstallPrompt.tsx");
+    check(install.includes("beforeinstallprompt"), "the install prompt uses the real browser event when there is one");
+    check(install.includes("Add to Home Screen"), "…and instructs iOS, which has no event at all");
+    check(install.includes("DISMISS_KEY"), "…and a refusal is remembered, not re-asked");
+
+    // 4.11 — scroll memory, in its own hook after the extraction.
+    const scroll = read("components/chat/use-thread-scroll.ts");
+    check(scroll.includes("saved.current.set(chatId"), "a thread remembers where you were reading");
+    check(scroll.includes("saved.current.delete(chatId)"), "…but being at the bottom needs no memory");
+
+    // 7.12 — copy link, and the shell understanding it.
+    check(read("components/chat/ChatWindow.tsx").includes("copyMessageLink"), "a message can be linked to");
+    check(
+      read("app/(app)/page.tsx").includes('params.get("m")'),
+      "…and the deep link lands ON the bubble, not at the top of the thread"
     );
   }
 

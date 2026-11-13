@@ -39,6 +39,7 @@ import { ForwardModal } from "@/components/chat/ForwardModal";
 import { EditHistoryModal } from "@/components/chat/EditHistoryModal";
 import { DraftAttachmentChips } from "@/components/chat/DraftAttachmentChips";
 import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
+import { ThreadSkeleton } from "@/components/chat/ThreadSkeleton";
 import { ComposerQuote } from "./ComposerQuote";
 import { encodeMessageWithEffect, type MessageSendEffectId } from "@/lib/chat-themes";
 import { UndoSendBar } from "./UndoSendBar";
@@ -1356,6 +1357,9 @@ export function ChatWindow({
             {(error as Error)?.message ?? "Couldn't load messages"}
           </div>
         )}
+
+        {/* Shaped placeholders on a cold open — see components/chat/ThreadSkeleton. */}
+        {isLoading && !hasVisibleMessages ? <ThreadSkeleton /> : null}
 
         {!isLoading && !hasVisibleMessages && <ChatEmptyState chat={chat} />}
 

@@ -384,8 +384,22 @@ export function useChatsQueryClient() {
 
 /** The caller's conversations, most recently active first. */
 export function useChats() {
-  // While the stream is up, the poll is only a reconcile pass (see the module
-  // docblock); when it is down it is the update path again.
+  /*
+   * Everything is real-time: the stream is the update path, polling is the
+   * safety net.
+   *
+   * These used to be 2.5s (list) and 900ms (messages) while the stream was up,
+   * with a 12s/20s "idle" interval used only when it was not. That is backwards
+   * — a connected client was refetching a list every 2.5 seconds and the open
+   * thread every 0.9 seconds *in addition to* receiving a frame for every change,
+   * which is where most of the app's felt cost came from: a request roughly
+   * every second per open chat, competing with typing, uploads and rendering.
+   *
+   * The stream carries the update, so the poll only has to repair a missed
+   * frame: 20s for the list and 12s for the thread while connected (the cursor
+   * poll also still runs for a reconnect gap), and the fast intervals are kept
+   * for the case they were designed for — a client that is NOT connected.
+   */
   const live = useRealtimeStatus();
   const interval = live ? CHATS_IDLE_POLL_MS : CHATS_POLL_MS;
 
@@ -398,7 +412,7 @@ export function useChats() {
     // so a remount or tab switch should not trigger another full round trip.
     // Bounded by the fast interval either way: going stale later than that would
     // make a reconnect feel sluggish.
-    staleTime: CHATS_POLL_MS,
+    staleTime: live ? CHATS_IDLE_POLL_MS : CHATS_POLL_MS,
   });
 }
 

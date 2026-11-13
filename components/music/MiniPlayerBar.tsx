@@ -105,7 +105,8 @@ export function MiniPlayerBar({
       const el = barRef.current;
       if (!el || dur <= 0) return;
       const rect = el.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const raw = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const ratio = window.getComputedStyle(el).direction === "rtl" ? 1 - raw : raw;
       seek(ratio * dur);
     },
     [dur]
@@ -153,59 +154,6 @@ export function MiniPlayerBar({
       onPointerLeave={() => setHovered(false)}
       onPointerCancel={() => setHovered(false)}
     >
-      {/*
-        Seek. The 2px hairline is the *hit target* too — a full-width strip along
-        the top edge, padded to 10px tall with `-mt` so it stays inside the bar.
-        A thin line is honest about position and cheap to hit precisely because
-        it spans the whole width.
-      */}
-      <div
-        ref={barRef}
-        role="slider"
-        aria-label={translateStaticLabel("Seek")}
-        aria-valuemin={0}
-        aria-valuemax={Math.max(0, Math.round(dur))}
-        aria-valuenow={Math.round(positionMs)}
-        tabIndex={0}
-        className="group/seek absolute inset-x-0 top-0 z-20 flex h-[10px] cursor-pointer touch-none items-start"
-        onPointerDown={(e) => {
-          e.preventDefault();
-          unlockAudio();
-          scrubbing.current = true;
-          try {
-            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-          } catch {}
-          scrubTo(e.clientX);
-        }}
-        onPointerMove={(e) => {
-          if (!scrubbing.current) return;
-          scrubTo(e.clientX);
-        }}
-        onPointerUp={() => {
-          scrubbing.current = false;
-        }}
-        onPointerCancel={() => {
-          scrubbing.current = false;
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowRight") {
-            e.preventDefault();
-            seek(positionMs + 5000);
-          }
-          if (e.key === "ArrowLeft") {
-            e.preventDefault();
-            seek(Math.max(0, positionMs - 5000));
-          }
-        }}
-      >
-        <span className="relative block h-[2px] w-full overflow-hidden bg-line-strong/40">
-          <span
-            className="absolute inset-y-0 start-0 bg-accent transition-[width] duration-200"
-            style={{ width: `${pct}%` }}
-          />
-        </span>
-      </div>
-
       <div
         className={`group/bar flex items-center gap-1 px-1.5 pt-[2px] sm:gap-2 sm:px-3 ${
           tiny ? "h-11" : "h-14"
@@ -246,6 +194,54 @@ export function MiniPlayerBar({
             </span>
           </span>
         </button>
+
+        {/* Artwork, title and the seek control share one row. */}
+      <div
+        ref={barRef}
+        role="slider"
+        aria-label={translateStaticLabel("Seek")}
+        aria-valuemin={0}
+        aria-valuemax={Math.max(0, Math.round(dur))}
+        aria-valuenow={Math.round(positionMs)}
+        tabIndex={0}
+        className="group/seek relative flex h-11 w-[clamp(54px,16vw,160px)] shrink-0 cursor-pointer touch-none items-center rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        onPointerDown={(e) => {
+          e.preventDefault();
+          unlockAudio();
+          scrubbing.current = true;
+          try {
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          } catch {}
+          scrubTo(e.clientX);
+        }}
+        onPointerMove={(e) => {
+          if (!scrubbing.current) return;
+          scrubTo(e.clientX);
+        }}
+        onPointerUp={() => {
+          scrubbing.current = false;
+        }}
+        onPointerCancel={() => {
+          scrubbing.current = false;
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowRight") {
+            e.preventDefault();
+            seek(positionMs + 5000);
+          }
+          if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            seek(Math.max(0, positionMs - 5000));
+          }
+        }}
+      >
+        <span className="relative block h-1 w-full overflow-hidden rounded-full bg-line-strong/40">
+          <span
+            className="absolute inset-y-0 start-0 bg-accent transition-[width] duration-200"
+            style={{ width: `${pct}%` }}
+          />
+        </span>
+      </div>
 
         {/*
           Hover-only transport. The buttons keep their space in the layout at all

@@ -202,7 +202,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | # | Item | Status |
 |---|---|---|
 | 4.39 | Strip blur/glow layers from mini bar, sheets and surface; make the scrubber the hero | AI |
-| 4.40 | Now-playing bar: artwork + title + scrubber in one line | AI |
+| 4.40 | Now-playing bar puts artwork, title and an accessible scrubber on one line; pointer seeking respects RTL | **done** |
 | 4.41 | Full player: giant artwork, lyric focus mode, queue drag-reorder | AI |
 | 4.42 | Listening-party panel shows the track, listeners, reactions and shared voting queue, with accessible controls and visible action failures | **done** |
 | 4.43 | “Made for you” and playable mood mixes appear as card shelves; mood and tempo use catalogued tags rather than fabricated values | **done** |

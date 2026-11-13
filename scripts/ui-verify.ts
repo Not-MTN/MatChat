@@ -18966,6 +18966,15 @@ async function main() {
     );
   }
 
+  section("63zf. The now-playing bar puts the scrubber on the row");
+  {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/music/MiniPlayerBar.tsx"), "utf8");
+    check(src.includes("Artwork, title and the seek control share one row") && src.includes("w-[clamp(54px,16vw,160px)]"), "the player puts its scrubber beside the track");
+    check(src.includes('role="slider"') && src.includes('e.key === "ArrowRight"'), "the scrubber still supports keyboard seeking");
+    check(src.includes('direction === "rtl" ? 1 - raw : raw'), "pointer seeking respects RTL direction");
+  }
+
   section("63ze. Composer extras live behind attachment menu");
   {
     const fs = await import("node:fs");

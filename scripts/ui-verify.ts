@@ -12110,6 +12110,17 @@ async function main() {
             );
           }
         }
+        // Day-mode interactive/status colours are text as well as decoration.
+        // Check their common opaque surfaces and the white labels on solid CTAs.
+        for (const name of ["accent", "accent-strong", "danger", "online", "out-meta"]) {
+          const foreground = rgb(token(day, name));
+          const surfaces = ["panel", "panel-2", "elev", "sent"];
+          const failures = surfaces.filter((surface) => ratio(foreground, rgb(token(day, surface))) < 4.5);
+          check(failures.length === 0, `day ${name} clears AA on common surfaces`, failures.join(", "));
+        }
+        for (const name of ["accent", "accent-strong", "danger"]) {
+          check(ratio(rgb("#ffffff"), rgb(token(day, name))) >= 4.5, `white text clears AA on day ${name} controls`);
+        }
       } catch (err) {
         // A stylesheet this check cannot parse is a check that would otherwise
         // pass by doing nothing, which is worse than no check at all.

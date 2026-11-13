@@ -302,7 +302,7 @@ Ranked by likely impact.
 | 8.2 | Locale-aware plural, number, date and relative-time helpers added to the existing map; report counts use them. Remaining hard-coded counts and dates need migration | **partial** |
 | 8.3 | Accessible names on every control — the "~500 unnamed buttons" estimate was replaced by a measurement: `scripts/a11y-names.ts` walks the real JSX and found **seven**, all icon-only ✕ close buttons on panels (stories ×2, collaborator bar ×2, topics bar, listening party) plus the role pills in StaffPanel. All fixed, and the scanner runs inside `ui-verify` (§63q) so a new icon-only button fails the build. `focus-visible` is covered by the shared `:where(button, a, [role="button"])` ring, not per-call-site classes | **done** |
 | 8.4 | Add `jsx-a11y` lint rules so new code cannot regress — hard rules error, interaction rules on a pinned 61-warning budget (`eslint --max-warnings 61`) (**done**) | **done** |
-| 8.5 | Contrast audit for **day mode** (night tokens are pinned and documented; day is not) | AI |
+| 8.5 | Day-mode core text, accent, status and danger tokens now have automated AA contrast checks on common surfaces; remaining custom colours and images need a screen-level audit | **partial** |
 | 8.6 | The "Text size" preference now scales more than message bodies — `--mc-text-xs` / `-sm` are ratios of `--mc-text-size` with a clamped ceiling, plus `mc-label` / `mc-meta` for adoption (**done**) | **done**
 | 8.7 | Is the Persian audience the priority (it would move 8.1 to the top of the queue)? | ? |
 

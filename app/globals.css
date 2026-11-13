@@ -264,7 +264,7 @@ html.dark {
 }
 
 /* ── Day mode — Telegram's classic light palette ────────────────────────────
-   Telegram blue (#3390ec) for everything interactive, white panels, a pale
+   Accessible blue for interactive text and controls, white panels, a pale
    grey-blue chat backdrop, near-black text with #5b6166 secondary text, and
    the signature pale-green outgoing bubble (#effdde) with dark text and green
    ticks. The day surfaces are flat and bright: no gradients, hairline borders
@@ -293,11 +293,11 @@ body.day-mode {
   --color-line: #dadce0; /* hairline borders                        */
   --color-line-strong: #c8c6cc;
 
-  --color-accent: #3390ec; /* Telegram blue                          */
-  --color-accent-strong: #2b7fd4; /* hover / pressed blue               */
+  --color-accent: #1e65a9; /* legible blue on light surfaces and behind white */
+  --color-accent-strong: #174f86; /* hover / pressed blue               */
   --color-sent: #effdde; /* outgoing bubble (Telegram light green) */
-  --color-online: #4fae4e; /* presence / online text                 */
-  --color-danger: #e53935;
+  --color-online: #28772c; /* presence / online text                 */
+  --color-danger: #b52221;
 
   --color-hover: rgba(112, 117, 121, 0.08);
   --color-hover-2: rgba(112, 117, 121, 0.14);
@@ -305,14 +305,14 @@ body.day-mode {
   --color-inset: rgba(112, 117, 121, 0.1);
 
   --color-out-ink: #000000;
-  --color-out-meta: #4fae4e; /* green time + ticks on own bubbles      */
+  --color-out-meta: #28772c; /* green time + ticks on own bubbles      */
 
   --mc-shadow-pop: 0 4px 24px -2px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.04);
   --mc-shadow-modal: 0 12px 40px -8px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(0, 0, 0, 0.04);
   --mc-shadow-composer: 0 1px 4px rgba(0, 0, 0, 0.08);
   --mc-shadow-elevated: 0 16px 48px -12px rgba(0, 0, 0, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.04);
   --mc-shadow-glow: 0 0 40px rgba(51, 144, 236, 0.1), 0 0 80px rgba(51, 144, 236, 0.05);
-  --mc-accent-rgb: 51 144 236;
+  --mc-accent-rgb: 30 101 169;
   --mc-backdrop: rgba(0, 0, 0, 0.4);
 
   --mc-peer-1: #3390ec;

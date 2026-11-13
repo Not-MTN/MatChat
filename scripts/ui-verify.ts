@@ -18254,7 +18254,10 @@ async function main() {
     check(emitted.length >= 9, "the jump registry knows every surface", `found ${emitted.length}`);
     // The shell owns most of the switchboard; in-thread search is owned by the
     // thread itself, because a search only means something inside a chat.
-    const listeners = shell + read("components/chat/ChatSearchPanel.tsx");
+    const listeners =
+      shell +
+      read("components/chat/ChatSearchPanel.tsx") +
+      read("components/ShortcutsSheet.tsx");
     const unwired = emitted.filter((name) => !listeners.includes(name));
     check(
       unwired.length === 0,
@@ -18277,6 +18280,46 @@ async function main() {
     check(
       read("components/settings/SettingsModal.tsx").includes('useState<Page>(initialPage ?? "home")'),
       "opening Settings from the palette lands on the section it named"
+    );
+  }
+
+  // ══ SHORTCUTS, LIST KEYS, CONNECTION ════════════════════════════════════════
+  section("62b. j/k, `?`, and the one dot that admits the stream is down");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const listKeys = read("components/use-list-keys.ts");
+    check(listKeys.includes('key !== "j" && key !== "k" && key !== "enter"'), "j/k move the selection, Enter opens it");
+    check(listKeys.includes("isTypingTarget(e.target)"), "…never while the caret is in a field");
+    check(listKeys.includes("isMod(e)"), "…and never with a modifier held (⌘J belongs to the browser)");
+    check(
+      read("components/chat/ChatListSidebar.tsx").includes("chatIds: filtered.map((c) => c.id)"),
+      "…over the list actually on screen, not the raw inbox"
+    );
+
+    const shortcuts = read("components/ShortcutsSheet.tsx");
+    check(shortcuts.includes('e.key !== "?"'), "`?` opens the shortcut sheet");
+    check(shortcuts.includes("isContentEditable === true"), "…except where a question mark is a character");
+    check(
+      shortcuts.includes('window.addEventListener("matchat:open-shortcuts", onOpen)'),
+      "…and the palette's row reaches the same sheet"
+    );
+    check(
+      read("components/use-jump.ts").includes('shortcuts: () => emit("matchat:open-shortcuts")'),
+      "the jump registry knows it too"
+    );
+
+    const dot = read("components/ConnectionDot.tsx");
+    check(dot.includes("useRealtimeStatus()"), "the connection dot reads the live stream state");
+    check(dot.includes("if (!visible) return null"), "…and renders nothing at all while the stream delivers");
+    check(/2_500/.test(dot), "…only after a grace period, so a fast reconnect never flickers");
+    check(dot.includes("navigator.onLine"), "…and it separates \"offline\" (yours) from \"reconnecting\" (ours)");
+    check(
+      read("app/(app)/layout.tsx").includes("<ConnectionDot />"),
+      "…mounted once by the signed-in shell"
     );
   }
 

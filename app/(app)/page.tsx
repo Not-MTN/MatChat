@@ -24,6 +24,7 @@ import { useChatTheme } from "@/lib/chat-themes";
 import { startDirectCall } from "@/lib/voice-room-rtc";
 import { SettingsModal } from "@/components/settings/SettingsModal";
 import { CommandPaletteHost } from "@/components/chat/CommandPalette";
+import { ShortcutsHost } from "@/components/ShortcutsSheet";
 import { SecurityModal } from "@/components/settings/SecurityModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
@@ -592,8 +593,9 @@ export default function ChatApp() {
         onClose={() => setThemeSheetChatId(null)}
       />
 
-      {/* ⌘K: mounted once, renders nothing until asked. */}
+      {/* ⌘K and `?`: mounted once each, render nothing until asked. */}
       <CommandPaletteHost />
+      <ShortcutsHost />
 
       {/* Overlays */}
       <NewChatModal

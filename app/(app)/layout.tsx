@@ -6,6 +6,7 @@ import { headers } from "next/headers";
 import { CurrentUserProvider } from "@/lib/current-user";
 import { AppSessionBridge } from "@/components/AppSessionBridge";
 import { EmailVerificationNotice } from "@/components/EmailVerificationNotice";
+import { ConnectionDot } from "@/components/ConnectionDot";
 import { REQUEST_PATH_HEADER } from "@/lib/auth-proxy";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
 
@@ -98,6 +99,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         <main id="matchat-content" className="flex min-h-0 flex-1 overflow-hidden">
           {children}
         </main>
+        {/* Invisible while the stream is delivering; a dot only when it is not. */}
+        <ConnectionDot />
       </div>
     </CurrentUserProvider>
   );

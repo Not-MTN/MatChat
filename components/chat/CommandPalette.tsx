@@ -36,6 +36,7 @@ const STATIC_ITEMS: Item[] = [
   { id: "new-chat", label: "New chat", hint: "Start a conversation", group: "Actions", run: () => jump.newChat() },
   { id: "edit-profile", label: "Edit profile", hint: "Name, bio and photo", group: "Actions", run: () => jump.profileEdit() },
   { id: "search-chat", label: "Search this chat", hint: "⌘F", group: "Actions", run: () => jump.search() },
+  { id: "shortcuts", label: "Keyboard shortcuts", hint: "?", group: "Actions", run: () => jump.shortcuts() },
   { id: "music", label: "Music", hint: "Browse, play, share", group: "Go to", run: () => jump.music() },
   { id: "games", label: "Games", hint: "Challenges and your record", group: "Go to", run: () => jump.games() },
   { id: "contacts", label: "Contacts", hint: "Your saved people", group: "Go to", run: () => jump.contacts() },

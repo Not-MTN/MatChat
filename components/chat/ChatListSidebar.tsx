@@ -19,6 +19,7 @@ import { StoriesBar } from "@/components/stories/StoriesBar";
 import { Avatar } from "@/components/ui/Avatar";
 import { DiscordUserBar } from "@/components/profile/DiscordUserBar";
 import { ChatList } from "@/components/chat/ChatList";
+import { useChatListKeys } from "@/components/use-list-keys";
 import { MessageHitRow } from "@/components/chat/MessageHitRow";
 import { IconButton } from "@/components/ui/IconButton";
 import { BookmarkIcon } from "@/components/chat/icons";
@@ -309,6 +310,19 @@ export function ChatListSidebar({
     if (onOpenHit) onOpenHit(chatId, messageId);
     else onSelect(chatId);
   };
+
+  /*
+   * j / k / Enter over the conversations actually on screen — the filtered,
+   * archived, folded list, not the raw inbox. Disabled while the archive
+   * reveal or the message search owns the pane, and while the list is showing
+   * contacts: there, j/k has no selection to move.
+   */
+  useChatListKeys({
+    chatIds: filtered.map((c) => c.id),
+    activeId: activeId ?? null,
+    onSelect: openChat,
+    enabled: tab === "chats" && !searchingMessages,
+  });
 
   const startChat = (contact: ContactSummary) => {
     // If a DM already exists, jump straight to it instead of an extra API call.

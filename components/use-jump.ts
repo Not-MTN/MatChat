@@ -24,7 +24,8 @@ export type JumpTarget =
   | { kind: "contacts" }
   | { kind: "discover" }
   | { kind: "profile-edit" }
-  | { kind: "new-chat" };
+  | { kind: "new-chat" }
+  | { kind: "shortcuts" };
 
 function emit(name: string, detail?: unknown) {
   if (typeof window === "undefined") return;
@@ -42,6 +43,7 @@ export const jump = {
   profileEdit: () => emit("matchat:open-profile-edit"),
   newChat: () => emit("matchat:new-chat"),
   search: () => emit("matchat:focus-search"),
+  shortcuts: () => emit("matchat:open-shortcuts"),
 } as const;
 
 /** True when the event says "this keystroke belongs to somebody else". */

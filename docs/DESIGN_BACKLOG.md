@@ -201,7 +201,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 ### Music (beyond the mini player)
 | # | Item | Status |
 |---|---|---|
-| 4.39 | Strip blur/glow layers from mini bar, sheets and surface; make the scrubber the hero | AI |
+| 4.39 | Music bar, core sheets and surface use flat backgrounds without decorative blur/glow layers; the scrubber is prominent on the bar | **done** |
 | 4.40 | Now-playing bar puts artwork, title and an accessible scrubber on one line; pointer seeking respects RTL | **done** |
 | 4.41 | Full player: giant artwork, lyric focus mode, queue drag-reorder | AI |
 | 4.42 | Listening-party panel shows the track, listeners, reactions and shared voting queue, with accessible controls and visible action failures | **done** |

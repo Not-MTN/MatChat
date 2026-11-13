@@ -92,13 +92,13 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
 
   return (
     <div className="music-root fixed inset-0 z-[65]" data-queue-sheet="" role="presentation">
-      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="mc-backdrop fade-in absolute inset-0" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={translateStaticLabel("Play queue")}
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[86dvh] w-full max-w-lg flex-col rounded-t-3xl border border-line/60 bg-panel/95 pb-[env(safe-area-inset-bottom)] shadow-modal backdrop-blur-sm sm:bottom-auto sm:top-1/2 sm:max-h-[min(600px,86vh)] sm:-translate-y-1/2 sm:rounded-3xl"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[86dvh] w-full max-w-lg flex-col rounded-t-3xl border border-line/60 bg-panel pb-[env(safe-area-inset-bottom)] shadow-modal sm:bottom-auto sm:top-1/2 sm:max-h-[min(600px,86vh)] sm:-translate-y-1/2 sm:rounded-3xl"
       >
         {/* Header + Smart Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/60 px-4 py-3">

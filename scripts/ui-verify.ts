@@ -18966,6 +18966,16 @@ async function main() {
     );
   }
 
+  section("63zg. Music chrome does not layer decorative blur");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    for (const file of ["MusicSurface.tsx", "FullPlayerSheet.tsx", "QueueSheet.tsx", "PlaylistSheet.tsx", "MusicShareSheet.tsx", "MusicStatsSheet.tsx", "AdminMusicSheet.tsx", "AlbumSheet.tsx"]) {
+      const src = fs.readFileSync(join(root, "components/music", file), "utf8");
+      check(!src.includes("backdrop-blur") && !/blur-(2xl|3xl)/.test(src), `${file} avoids decorative blur layers`);
+    }
+  }
+
   section("63zf. The now-playing bar puts the scrubber on the row");
   {
     const fs = await import("node:fs");

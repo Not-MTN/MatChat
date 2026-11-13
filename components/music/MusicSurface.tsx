@@ -162,7 +162,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
     <div className="music-root music-surface-bg flex h-full min-h-0 flex-1 flex-col" data-music-surface="">
       <header
         ref={topbarRef}
-        className="relative shrink-0 border-b border-line/60 bg-panel/70 px-3 pt-2.5 backdrop-blur-sm sm:px-4"
+        className="relative shrink-0 border-b border-line/60 bg-panel px-3 pt-2.5 sm:px-4"
       >
         {/* One row: brand left, tabs true-centre, actions right. On phones the
             tabs drop to a row of their own. Grid (not an overlay) so nothing
@@ -507,7 +507,7 @@ function HomeTab({
                 onPointerDown={() => unlockAudio()}
                 aria-label={featuredLive ? localizedUi("Pause featured") : localizedUi("Play featured")}
                 title={featuredLive ? "Pause" : "Play"}
-                className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/40 text-white shadow-xl backdrop-blur-sm transition-colors hover:scale-105 hover:border-accent hover:bg-accent active:scale-95 sm:flex"
+                className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/40 text-white shadow-xl transition-colors hover:scale-105 hover:border-accent hover:bg-accent active:scale-95 sm:flex"
               >
                 {featuredLive ? <PauseGlyph20 /> : <PlayGlyph20 />}
               </button>
@@ -607,10 +607,6 @@ function LikedCard({ liked, loading }: { liked: MusicTrack[]; loading: boolean }
       data-liked-hero=""
       className="group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-line/50 bg-panel p-4 text-start transition-colors hover:border-line-strong hover:bg-panel-2 active:scale-[0.99] disabled:opacity-60 disabled:hover:scale-100 touch-manipulation"
     >
-      <span
-        className="pointer-events-none absolute -end-10 -top-12 h-36 w-36 rounded-full bg-accent/10 blur-2xl"
-        aria-hidden="true"
-      />
       <span className="flex min-w-0 items-center gap-3">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md">
           <Heart size={15} filled />
@@ -996,7 +992,7 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
             AI
           </span>
         ) : null}
-        <span className="absolute bottom-2 end-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+        <span className="absolute bottom-2 end-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white">
           {playlist.songCount}
         </span>
       </span>
@@ -1065,8 +1061,8 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
       className="min-h-0 flex-1 overflow-y-auto"
       style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
     >
-      <div className="sticky top-0 z-10 border-b border-line/60 bg-canvas/80 px-4 py-3 backdrop-blur-sm">
-        <div className="music-search-glow rounded-xl transition-shadow">
+      <div className="sticky top-0 z-10 border-b border-line/60 bg-canvas px-4 py-3">
+        <div className="rounded-xl">
           <input
             ref={inputRef}
             type="search"
@@ -1452,7 +1448,7 @@ function LibraryTab({
                 ) : (
                   <span className="flex h-full w-full items-center justify-center text-accent/40"><MusicGlyph size={32} /></span>
                 )}
-                <span className="absolute bottom-1.5 end-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                <span className="absolute bottom-1.5 end-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white">
                   {al.count} {al.count === 1 ? localizedUi("song") : localizedUi("songs")}
                 </span>
               </span>
@@ -1801,7 +1797,7 @@ function EmptyHint({
   action?: { label: string; onClick: () => void };
 }) {
   return (
-    <div className="flex flex-col items-center rounded-2xl border border-dashed border-line/60 bg-panel/30 px-6 py-7 text-center backdrop-blur-sm">
+    <div className="flex flex-col items-center rounded-2xl border border-dashed border-line/60 bg-panel/30 px-6 py-7 text-center">
       <span className="text-accent/60">{icon}</span>
       <p className="mt-2 max-w-56 text-[13px] leading-snug text-mist">{text}</p>
       {action ? (

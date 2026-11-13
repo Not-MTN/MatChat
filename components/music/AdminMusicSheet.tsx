@@ -81,12 +81,12 @@ export function AdminMusicSheet({ open, onClose }: { open: boolean; onClose: () 
 
   return (
     <div className="music-root fixed inset-0 z-[60]" data-admin-music="">
-      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="mc-backdrop fade-in absolute inset-0" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={translateStaticLabel("Manage music")}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-pop/95 shadow-modal backdrop-blur-sm sm:bottom-auto sm:top-1/2 sm:max-h-[min(860px,92vh)] sm:-translate-y-1/2 sm:rounded-3xl"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-pop shadow-modal sm:bottom-auto sm:top-1/2 sm:max-h-[min(860px,92vh)] sm:-translate-y-1/2 sm:rounded-3xl"
       >
         <div className="flex items-center gap-2 border-b border-line/60 px-4 py-3">
           <h2 className="min-w-0 flex-1 text-[15px] font-bold text-ink"><PersianText text={"Manage music"} /></h2>

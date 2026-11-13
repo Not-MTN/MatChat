@@ -18351,6 +18351,13 @@ async function main() {
       "…and the profile's highlight rings stopped using their own gradient"
     );
 
+    const drawer = read("components/chat/MenuDrawer.tsx");
+    check(drawer.includes('data-menu-more=""'), "the menu drawer folds the extras behind one \"More\" disclosure");
+    check(
+      (drawer.match(/<MenuRow /g) ?? []).length <= 11,
+      "…so the drawer is six rows plus what is folded away"
+    );
+
     const jumpLatest = read("components/chat/JumpToLatest.tsx");
     check(jumpLatest.includes('Trans text="Jump to latest"'), "a scrolled-up reader gets a way back to the newest message");
     check(

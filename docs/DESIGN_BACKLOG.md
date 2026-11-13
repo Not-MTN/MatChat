@@ -224,7 +224,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 |---|---|---|
 | 4.52 | Toasts, modals and sheets moved onto the same design system | AI |
 | 4.53 | Scrollbar colour follows theme (it is hardcoded teal, including in day-mode white panels) | AI |
-| 4.54 | Menu drawer: 6 rows + "More" (currently 10) | AI |
+| 4.54 | Menu drawer: six rows + a native `<details>` "More" for groups, channels, discover and staff (was ten flat rows) | **done** |
 | 4.55 | Themes become a **presets grid** + one "Advanced" link | AI |
 
 ---
@@ -335,6 +335,7 @@ Ranked by likely impact.
 | 3 | Real-time first: stream is the update path, poll demoted to a 20s/30s repair pass (fast intervals only while disconnected) |
 | 4 | Chat cold-open skeleton (`ThreadSkeleton`); emoji status picker de-advertised and animated
 | 4 | **Connection dot** (`ConnectionDot`): nothing while the stream delivers, one sentence after a 2.5 s grace period, and "offline" is never blamed on the server |
+| 4 | **Menu drawer: six rows + "More"** — a native disclosure, so the extras keep working without React state |
 | 4 | **Jump to latest** (`JumpToLatest`): appears only when the reader is away from the bottom, and never steals the composer's focus |
 | 4 | **One story ring** (`.mc-story-ring`): the tray and the profile highlights had two different gradients for the same idea; seen vs unseen is now weight, not colour |
 | 4 | **`RowSkeletonList`**: four lists that said "Loading…" in the middle of a panel now draw the rows they are about to show |

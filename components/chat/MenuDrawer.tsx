@@ -125,18 +125,18 @@ export function MenuDrawer({
           </div>
         </button>
 
+        {/*
+          SIX rows, then "More". The drawer had ten and the owner's rule is that
+          a menu you have to read is a menu you do not use: the three "new chat /
+          group / channel" rows are one row whose actions live on the next screen
+          (the same three the + button offers), and Discover moved in with them.
+
+          The three that stay visible are the three that are not about creating
+          something: your people, whether you are needed, and you.
+        */}
         <nav className="flex-1 overflow-y-auto p-2">
+          <MenuRow onClick={() => { onNewChat(); onClose(); }} icon={<PlusIcon />} label="New" hint="Chat, group or channel" />
           <MenuRow onClick={() => { onOpenContacts?.(); onClose(); }} icon={<ContactBookIcon />} label="Contacts" hint="Your saved people" />
-          <MenuRow onClick={() => { onNewChat(); onClose(); }} icon={<PlusIcon />} label="New chat" hint="Start a conversation" />
-          {onNewGroup && (
-            <MenuRow onClick={() => { onNewGroup(); onClose(); }} icon={<UsersIcon />} label="New group" hint="Chat with several people" />
-          )}
-          {onNewChannel && (
-            <MenuRow onClick={() => { onNewChannel(); onClose(); }} icon={<MegaphoneIcon />} label="New channel" hint="Broadcast to subscribers" />
-          )}
-          {onOpenDiscover && (
-            <MenuRow onClick={() => { onOpenDiscover(); onClose(); }} icon={<CompassIcon />} label="Discover channels" hint="Browse public channels" />
-          )}
           {onOpenMusic && (
             <MenuRow onClick={() => { onOpenMusic(); onClose(); }} icon={<MusicNoteIcon />} label="Music" hint="Browse, play, share" />
           )}
@@ -147,15 +147,43 @@ export function MenuDrawer({
           {onOpenSettings && (
             <MenuRow onClick={() => { onOpenSettings(); onClose(); }} icon={<SettingsIcon />} label="Settings" hint="Privacy, security & notifications" />
           )}
-          {onOpenStaff && maySeeStaff && (
-            <MenuRow
-              onClick={() => { onOpenStaff(); onClose(); }}
-              icon={<ShieldIcon />}
-              label="Staff & permissions"
-              hint={can(myRole, "platform.grant") ? "Grant roles to your team" : "Who has platform power"}
-              data-staff-entry=""
-            />
-          )}
+
+          {/*
+            Everything else, folded away. `details`/`summary` rather than React
+            state on purpose: it is a disclosure, the browser already models
+            one, and it keeps working if the drawer ever renders on the server.
+          */}
+          <details className="group mt-1" data-menu-more="">
+            <summary className="flex cursor-pointer list-none items-center gap-3 rounded-xl px-2 py-2.5 text-start transition-colors hover:bg-hover [&::-webkit-details-marker]:hidden">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-elev text-mist">
+                <MoreGlyph />
+              </span>
+              <span className="min-w-0 flex-1 text-[15px] font-medium text-mist">{t("More")}</span>
+              <span className="text-fog transition-transform group-open:rotate-90 rtl-mirror">
+                <ChevronRight />
+              </span>
+            </summary>
+            <div className="mt-1 space-y-0.5 ps-1">
+              {onNewGroup && (
+                <MenuRow onClick={() => { onNewGroup(); onClose(); }} icon={<UsersIcon />} label="New group" hint="Chat with several people" />
+              )}
+              {onNewChannel && (
+                <MenuRow onClick={() => { onNewChannel(); onClose(); }} icon={<MegaphoneIcon />} label="New channel" hint="Broadcast to subscribers" />
+              )}
+              {onOpenDiscover && (
+                <MenuRow onClick={() => { onOpenDiscover(); onClose(); }} icon={<CompassIcon />} label="Discover channels" hint="Browse public channels" />
+              )}
+              {onOpenStaff && maySeeStaff && (
+                <MenuRow
+                  onClick={() => { onOpenStaff(); onClose(); }}
+                  icon={<ShieldIcon />}
+                  label="Staff & permissions"
+                  hint={can(myRole, "platform.grant") ? "Grant roles to your team" : "Who has platform power"}
+                  data-staff-entry=""
+                />
+              )}
+            </div>
+          </details>
 
           <div className="mx-2 my-2 border-t border-line" />
 
@@ -207,6 +235,17 @@ function MenuRow({
       </span>
       <ChevronRight />
     </button>
+  );
+}
+
+/** Three dots — the "there is more here" glyph, used once. */
+function MoreGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx="5" cy="12" r="1.9" />
+      <circle cx="12" cy="12" r="1.9" />
+      <circle cx="19" cy="12" r="1.9" />
+    </svg>
   );
 }
 

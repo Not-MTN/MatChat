@@ -134,8 +134,7 @@ export function AttachmentComposer({
                 <img
                   src={previews[i]!}
                   alt={file.name}
-                  className="h-[68px] w-[68px] rounded-xl object-cover ring-1 ring-line"
-                />
+                  className="h-[68px] w-[68px] rounded-xl object-cover ring-1 ring-line" loading="lazy" decoding="async" />
                 <button
                   type="button"
                   onClick={() => setEditingIndex(i)}

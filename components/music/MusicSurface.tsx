@@ -470,8 +470,7 @@ function HomeTab({
             src="/music-hero.jpg"
             alt=""
             draggable={false}
-            className="absolute inset-0 h-full w-full object-cover"
-          />
+            className="absolute inset-0 h-full w-full object-cover" loading="lazy" decoding="async" />
           <span className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/45 to-black/15" aria-hidden="true" />
           <div className="relative flex min-h-[200px] flex-col justify-between gap-4 p-4 sm:flex-row sm:items-end sm:p-5">
             <div className="min-w-0 flex-1">
@@ -1281,7 +1280,7 @@ function LibraryTab({
                 <span className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-panel-2">
                   {p.coverUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={p.coverUrl} alt="" className="h-full w-full object-cover" />
+                    <img src={p.coverUrl} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
                   ) : (
                     <span className="flex h-full w-full items-center justify-center text-accent/60"><ListGlyph /></span>
                   )}
@@ -1331,8 +1330,7 @@ function LibraryTab({
                     <img
                       src={entry.track.artworkUrl}
                       alt=""
-                      className="h-10 w-10 shrink-0 rounded-lg object-cover"
-                    />
+                      className="h-10 w-10 shrink-0 rounded-lg object-cover" loading="lazy" decoding="async" />
                   ) : null}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] font-semibold text-ink">
@@ -1396,7 +1394,7 @@ function LibraryTab({
                 <span className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-panel-2">
                   {p.coverUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={p.coverUrl} alt="" className="h-full w-full object-cover" />
+                    <img src={p.coverUrl} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
                   ) : (
                     <span className="flex h-full w-full items-center justify-center text-accent/60"><ListGlyph /></span>
                   )}
@@ -1450,7 +1448,7 @@ function LibraryTab({
               <span className="relative block aspect-square w-full overflow-hidden bg-panel-2">
                 {al.coverUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={al.coverUrl} alt="" className="h-full w-full object-cover" />
+                  <img src={al.coverUrl} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
                 ) : (
                   <span className="flex h-full w-full items-center justify-center text-accent/40"><MusicGlyph size={32} /></span>
                 )}

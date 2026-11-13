@@ -314,8 +314,7 @@ export function FullPlayerSheet({
               src={track.artworkUrl}
               alt=""
               draggable={false}
-              className="absolute -top-16 -inset-x-12 h-80 w-[130%] object-cover opacity-35 blur-3xl saturate-150"
-            />
+              className="absolute -top-16 -inset-x-12 h-80 w-[130%] object-cover opacity-35 blur-3xl saturate-150" loading="lazy" decoding="async" />
             <div className="absolute inset-0 bg-gradient-to-b from-[#0d1017]/40 via-[#0d1017]/88 to-[#0d1017]" />
           </div>
         ) : (

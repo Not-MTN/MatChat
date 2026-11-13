@@ -2290,8 +2290,7 @@ function MediaUploadField({
                 src={value}
                 alt=""
                 referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
+                className="h-full w-full object-cover" loading="lazy" decoding="async" />
             ) : (
               <div className="h-full w-full bg-gradient-to-r from-indigo-500/40 via-purple-500/40 to-pink-500/40" />
             )}

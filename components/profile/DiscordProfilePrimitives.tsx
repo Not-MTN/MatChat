@@ -530,7 +530,7 @@ export function ProfileExtendedShowcase({
                   <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-panel text-accent">
                     {h.mediaUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={h.mediaUrl} alt={h.title} className="h-full w-full object-cover" />
+                      <img src={h.mediaUrl} alt={h.title} className="h-full w-full object-cover" loading="lazy" decoding="async" />
                     ) : h.emoji && h.emoji.startsWith(":") && h.emoji.endsWith(":") ? (
                       <CustomEmojiInline shortcode={h.emoji.slice(1, -1)} size={22} />
                     ) : (
@@ -558,8 +558,7 @@ export function ProfileExtendedShowcase({
                   <img
                     src={highlights[activeHighlightIdx]!.mediaUrl!}
                     alt={highlights[activeHighlightIdx]!.title}
-                    className="h-64 w-full object-cover"
-                  />
+                    className="h-64 w-full object-cover" loading="lazy" decoding="async" />
                 ) : (
                   <div className="flex h-48 items-center justify-center bg-gradient-to-br from-indigo-600/40 to-fuchsia-600/40 text-accent">
                     <SparklePrismIcon size={54} />
@@ -624,7 +623,7 @@ export function ProfileExtendedShowcase({
               >
                 {item.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={item.imageUrl} alt="" className="h-8 w-8 shrink-0 rounded-lg object-cover" />
+                  <img src={item.imageUrl} alt="" className="h-8 w-8 shrink-0 rounded-lg object-cover" loading="lazy" decoding="async" />
                 ) : (
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-300">
                     {item.kind === "song" ? (
@@ -1101,8 +1100,7 @@ export function DiscordActivityCard({
                 src={activity.imageUrl}
                 alt=""
                 referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
+                className="h-full w-full object-cover" loading="lazy" decoding="async" />
             ) : (
               <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" />
@@ -1274,8 +1272,7 @@ export function DiscordMusicShowcase({
             <img
               src={anthemTrack.artworkUrl}
               alt=""
-              className="h-10 w-10 shrink-0 rounded-lg object-cover shadow"
-            />
+              className="h-10 w-10 shrink-0 rounded-lg object-cover shadow" loading="lazy" decoding="async" />
           ) : (
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-300">
               ♫
@@ -1312,8 +1309,7 @@ export function DiscordMusicShowcase({
             <img
               src={pinnedPlaylist.coverUrl}
               alt=""
-              className="h-10 w-10 shrink-0 rounded-lg object-cover shadow"
-            />
+              className="h-10 w-10 shrink-0 rounded-lg object-cover shadow" loading="lazy" decoding="async" />
           ) : (
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
               ☰

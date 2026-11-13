@@ -289,7 +289,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
         <button type="button" onClick={() => artInput.current?.click()} className={`group relative flex min-h-24 flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border border-dashed p-3 text-center transition-colors ${art ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
           {art ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={art.url} alt="" className="h-16 w-16 rounded-lg object-cover" />
+            <img src={art.url} alt="" className="h-16 w-16 rounded-lg object-cover" loading="lazy" decoding="async" />
           ) : <><span className="text-lg" aria-hidden="true">🖼️</span><span className="text-[12px] font-semibold text-ink"><PersianText text={"Cover art *"} /></span><span className="text-[10px] text-fog"><PersianText text={"JPG / PNG (auto-compressed)"} /></span></>}
           {art && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearArt(); }} className="absolute end-1 top-1 rounded-full bg-panel/90 px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>

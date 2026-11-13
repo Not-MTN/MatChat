@@ -398,8 +398,7 @@ export function StoriesBar({
                 <img
                   src={mediaUrl}
                   alt=""
-                  className="max-h-48 rounded-2xl object-contain sm:max-h-56"
-                />
+                  className="max-h-48 rounded-2xl object-contain sm:max-h-56" loading="lazy" decoding="async" />
               )}
               {kind === "music" && pickedTrack && (
                 <div className="flex items-center gap-3 rounded-2xl bg-black/45 p-3 text-start backdrop-blur-md">
@@ -673,8 +672,7 @@ export function StoriesBar({
                 <img
                   src={activeStory.mediaUrl}
                   alt=""
-                  className="max-h-56 rounded-2xl object-contain shadow-xl sm:max-h-64"
-                />
+                  className="max-h-56 rounded-2xl object-contain shadow-xl sm:max-h-64" loading="lazy" decoding="async" />
               )}
               {activeStory.musicTrack && (
                 <div className="flex max-w-full items-center gap-3 rounded-2xl bg-black/50 p-3 text-start backdrop-blur-md">

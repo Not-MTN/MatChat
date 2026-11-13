@@ -28,7 +28,7 @@ export function DraftAttachmentChips({
         >
           {a.type === "photo" || a.type === "video" || a.type === "gif" ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={a.url} alt="" className="h-6 w-6 rounded-full object-cover" />
+            <img src={a.url} alt="" className="h-6 w-6 rounded-full object-cover" loading="lazy" decoding="async" />
           ) : (
             <span className="flex h-6 w-6 items-center justify-center rounded-full bg-hover-2 text-mist">
               <FileBoxIcon />

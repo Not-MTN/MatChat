@@ -275,8 +275,7 @@ export function MediaViewer({
               zoomed
                 ? "max-h-none max-w-none cursor-zoom-out"
                 : "max-h-full max-w-full cursor-zoom-in object-contain"
-            }
-          />
+            } loading="lazy" decoding="async" />
         )}
 
         {count > 1 && (

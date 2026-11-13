@@ -379,7 +379,7 @@ function AttachmentImage({
   if (blobUrl) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
-      <img src={blobUrl} alt={alt} draggable={false} className={className} />
+      <img src={blobUrl} alt={alt} draggable={false} className={className} loading="lazy" decoding="async" />
     );
   }
   // Still downloading, or this device could not open it. Either way the tile says
@@ -458,8 +458,7 @@ function PhotoBubble({
               src={blobUrl}
               alt={a.filename ?? "Photo"}
               draggable={false}
-              className="max-h-[340px] w-auto max-w-full object-cover"
-            />
+              className="max-h-[340px] w-auto max-w-full object-cover" loading="lazy" decoding="async" />
           </button>
         ) : (
           <div

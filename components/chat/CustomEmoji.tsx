@@ -624,7 +624,7 @@ export function PackMakerModal({
               >
                 {it.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={it.imageUrl} alt="" className="h-full w-full rounded-lg object-cover" />
+                  <img src={it.imageUrl} alt="" className="h-full w-full rounded-lg object-cover" loading="lazy" decoding="async" />
                 ) : (
                   <AnimatedEmoji emoji={it.glyph || "✨"} size={34} />
                 )}

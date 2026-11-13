@@ -190,7 +190,7 @@ export function PlaylistSheet({
           <span className="relative h-28 w-28 shrink-0 overflow-hidden rounded-2xl border border-line/60 bg-panel-2 shadow-lg">
             {detail?.coverUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={detail.coverUrl} alt="" className="h-full w-full object-cover" />
+              <img src={detail.coverUrl} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
             ) : (
               <span className="flex h-full w-full items-center justify-center text-accent/50">
                 <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">

@@ -163,7 +163,7 @@ export function PlayerScrubber({
               </button>
             )}
             {activeTimedComment && (
-              <span className="inline-flex max-w-[190px] items-center gap-1.5 truncate rounded-full border border-white/10 bg-white/8 px-2.5 py-0.5 text-[10px] font-medium text-ink backdrop-blur-md">
+              <span className="inline-flex max-w-[190px] items-center gap-1.5 truncate rounded-full border border-white/10 bg-white/8 px-2.5 py-0.5 text-[10px] font-medium text-ink backdrop-blur-sm">
                 {renderReactionBadge(activeTimedComment.emoji, 14)}
                 <span className="truncate">
                   <strong className="font-semibold">{activeTimedComment.authorName}</strong>
@@ -205,7 +205,7 @@ export function PlayerScrubber({
       )}
 
       {composerOpen && track && (
-        <div className="mb-2.5 flex items-center gap-1.5 rounded-2xl border border-white/12 bg-inset/80 p-1.5 backdrop-blur-md">
+        <div className="mb-2.5 flex items-center gap-1.5 rounded-2xl border border-white/12 bg-inset/80 p-1.5 backdrop-blur-sm">
           <div className="flex items-center gap-0.5 rounded-xl bg-panel/80 p-0.5">
             {QUICK_TIMED_REACTIONS.map((item) => (
               <button
@@ -257,7 +257,7 @@ export function PlayerScrubber({
               <span
                 key={idx}
                 style={{ height: `${Math.max(18, Math.round(pk * 100))}%` }}
-                className={`flex-1 rounded-full transition-all duration-150 ${
+                className={`flex-1 rounded-full transition-colors duration-150 ${
                   passed
                     ? nearDrop
                       ? "bg-gradient-to-t from-amber-500 to-amber-300 shadow-[0_0_8px_rgba(251,191,36,0.55)]"

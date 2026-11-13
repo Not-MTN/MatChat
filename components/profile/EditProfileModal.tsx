@@ -44,6 +44,7 @@ import {
   type StatusExpiryPreset,
 } from "@/lib/discord-profile";
 import { Avatar, PresenceGlyph } from "@/components/ui/Avatar";
+import { AnimatedEmoji } from "@/components/chat/AnimatedEmoji";
 import { EmojiStatusBadge, CustomEmojiInline, useCustomEmojiPacks } from "@/components/chat/CustomEmoji";
 import {
   CameraStoryIcon,
@@ -60,6 +61,7 @@ import {
   VectorParticleShape,
 } from "@/components/ui/AppIcons";
 import { Modal } from "@/components/ui/Modal";
+import { Field as FormField, Slider } from "@/components/ui/Field";
 import {
   compressImage,
   fetchUploadLimits,
@@ -148,7 +150,7 @@ export function EditProfileModal({
       <div className="flex flex-col overflow-hidden rounded-2xl">
         <div className="flex items-center justify-between border-b border-line/60 px-5 py-3.5">
           <div>
-            <h2 className="text-[17px] font-bold text-ink">
+            <h2 className="text-[16px] font-bold text-ink">
               <PersianText text={"Edit profile"} />
             </h2>
             <p className="text-xs text-fog">
@@ -652,12 +654,17 @@ function Editor({
                 </div>
               </div>
 
-              {/* Pillar B #3 Free Animated Emoji Status Badge */}
-              <div className="rounded-xl border border-fuchsia-500/25 bg-fuchsia-500/5 p-3 space-y-2">
+              {/*
+                Emoji status. The fuchsia panel and the "(Free)" shout are gone:
+                it is a normal profile field, it renders as a real animation, and
+                announcing that something is free on every profile edit is the
+                kind of label that dates an interface.
+              */}
+              <div className="rounded-[var(--radius-md)] border border-line bg-panel-2 p-3 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-fuchsia-300">
+                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-ink">
                     <CustomEmojiInline shortcode="tg_diamond" size={15} />
-                    <span>Animated Emoji Status (Free)</span>
+                    <span><PersianText text="Emoji status" /></span>
                   </span>
                   {emojiStatus && (
                     <button
@@ -675,16 +682,22 @@ function Editor({
                       key={tok}
                       type="button"
                       onClick={() => setEmojiStatus(emojiStatus === tok ? "" : tok)}
-                      className={`flex h-9 w-9 items-center justify-center rounded-xl border transition ${
+                      aria-label={
+                        tok.startsWith(":") && tok.endsWith(":")
+                          ? `Set status to :${tok.slice(1, -1)}:`
+                          : `Set status to ${tok}`
+                      }
+                      aria-pressed={emojiStatus === tok}
+                      className={`flex h-9 w-9 items-center justify-center rounded-[var(--radius-sm)] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
                         emojiStatus === tok
-                          ? "border-accent bg-accent/20 scale-105"
+                          ? "border-accent bg-accent/15"
                           : "border-line bg-panel hover:bg-hover"
                       }`}
                     >
                       {tok.startsWith(":") && tok.endsWith(":") ? (
                         <CustomEmojiInline shortcode={tok.slice(1, -1)} size={22} />
                       ) : (
-                        <span>{tok}</span>
+                        <AnimatedEmoji emoji={tok} size={22} />
                       )}
                     </button>
                   ))}
@@ -1466,21 +1479,14 @@ function Editor({
                     ? `Current Anthem: ${me.anthemTrack.title} — ${me.anthemTrack.artist}`
                     : "Pin any track as your Anthem from the Music tab, then pick its best 15s hook below:"}
                 </p>
-                <div>
-                  <div className="flex justify-between text-[11px] text-mist">
-                    <span>Chorus Start Offset</span>
-                    <span>{Math.floor((styleDraft.anthemStartMs ?? 0) / 1000)}s (+15s hook)</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={180}
-                    step={1}
-                    value={Math.floor((styleDraft.anthemStartMs ?? 0) / 1000)}
-                    onChange={(e) => patchStyle({ anthemStartMs: Number(e.target.value) * 1000 })}
-                    className="mt-1 w-full accent-emerald-400"
-                  />
-                </div>
+                <Slider
+                  label="Chorus Start Offset"
+                  value={Math.floor((styleDraft.anthemStartMs ?? 0) / 1000)}
+                  min={0}
+                  max={180}
+                  valueText={`${Math.floor((styleDraft.anthemStartMs ?? 0) / 1000)}s (+15s hook)`}
+                  onChange={(next) => patchStyle({ anthemStartMs: next * 1000 })}
+                />
               </div>
 
               {/* #22 Pinned Synced-Lyric Quote Card */}
@@ -2003,7 +2009,7 @@ function Editor({
             type="button"
             onClick={save}
             disabled={saving || !hasChanges}
-            className="rounded-xl bg-gradient-to-r from-accent to-accent-strong px-5 py-2.5 text-[13px] font-semibold text-white shadow-md transition-all hover:shadow-lg active:scale-[0.99] disabled:opacity-55"
+            className="rounded-xl bg-gradient-to-r from-accent to-accent-strong px-5 py-2.5 text-[13px] font-semibold text-white shadow-md transition-colors hover:shadow-lg active:scale-[0.99] disabled:opacity-55"
           >
             {saving
               ? localizedUi("Saving…")
@@ -2167,7 +2173,7 @@ function SectionPill({
     <button
       type="button"
       onClick={onClick}
-      className={`rounded-lg py-2 text-xs font-semibold transition-all ${
+      className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
         active
           ? "bg-panel text-ink shadow-sm"
           : "text-mist hover:text-ink"
@@ -2290,8 +2296,7 @@ function MediaUploadField({
                 src={value}
                 alt=""
                 referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
+                className="h-full w-full object-cover" loading="lazy" decoding="async" />
             ) : (
               <div className="h-full w-full bg-gradient-to-r from-indigo-500/40 via-purple-500/40 to-pink-500/40" />
             )}
@@ -2372,6 +2377,11 @@ function isImageUrl(v: string): boolean {
   }
 }
 
+/**
+ * The profile editor's fields are the shared ones (4.28). It had its own copy —
+ * a span over an input, with no association between the two, so a screen reader
+ * reached the input with no name at all.
+ */
 function Field({
   label,
   children,
@@ -2379,12 +2389,7 @@ function Field({
   label: string;
   children: React.ReactNode;
 }) {
-  return (
-    <div className="block">
-      <span className="mb-1.5 block text-xs font-medium text-mist">{label}</span>
-      {children}
-    </div>
-  );
+  return <FormField label={label}>{children}</FormField>;
 }
 
 function Counter({ n, max }: { n: number; max: number }) {

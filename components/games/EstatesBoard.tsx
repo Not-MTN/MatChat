@@ -6,7 +6,7 @@ import { useEscapeClose } from "@/components/use-escape-close";
 import type { GamePlayerInfo } from "@/lib/games/client";
 import type { Seat } from "@/lib/games/types";
 import { estatesLegalMoves, estatesNetWorth, type EstatesState, type EstatesMove } from "@/lib/games/estates/engine";
-import type { EstatesView, EstatesTradeView, EstatesLogView } from "./game-ui";
+import { turnBadge, type EstatesView, type EstatesTradeView, type EstatesLogView } from "./game-ui";
 
 /**
  * MatChat Estates — the reference-picture edition.
@@ -687,7 +687,7 @@ export function EstatesBoard({
             <button type="button" aria-label={translateStaticLabel("Rules panel")} className={`estates-tab ${activeTab === "settings" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "settings"} data-testid="estates-tab-settings" onClick={() => handleTab("settings")}><EstIcon name="gear" size={15} /> <span className="estates-tab-label"><PersianText text={"Rules"} /></span></button>
           </nav>
           <div className="estates-topbar-right">
-            <span className="estates-yourturn-badge" data-testid="estates-turnflag"><i /> {finished ? "Game over" : myTurn ? "Your turn" : `${floorName}'s turn`}</span>
+            <span className="estates-yourturn-badge" data-testid="estates-turnflag" data-turn={finished ? "over" : myTurn ? "mine" : "theirs"}><i /> {turnBadge({ status: finished ? "finished" : "active", turnSeat: game.turn, yourSeat: me }, (seat) => shortName(playerLabel(playerFor(players, seat), seat)))}</span>
           </div>
         </div>
 
@@ -960,8 +960,15 @@ export function EstatesBoard({
                 <div className="estates-shelf-left">
                   <span className="estates-shelf-avatar" aria-hidden>{me !== null ? SEAT_MASCOTS[me % SEAT_MASCOTS.length] : "🎩"}</span>
                   <span className="estates-shelf-turn">
-                    <b>{myTurn ? "Your turn" : `${floorName}'s turn`}</b>
-                    <small>{myTurn ? status : status}</small>
+                    {/*
+                     * The pill says whose turn it is ONCE. It used to print the
+                     * same sentence twice (`myTurn ? status : status` — both
+                     * branches identical, so the second line never differed and
+                     * the first often repeated it verbatim). The subtitle is the
+                     * guidance label, which for a non-active seat is "waiting".
+                     */}
+                    <b>{turnBadge({ status: finished ? "finished" : "active", turnSeat: game.turn, yourSeat: me }, (seat) => shortName(playerLabel(playerFor(players, seat), seat)))}</b>
+                    <small>{myTurn ? status : ""}</small>
                   </span>
                 </div>
                 <div className="estates-shelf-actions">

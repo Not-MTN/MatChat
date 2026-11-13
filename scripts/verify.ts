@@ -2368,6 +2368,15 @@ async function main() {
       "a text term and a sender filter combine with AND"
     );
 
+    const fileMsg = await createMessage(db, chatFG, frida.id, null, { type: "document", attachments: [{ type: "document", url: "/api/files/attachments/document/spec.pdf", filename: "Project Spec.pdf", mimeType: "application/pdf" }] });
+    const fileHits = await searchMessages(db, frida.id, "spec", 10, { filenames: true });
+    check(fileHits.length === 1 && fileHits[0].id === fileMsg.id && fileHits[0].filename === "Project Spec.pdf", "file search matches attachment names even without a message caption");
+    check((await searchMessages(db, rival.id, "spec", 10, { filenames: true })).length === 0, "filename search preserves chat membership authorization");
+    await createMessage(db, chatFG, frida.id, null, { type: "photo", timedSeconds: 10, attachments: [{ type: "photo", url: "/api/files/timed.png", filename: "timed-private.png", mimeType: "image/png" }] });
+    check((await searchMessages(db, george.id, "timed-private", 10, { filenames: true })).length === 0, "filename search never exposes timed-media filenames");
+    check((await searchMessages(db, frida.id, "", 10, { has: "file" })).some((hit) => hit.id === fileMsg.id), "has:file includes document attachments");
+    check((await searchMessages(db, frida.id, "%_", 10, { filenames: true })).length === 0, "filename search treats SQL wildcards as literal characters");
+
     // The filters only ever narrow the membership join — a stranger still sees nothing.
     check(
       (await searchMessages(db, rival.id, "", 10, { has: "photo" })).length === 0,
@@ -3684,6 +3693,7 @@ async function main() {
       !(await searchMessages(db, bob.id, "plan.png")).some((h) => h.chatId === attachChat),
       "…and its filename never surfaces in search"
     );
+    check(!(await searchMessages(db, bob.id, "plan.png", 10, { filenames: true })).some((h) => h.chatId === attachChat), "filename-specific search excludes secret-chat attachments");
 
     // The route is where the refusal lives, so its shape is asserted in source.
     const sendSrc = readFileSync(join(process.cwd(), "app/api/messages/route.ts"), "utf8");
@@ -4129,9 +4139,27 @@ async function main() {
   section("5z2. Secret push previews stay a label, and no key can reach the push path");
   {
     const swSrc = readFileSync(join(process.cwd(), "public/sw.js"), "utf8");
+    /*
+     * 7.7 gave the worker ONE job that needs storage: holding a shared payload
+     * between the OS's POST and the page that reads it. That is a handoff, not a
+     * store — it is written by one request, deleted by one page view, and it
+     * only ever contains what the user themselves chose to share. The invariant
+     * this check exists for is unchanged and now stated exactly: no durable
+     * storage, no code loaded from elsewhere, and the ONLY cache the worker can
+     * open is the share one. A chat key could not be put in it by any path here,
+     * and there is no other cache name in the file.
+     */
     check(
-      !/localStorage|indexedDB|caches\.|importScripts/.test(swSrc),
-      "the service worker reads no storage: it cannot hold a chat key"
+      !/localStorage|indexedDB|importScripts/.test(swSrc),
+      "the service worker has no durable storage: it cannot hold a chat key"
+    );
+    check(
+      !/caches\.open\((?!\s*SHARE_CACHE)/.test(swSrc) && !/caches\.keys\(|delete\(["']matchat-(?!share)/.test(swSrc),
+      "…and the only cache it can open is the share handoff"
+    );
+    check(
+      swSrc.includes('const SHARE_CACHE = "matchat-share-v1"'),
+      "…whose name is one constant, so a second cache cannot appear by accident"
     );
     check(
       !/crypto\.subtle|deriveKey|deriveBits|AES-GCM/.test(swSrc),
@@ -8358,6 +8386,204 @@ async function main() {
     check(!peerView.isPinned, "pinning a chat does not pin it for the other participant");
     await setChatPinned(db, cA, pu.id, false);
 
+    // ── 7.11 snooze: a mute with an end, and a sweep that honours the end ────
+    {
+      const { snoozeUntil, isChatQuiet } = await import("../lib/chat-format");
+      const { sweepExpiredSnoozes } = await import("../lib/jobs");
+      const base = new Date("2026-03-04T16:20:00Z");
+      const inAnHour = snoozeUntil("1h", base);
+      check(
+        inAnHour.getTime() - base.getTime() === 3_600_000,
+        "the 1h preset is exactly one hour, not 'later this evening'"
+      );
+      const tomorrow = snoozeUntil("tomorrow", base);
+      check(
+        tomorrow.getTime() > base.getTime() && tomorrow.getHours() === 9 && tomorrow.getDate() !== base.getDate(),
+        "the tomorrow preset lands at 09:00 on a later day (local, not now+24h)",
+        tomorrow.toISOString()
+      );
+      // Asking for "tomorrow" at 23:50 must not produce 09:00 today.
+      check(
+        snoozeUntil("tomorrow", new Date("2026-03-04T23:50:00")).getTime() >
+          new Date("2026-03-04T23:50:00").getTime(),
+        "the tomorrow preset never resolves into the past"
+      );
+
+      // The predicate the list, the notification path and the sweep share.
+      const future = new Date(base.getTime() + 60_000).toISOString();
+      check(
+        isChatQuiet({ isMuted: true, mutedUntil: future }, base.getTime()) &&
+          !isChatQuiet({ isMuted: true, mutedUntil: new Date(base.getTime() - 1).toISOString() }, base.getTime()) &&
+          isChatQuiet({ isMuted: true, mutedUntil: null }, base.getTime()) &&
+          !isChatQuiet({ isMuted: false, mutedUntil: future }, base.getTime()),
+        "isChatQuiet: an unexpired snooze is quiet, an expired one is not, a plain mute always is"
+      );
+
+      // A live snooze: muted on the row, with the deadline beside it.
+      const snoozeEnd = new Date(Date.now() + 60 * 60 * 1000);
+      await setChatMuted(db, cA, pu.id, true, snoozeEnd);
+      const snoozed = (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+      check(
+        snoozed.isMuted === true && snoozed.mutedUntil === snoozeEnd.toISOString(),
+        "a snooze writes is_muted *and* muted_until, and the list reports both",
+        `muted=${snoozed.isMuted} until=${snoozed.mutedUntil}`
+      );
+
+      // A plain unmute clears the deadline, so a later mute is not born snoozed.
+      await setChatMuted(db, cA, pu.id, false);
+      const cleared = (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+      check(
+        cleared.isMuted === false && cleared.mutedUntil === null,
+        "unmuting clears the snooze deadline rather than leaving it to fire later"
+      );
+
+      // A snooze already in the past is no mute at all: nothing would lift it.
+      await setChatMuted(db, cA, pu.id, true, new Date(Date.now() - 1000));
+      const stale = (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+      check(
+        stale.isMuted === false && stale.mutedUntil === null,
+        "a snooze whose instant has passed does not mute the chat"
+      );
+
+      // The sweep is the thing that actually lifts it — no client involved.
+      await setChatMuted(db, cA, pu.id, true, new Date(Date.now() + 5000));
+      const lifted = await sweepExpiredSnoozes(db, new Date(Date.now() + 60_000));
+      const afterSweep = (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+      check(
+        lifted["snoozes.lifted"] === 1 && afterSweep.isMuted === false && afterSweep.mutedUntil === null,
+        "the cleanup sweep lifts an expired snooze and clears both columns",
+        JSON.stringify(lifted)
+      );
+      // Idempotent: a second pass finds nothing, because the predicate is the work.
+      const again = await sweepExpiredSnoozes(db, new Date(Date.now() + 120_000));
+      check(again["snoozes.lifted"] === 0, "sweeping snoozes twice is a no-op the second time");
+
+      // A snooze that has not expired yet is left alone.
+      await setChatMuted(db, cA, pu.id, true, new Date(Date.now() + 6 * 60 * 60 * 1000));
+      const early = await sweepExpiredSnoozes(db, new Date());
+      const stillQuiet = (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+      check(
+        early["snoozes.lifted"] === 0 && stillQuiet.isMuted === true,
+        "a snooze that has not expired survives the sweep"
+      );
+      await setChatMuted(db, cA, pu.id, false);
+    }
+
+    // ── 5.13 feature flags: DB-backed, code-owned vocabulary ─────────────────
+    {
+      const F = await import("../lib/feature-flags");
+      const listed = await F.listFeatures(db);
+      check(
+        listed.length === F.FEATURE_KEYS.length && listed.every((f) => !f.overridden),
+        "a fresh deployment reports every flag at its code default, unoverridden"
+      );
+      check(
+        listed.every((f) => typeof f.description === "string" && f.description.length > 10),
+        "every flag carries a sentence a staff member can read before flipping it"
+      );
+
+      const before = await F.isFeatureEnabled(db, "chat.link-previews");
+      check(before === F.FEATURES["chat.link-previews"].default, "an untouched flag reads its default");
+
+      const flipped = await F.setFeatureEnabled(db, "chat.link-previews", !before, null);
+      check(
+        flipped?.enabled === !before && (await F.isFeatureEnabled(db, "chat.link-previews")) === !before,
+        "flipping a flag is a row write the very next read sees"
+      );
+      const nowOverridden = (await F.listFeatures(db)).find((f) => f.key === "chat.link-previews")!;
+      check(
+        nowOverridden.overridden === true && nowOverridden.updatedAt !== null,
+        "a flag with a row reports itself as overridden, with when it changed"
+      );
+
+      // Flipping twice must update, not duplicate: the key is the primary key and
+      // the upsert is what makes the toggle idempotent.
+      await F.setFeatureEnabled(db, "chat.link-previews", before, null);
+      const back = (await F.listFeatures(db)).find((f) => f.key === "chat.link-previews")!;
+      check(back.enabled === before, "flipping a flag back restores the previous value");
+
+      // A key that is not in FEATURES is refused, not stored: the code owns the
+      // vocabulary, so a typo is an error rather than a row nothing reads.
+      check(
+        (await F.setFeatureEnabled(db, "not.a.real.flag", true, null)) === null,
+        "an unknown key is refused rather than written as a dead row"
+      );
+      check(
+        (await F.isFeatureEnabled(db, "not.a.real.flag" as never)) === false,
+        "asking about an unknown flag answers false instead of throwing"
+      );
+
+      // Clean up so a later section sees the defaults.
+      const { featureFlags } = await import("../db/schema");
+      const { eq: eqFn } = await import("drizzle-orm");
+      await db.delete(featureFlags).where(eqFn(featureFlags.key, "chat.link-previews"));
+    }
+
+    {
+      const { audioPeaks } = await import("../components/chat/media-loader");
+      const peaks = audioPeaks([new Float32Array([0, 0.5, -1, 0.25])], 2);
+      check(peaks.length === 2 && peaks[0] === 0.5 && peaks[1] === 1, "waveform peaks measure decoded samples rather than message IDs");
+      check(audioPeaks([new Float32Array([0, 0])], 2).every((n) => n === 0), "silent audio produces neutral waveform bars");
+      check(audioPeaks([new Float32Array([0]), new Float32Array([-1])], 1)[0] === 1, "waveform peaks include all channels");
+      check(audioPeaks([], 0).length === 0 && audioPeaks([], 257).length === 0, "invalid waveform sizes are rejected");
+    }
+
+    // Locale-sensitive plural forms and formatting remain explicit UI strings.
+    {
+      const I = await import("../lib/i18n");
+      check(I.translatePlural("en", "openReports", 1) === "1 open report" && I.translatePlural("en", "openReports", 2) === "2 open reports", "English singular and plural report counts differ");
+      check(I.translatePlural("fa", "messages", 2) === "۲ پیام", "Persian plural counts use Persian digits and wording");
+      check(I.formatNumber("fa", 1234) === new Intl.NumberFormat("fa").format(1234), "numbers use the selected locale");
+      check(I.formatDate("en", new Date("2026-01-02T00:00:00Z"), { timeZone: "UTC", year: "numeric" }) === "2026", "date formatting respects explicit locale and options");
+      check(I.formatRelativeTime("en", -1, "day") === "yesterday", "relative time uses locale-aware natural wording");
+    }
+
+    // ── 5.10 usage tally + 5.11 ops report: pure maths, no browser needed ────
+    {
+      const U = await import("../lib/usage-stats");
+      check(
+        U.USAGE_EVENTS.length >= 8 && new Set(U.USAGE_EVENTS).size === U.USAGE_EVENTS.length,
+        "the usage vocabulary is a closed, duplicate-free set of event names"
+      );
+      check(
+        U.USAGE_EVENTS.every((e) => /^[a-z]+(\.[a-z]+)+$/.test(e)),
+        "every usage event is namespaced — no free text can ever be a key"
+      );
+      // The tally shape is the privacy claim: counts, first and last, nothing else.
+      const empty = U.readUsage(new Date("2026-01-01T00:00:00Z"));
+      check(
+        Object.keys(empty).sort().join(",") === "counts,firstAt,lastAt" &&
+          U.usageTotal(empty) === 0 &&
+          U.usageRows(empty).length === 0,
+        "an empty tally holds counts and two timestamps — no id of any kind"
+      );
+
+      const sample = { counts: { "message.sent": 3, "palette.open": 1 } as never, firstAt: "2026-01-01T00:00:00Z", lastAt: "2026-01-02T00:00:00Z" };
+      const rows = U.usageRows(sample as never);
+      check(
+        rows.length === 2 && rows[0].event === "message.sent" && rows[0].count === 3 && rows[0].label === "message sent",
+        "usage rows come back biggest-first and labelled from the key, not from user input"
+      );
+      check(U.usageTotal(sample as never) === 4, "the total is the sum of the counts");
+
+      const O = await import("../lib/ops-report");
+      // The lag verdict is what colours the tile AND what the text says, so it is
+      // asserted as one table rather than trusted to agree with itself.
+      check(
+        O.jobVerdict(60, false) === "ok" &&
+          O.jobVerdict(3 * 3600, false) === "warn" &&
+          O.jobVerdict(7 * 3600, false) === "bad" &&
+          O.jobVerdict(null, false) === "bad" &&
+          O.jobVerdict(null, true) === "ok",
+        "job lag reads ok / warn / bad / never, and a running job is never called stale"
+      );
+      check(
+        O.humanAge(null) === "never" && O.humanAge(45) === "45s ago" && O.humanAge(600) === "10m ago" && O.humanAge(7200) === "2h ago" && O.humanAge(200000) === "2d ago",
+        "every lag is rendered in the unit an operator would use out loud"
+      );
+
+    }
+
     // ── state independence: one flag must never clobber another ──────────────
     // Set up a chat that is pinned + muted + unread all at once.
     await createMessage(db, cA, pa.id, "unread one");
@@ -10967,6 +11193,18 @@ async function main() {
     for (const name of Object.keys(pkg.dependencies)) {
       if (CLI_ONLY.has(name)) continue;
       const quoted = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      /*
+       * Stylesheet-only packages: the variable fonts are pulled in by
+       * `@import` in app/globals.css, so there is no `from "…"` to find. They
+       * are real, used, and would fail a "nothing imports this" check that only
+       * understands JavaScript imports — so @import and url() are both accepted
+       * evidence, which is the same standard applied to `next/font`'s output.
+       */
+      // `sourceFiles` is source *code*; the stylesheet is checked separately.
+      if (existsSync(join(ROOT, "app/globals.css"))) {
+        const css = read("app/globals.css");
+        if (new RegExp(`@import\\s+"${quoted}|url\\(\\s*["']?${quoted}`).test(css)) continue;
+      }
       const imported =
         new RegExp(`from\\s+"${quoted}`).test(allSources) ||
         new RegExp(`import\\(\\s*"${quoted}"`).test(allSources) ||
@@ -12228,6 +12466,12 @@ async function main() {
       "…which is what the sender will evaluate"
     );
 
+    await db.update(schema.users).set({ presenceStatus: "dnd" }).where(eq(schema.users.id, sleeper.id));
+    check((await pushTargetsForChat(db, qchat.id, sender.id)).length === 0, "DND suppresses push for all the recipient's devices");
+    check((await pushTargetsForChat(db, qchat.id, sender.id, [sleeper.id])).length === 0, "mentions cannot bypass DND");
+    await db.update(schema.users).set({ presenceStatus: "online" }).where(eq(schema.users.id, sleeper.id));
+    check((await pushTargetsForChat(db, qchat.id, sender.id)).some((r) => r.userId === sleeper.id), "leaving DND restores push eligibility");
+
     const pushSrc = readFileSync(join(process.cwd(), "lib/push.ts"), "utf8");
     check(
       /if \(isQuietNow\(r\.quietHours, sentAt\)\) \{\s*increment\("push\.quiet_hours"\);\s*continue;/.test(pushSrc),
@@ -12828,7 +13072,7 @@ async function main() {
 
     // ── the capability table itself ─────────────────────────────────────────────
     check(
-      R.CAPABILITIES.length === 5 &&
+      R.CAPABILITIES.length === 6 &&
         R.ROLE_CAPS.curator.size === 3 &&
         !R.ROLE_CAPS.curator.has("staff.read") &&
         !R.ROLE_CAPS.curator.has("platform.grant"),
@@ -12837,6 +13081,12 @@ async function main() {
     check(
       R.can("admin", "staff.read") && !R.can("admin", "platform.grant"),
       "an admin reads the roster but cannot hand out roles (the ladder has a bottom)"
+    );
+    // 5.13 — flags are the emergency valve, so the rung that reads the roster can
+    // also flip them; handing out power stays with the owner.
+    check(
+      R.can("admin", "flags.write") && !R.can("curator", "flags.write") && R.can("owner", "flags.write"),
+      "an admin can flip a feature flag, a curator cannot, and the owner can"
     );
     check(
       R.CAPABILITIES.every((c) => R.can("owner", c)),
@@ -19330,7 +19580,14 @@ async function main() {
         ),
         "no migration mentions backgammon — a new kind is rows, not schema"
       );
-      const styles = read("app/globals.css");
+      /*
+       * 6.9 split the games chrome into `app/styles/games.css`, imported by the
+       * root sheet. This check reads CSS text and asks \`.bg-bar\` is defined
+       * somewhere" — so it has to see the whole sheet, not the entry file.
+       */
+      const styles =
+        read("app/globals.css") +
+        (existsSync(join(process.cwd(), "app/styles/games.css")) ? read("app/styles/games.css") : "");
       // Every bg- token that appears in a CLASS position. The test ids come out
       // first, or the scanner reads data-testid="bg-bar" as an unstyled class.
       const classSource = boardFile.replace(/data-testid="[^"]+"/g, "");
@@ -20406,6 +20663,8 @@ async function main() {
         fold0.ok && fold0.state.phase.t === "auction" && estates.seatOf(fold0.state) === 1,
         "one folder walks the gavel on to the next bidder — a lone paddle is not crowned mid-walk"
       );
+      const soleBid = apply(stateOf(fold0), { action: "bid", amount: 25 }, seatN(1));
+      check(soleBid.ok && soleBid.state.phase.t === "end" && soleBid.state.deeds[TRAM]!.owner === 1 && soleBid.state.players[1]!.cash === 1475 && soleBid.state.log.some((entry) => entry.kind === "auction-sold" && entry.amount === 25), "a lone bidder wins immediately at their first bid, without outbidding themselves");
       const fold1 = apply(stateOf(fold0), { action: "fold" }, seatN(1));
       check(
         fold1.ok && fold1.state.deeds[TRAM]!.owner === null && fold1.state.phase.t === "end" &&
@@ -22501,6 +22760,10 @@ async function main() {
       Boolean(partyJoin?.room.scores[p2!.id]) && party.state.hintLength > 0,
       "Multiplayer Party Arcade creates active rooms with masked hints and live scoreboards"
     );
+
+    const nonHostAdvance = await actInPartyGameRoom(db, { roomId: party.id, chatId: grpId, userId: p2!.id, userName: "Beta", action: "next_round" });
+    const hostAdvance = await actInPartyGameRoom(db, { roomId: party.id, chatId: grpId, userId: p1!.id, userName: "Alpha", action: "next_round" });
+    check(nonHostAdvance === null && hostAdvance?.room.round === 2, "only the room host can advance a party round");
 
     // 7. Security & Privacy Hardening Checks (IDOR, Story Privacy, CSS Exfil, Blend Gate)
     check(

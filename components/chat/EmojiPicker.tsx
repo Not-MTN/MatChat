@@ -1,6 +1,13 @@
 "use client";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, {
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { EMOJI_CATEGORIES, searchEmojis } from "@/lib/emoji-data";
 import { clearRecent, mergeQuickReactions, recordRecent, useRecent, type RecentKind } from "@/lib/recent-picks";
 import { GifPanel, StickerPanel, type GifPick, type StickerPick } from "./StickerGifPanels";
@@ -87,7 +94,7 @@ const EmojiSection = React.memo(function EmojiSection({
       className="mb-2.5 last:mb-0"
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 240px" }}
     >
-      <h3 className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10.5px] font-bold uppercase tracking-wider text-fog backdrop-blur-md">
+      <h3 className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10px] font-bold uppercase tracking-wider text-fog backdrop-blur-sm">
         <span>{name}</span>
         {onClear && (
           <button
@@ -170,8 +177,19 @@ export function EmojiPickerPanel({
     [onPick, onPickSuper, recentKind, superMode]
   );
 
-  const searching = query.trim().length > 0;
-  const results = useMemo(() => (searching ? searchTerms(query) : []), [query, searching]);
+  /*
+   * The picker has one expensive consumer — search over the whole emoji table —
+   * and it runs on every keystroke. Deferring the value the SEARCH sees lets the
+   * input paint immediately and React drop intermediate queries when it is
+   * behind, which on a mid-range phone is the difference between typing and
+   * waiting. The input itself still renders `query`, so nothing lags visibly.
+   */
+  const deferredQuery = useDeferredValue(query);
+  const searching = deferredQuery.trim().length > 0;
+  const results = useMemo(
+    () => (searching ? searchTerms(deferredQuery) : []),
+    [deferredQuery, searching]
+  );
 
   const baseSections = useMemo(
     () => EMOJI_CATEGORIES.map((cat) => ({ id: cat.id, name: cat.name, emojis: uniqueEmojis(cat.emojis) })),
@@ -206,11 +224,20 @@ export function EmojiPickerPanel({
     setActive(firstSectionId);
   };
 
+  /**
+   * 6.11 — switching to Stickers or GIFs mounts a whole panel (and, for GIFs,
+   * starts a search). That work is not urgent: the tap that asked for it should
+   * paint first, so the tab highlight appears immediately and the panel arrives
+   * in a transition. The same `startTransition` covers the scroll-to-top reset,
+   * which is only meaningful once the new panel exists.
+   */
   const switchTab = (next: PickerTab) => {
     if (next === tab) return;
-    setTab(next);
-    setQuery("");
-    setActive(firstSectionId);
+    startTransition(() => {
+      setTab(next);
+      setQuery("");
+      setActive(firstSectionId);
+    });
   };
 
   const offsetInBody = useCallback((body: HTMLElement, el: HTMLElement) => {
@@ -261,7 +288,7 @@ export function EmojiPickerPanel({
   }, []);
 
   return (
-    <div className="w-full select-none overflow-hidden rounded-2xl border border-line/70 bg-pop/96 shadow-pop backdrop-blur-2xl">
+    <div className="w-full select-none overflow-hidden rounded-2xl border border-line/70 bg-pop/96 shadow-pop backdrop-blur-sm">
       {/* Segmented Glass Top Switcher: Emoji · Stickers · GIFs */}
       {hasTabs && (
         <div
@@ -280,7 +307,7 @@ export function EmojiPickerPanel({
                   role="tab"
                   aria-selected={isSelected}
                   onClick={() => switchTab(t)}
-                  className={`relative flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-[12px] font-bold transition-all ${
+                  className={`relative flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-[12px] font-bold transition-colors ${
                     isSelected
                       ? "bg-panel text-ink shadow-sm ring-1 ring-line/60"
                       : "text-fog hover:bg-hover-2/60 hover:text-ink"
@@ -364,6 +391,39 @@ export function EmojiPickerPanel({
               <EmojiButton key={e} char={e} size="sm" onClick={pickEmoji} />
             ))}
           </div>
+        </div>
+      )}
+
+      {/*
+       * Custom packs, available as REACTIONS.
+       *
+       * The pack grid below already renders these, and clicking one puts the
+       * `:shortcode:` token into the composer — which is right for a message and
+       * wrong for a reaction, where the token would have to be parsed again on
+       * every render of every pill. The server stores the shortcode as the
+       * reaction's emoji, and `MessageList` resolves it back to the animated art,
+       * so a reaction picked here is the same object the pack grid draws, one
+       * tap shorter.
+       */}
+      {tab === "emoji" && quickRow && !searching && emojiPacks.length > 0 && (
+        <div className="flex items-center gap-0.5 overflow-x-auto border-b border-line/50 bg-inset/15 px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <span className="me-1.5 shrink-0 ps-0.5 text-[10px] font-bold uppercase tracking-wider text-fog">
+            <PersianText text={"Packs"} />
+          </span>
+          {emojiPacks.slice(0, 2).flatMap((pack) =>
+            pack.items.slice(0, 10).map((it) => (
+              <button
+                key={`${pack.id}-${it.shortcode}`}
+                type="button"
+                title={`:${it.shortcode}: — ${it.label}`}
+                aria-label={`React with :${it.shortcode}:`}
+                onClick={() => pickEmoji(`:${it.shortcode}:`)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition hover:scale-110 hover:bg-hover-2 active:scale-95"
+              >
+                <CustomEmojiInline shortcode={it.shortcode} size={22} />
+              </button>
+            ))
+          )}
         </div>
       )}
 
@@ -469,7 +529,7 @@ export function EmojiPickerPanel({
                   <>
                     {customMatches.length > 0 && (
                       <div className="mb-3">
-                        <div className="mb-1 flex items-center gap-1.5 px-1 text-[10.5px] font-bold uppercase tracking-wider text-accent">
+                        <div className="mb-1 flex items-center gap-1.5 px-1 text-[10px] font-bold uppercase tracking-wider text-accent">
                           <SparklePrismIcon size={12} />
                           <span>Animated Custom Emojis</span>
                         </div>
@@ -498,7 +558,7 @@ export function EmojiPickerPanel({
                     )}
                     {results.length > 0 && (
                       <div>
-                        <div className="mb-1 px-1 text-[10.5px] font-bold uppercase tracking-wider text-fog">
+                        <div className="mb-1 px-1 text-[10px] font-bold uppercase tracking-wider text-fog">
                           <PersianText text={"Results"} />
                         </div>
                         <div className="grid grid-cols-[repeat(auto-fill,minmax(36px,1fr))] justify-items-center gap-0.5">
@@ -622,7 +682,7 @@ export function EmojiPickerPanel({
           <button
             type="button"
             onClick={() => setPackMakerOpen(true)}
-            className="shrink-0 rounded-lg border border-line/70 bg-panel/80 px-2 py-0.5 text-[10.5px] font-semibold text-mist transition hover:border-accent/40 hover:text-accent"
+            className="shrink-0 rounded-lg border border-line/70 bg-panel/80 px-2 py-0.5 text-[10px] font-semibold text-mist transition hover:border-accent/40 hover:text-accent"
           >
             + Studio
           </button>

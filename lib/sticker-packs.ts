@@ -57,6 +57,57 @@ export function notoStickerUrl(emoji: string): string {
   return `${NOTO_ANIMATED_BASE}/${notoCode(emoji)}/${STICKER_SIZE}.gif`;
 }
 
+/**
+ * The same animation as `notoStickerUrl`, in WebP.
+ *
+ * WebP is roughly a third of the GIF's bytes for the same loop, supports
+ * transparency properly, and is supported by every browser this app targets.
+ * Google publishes both variants under identical paths, so the only difference
+ * is the extension — which is why the picker prefers this and keeps the GIF as
+ * the fallback for the handful of codepoints that ship only one of the two
+ * (there are a few, and they are old single-glyph emoji).
+ *
+ * `size` is a real choice, not arbitrary: 512 is the sticker sheet's size, 128
+ * is what inline text needs. Asking the CDN for 512 and painting it at 20 px is
+ * a 20× oversample on every message in a busy chat.
+ */
+export function notoAnimatedWebp(emoji: string, size: number = 128): string {
+  return `${NOTO_ANIMATED_BASE}/${notoCode(emoji)}/${size}.webp`;
+}
+
+/** The two inline sizes the emoji renderer uses. */
+export const INLINE_EMOJI_WEBP = 128;
+export const JUMBO_EMOJI_WEBP = 512;
+
+/*
+ * ── The 3D family ──────────────────────────────────────────────────────────
+ * "Telegram Premium 3D" is the glossy, rounded, softly-lit render — and the set
+ * that looks like that and is legally usable is Microsoft's Fluent Emoji
+ * (MIT, github.com/microsoft/fluentui-emoji). Nothing here is scraped from
+ * Telegram or Discord: that is licensed artwork, and a CDN path we do not own.
+ *
+ * ── WHY THERE IS NO PER-EMOJI FLUENT URL ────────────────────────────────────
+ * There used to be one, built as `…/assets/<codepoint>/3D/<codepoint>_3d.png`.
+ * It never resolved: Fluent's repository is organised by the emoji's NAME
+ * (`assets/Fire/3D/fire_3d.png`), not by codepoint, so every request 404'd and
+ * every "fluent" item silently fell through to the Noto animation. The result
+ * was a pack labelled 3D that was not 3D, which is worse than a pack that never
+ * claimed it — the label was the only thing that lied.
+ *
+ * Fluent's own `metadata.json` is the map from codepoint to folder name, and it
+ * is ~1 MB; shipping it to draw one inline emoji is not a trade this app should
+ * make. So the third floor is one call: the same animation, asked of Google's
+ * set, and the iOS-like depth comes from the CSS the renderer already applies
+ * (a soft contact shadow, a touch of saturation). Honest, one request, and the
+ * same picture on every platform.
+ */
+export const FLUENT_EMOJI_LICENCE = "MIT — github.com/microsoft/fluentui-emoji";
+
+/** The preferred source for a premium-pack item: the animated WebP. */
+export function premiumEmojiUrl(emoji: string, size: number = INLINE_EMOJI_WEBP): string {
+  return notoAnimatedWebp(emoji, size);
+}
+
 function sticker(emoji: string, label: string): Sticker {
   return {
     id: notoCode(emoji),

@@ -114,7 +114,7 @@ export function SecretChatBanner({
 
   return (
     <>
-      <div className="flex items-center gap-2 border-b border-line/60 bg-accent/[0.08] px-3 py-1.5 backdrop-blur-xl sm:px-6">
+      <div className="flex items-center gap-2 border-b border-line/60 bg-accent/[0.08] px-3 py-1.5 backdrop-blur-sm sm:px-6">
         <span className="text-accent">
           <LockIcon size={14} />
         </span>

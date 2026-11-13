@@ -190,8 +190,7 @@ export function SecretVerifyQr({
             height={168}
             alt="Your verification code"
             className="rounded-lg bg-white p-2"
-            data-verify-qr=""
-          />
+            data-verify-qr="" loading="lazy" decoding="async" />
         ) : (
           <div className="flex h-[168px] w-[168px] items-center justify-center rounded-lg border border-dashed border-line text-[11px] text-mist">
             <PersianText text={"Building code…"} />

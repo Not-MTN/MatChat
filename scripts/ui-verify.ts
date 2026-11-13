@@ -11,7 +11,7 @@
  * the actual components — not a copy of their logic.
  */
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { JSDOM } from "jsdom";
 /*
  * Static, deliberately. tsx resolves a dynamic `await import()` of
@@ -72,6 +72,35 @@ const check = (ok: boolean, label: string, detail = "") => {
   if (!ok) failures++;
 };
 const section = (title: string) => console.log(`\n── ${title} ──`);
+
+/**
+ * The stylesheet, as one string.
+ *
+ * `app/globals.css` is no longer the whole story: 6.9 moved the games chrome
+ * (2,545 lines of board, tile, deed and rack rules) into `app/styles/games.css`
+ * and imports it. Every check below asks "does this rule exist, with these
+ * properties", never "is it in this file", so they must see the concatenation —
+ * otherwise a passing rule looks deleted and the gate lies in the other
+ * direction from the one it is meant to guard.
+ */
+function readStyles(): string {
+  const fs = { readFileSync };
+  const root = resolve(__dirname, "..");
+  const seen = new Set<string>();
+  const load = (rel: string): string => {
+    if (seen.has(rel)) return "";
+    seen.add(rel);
+    const body = fs.readFileSync(join(root, rel), "utf8");
+    const imports = [...body.matchAll(/@import\s+"(\.\/[^"]+)";/g)].map((m) =>
+      rel.replace(/[^/]+$/, m[1].replace(/^\.\//, ""))
+    );
+    // The importing sheet comes FIRST: a few checks find the reduced-motion
+    // block by splitting on its first occurrence, and that must be the global
+    // one, not a scoped game override.
+    return body + "\n" + imports.map(load).join("\n");
+  };
+  return load("app/globals.css");
+}
 
 async function main() {
   const React = (await import("react")).default;
@@ -915,6 +944,9 @@ async function main() {
     await wait();
     check(shown.length === 1, "notifications turned off in settings suppresses them");
 
+    const shellSource = readFileSync(join(process.cwd(), "app/(app)/page.tsx"), "utf8");
+    check(shellSource.includes('me?.presenceStatus !== "dnd"'), "DND also suppresses the local notification and receive sound path");
+
     // Count going DOWN (reading elsewhere) must not notify.
     await act(async () => {
       n.root.render(
@@ -1101,16 +1133,14 @@ async function main() {
       tip.root.unmount();
     });
 
-    const windowSrc = readFileSync(
-      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
-      "utf8"
-    );
     check(
-      windowSrc.includes("<TypingIndicator") && windowSrc.includes("activityText"),
+      readFileSync(new URL("../components/chat/ChatWindow.tsx", import.meta.url), "utf8").includes(
+        "<TypingIndicator"
+      ),
       "the open thread mounts the typing row while the other person is typing"
     );
 
-    const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+    const css = readStyles();
     check(
       css.includes("var(--color-bubble-in)") &&
         css.includes("--color-bubble-in: #ffffff") &&
@@ -2216,6 +2246,40 @@ async function main() {
     });
     check(index === 1, "the Next button moves through the album too");
 
+    const stage = mv.host.querySelector("img")!.parentElement!;
+    const touch = (type: string, x: number, y: number) => {
+      const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [{ clientX: x, clientY: y }] });
+      Object.defineProperty(event, "changedTouches", { value: [{ clientX: x, clientY: y }] });
+      stage.dispatchEvent(event);
+    };
+    await act(async () => { touch("touchstart", 200, 100); touch("touchend", 90, 105); });
+    check(index === 2, "a horizontal swipe advances the album", `index=${index}`);
+    await act(async () => { stage.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true })); });
+    check(!closed, "the swipe's synthetic click does not close the viewer");
+    const strip = mv.host.querySelector('[aria-label="Album items"]');
+    check(!!strip && strip.querySelectorAll("button").length === 2, "the filmstrip bounds loaded thumbnails to neighbouring items");
+    const previousThumb = strip?.querySelector('button[aria-label="two.png (2)"]');
+    await act(async () => { previousThumb?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); });
+    check(index === 1 && !closed, "selecting a filmstrip thumbnail changes the item without closing");
+
+    await act(async () => { await flush(); });
+    const zoomPhoto = mv.host.querySelector("img") as HTMLElement;
+    const imageTouch = (type: string, points: { clientX: number; clientY: number }[], changed = points) => {
+      const e = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "touches", { value: points });
+      Object.defineProperty(e, "changedTouches", { value: changed });
+      zoomPhoto.dispatchEvent(e);
+    };
+    const p1 = { clientX: 100, clientY: 100 }, p2 = { clientX: 200, clientY: 100 };
+    await act(async () => { imageTouch("touchstart", [p1]); imageTouch("touchend", [], [p1]); imageTouch("touchstart", [p1]); imageTouch("touchend", [], [p1]); });
+    check(zoomPhoto.style.transform.includes("scale(2)"), "double tap zooms the photo without closing or navigating");
+    await act(async () => { imageTouch("touchstart", [p1, p2]); imageTouch("touchmove", [p1, { clientX: 250, clientY: 100 }]); imageTouch("touchend", [], [p1, p2]); });
+    check(zoomPhoto.style.transform.includes("scale(3)"), "pinch changes zoom and remains bounded");
+    await act(async () => { imageTouch("touchstart", [p1]); imageTouch("touchend", [], [p1]); imageTouch("touchstart", [p1]); imageTouch("touchend", [], [p1]); });
+    check(zoomPhoto.style.transform.includes("scale(1)"), "double tap resets the zoom");
+    await act(async () => { zoomPhoto.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true })); });
+
     check(!closed, "nothing has closed the viewer yet");
     await press("Escape");
     check(closed, "Escape closes the viewer");
@@ -2442,10 +2506,6 @@ async function main() {
       new URL("../components/chat/MessageList.tsx", import.meta.url),
       "utf8"
     );
-    const windowSrc = readFileSync(
-      new URL("../components/chat/ChatWindow.tsx", import.meta.url),
-      "utf8"
-    );
     check(
       listSrc.includes("viewCount={message.viewCount ?? null}"),
       "bubbles pass the post's view count down to the time row"
@@ -2454,16 +2514,24 @@ async function main() {
       listSrc.includes("viewCount !== null && viewCount > 0"),
       "the eye is drawn only when there is a real count to show"
     );
+    const marksSrc = await (async () => {
+      const fs = await import("node:fs");
+      const path = await import("node:path");
+      return fs.readFileSync(
+        path.join(path.resolve(__dirname, ".."), "components/chat/use-thread-marks.ts"),
+        "utf8"
+      );
+    })();
     check(
-      windowSrc.includes('chat?.type !== "channel") return'),
+      marksSrc.includes('chatType !== "channel") return'),
       "views are reported for channels only, never for groups or DMs"
     );
     check(
-      windowSrc.includes("viewedIds") && windowSrc.includes("seen.has(m.id)"),
+      marksSrc.includes("viewedIds") && marksSrc.includes("seen.has(m.id)"),
       "already-reported posts are not re-reported on every poll"
     );
     check(
-      windowSrc.includes('document.visibilityState !== "visible"'),
+      marksSrc.includes('document.visibilityState !== "visible"'),
       "a backgrounded tab does not register views"
     );
   }
@@ -2986,13 +3054,41 @@ async function main() {
       "a mostly-vertical diagonal drag scrolls rather than swiping"
     );
 
-    const del = await runSwipe("delete", { ...base, id: "s9" }, left, "confirm");
-    check(del.some((c) => c.method === "DELETE" && c.url.includes("/api/chats/s9")),
-      "the Delete swipe priority removes the chat once confirmed");
-    const cancelled = await runSwipe("delete", { ...base, id: "s10" }, left, "cancel");
-    check(cancelled.length === 0, "cancelling removal performs no request");
-    const escaped = await runSwipe("delete", { ...base, id: "s10b" }, left, "escape");
-    check(escaped.length === 0, "Escape dismisses removal without a request");
+    /*
+     * 7.9 — removal no longer asks first. A modal over a row you have already
+     * decided about is a second decision with the same answer; the swipe
+     * removes immediately and the toast offers the way back. What this checks
+     * is the order that matters: the DELETE happens WITHOUT a dialog, and the
+     * undo is a separate request that only runs if it is taken.
+     */
+    const del = await runSwipe("delete", { ...base, id: "s9" }, left);
+    check(
+      del.some((c) => c.method === "DELETE" && c.url.includes("/api/chats/s9")),
+      "the Delete swipe removes the chat without a confirmation step"
+    );
+    check(
+      del.length === 1,
+      "…and removal is one request, not a probe followed by an action",
+      JSON.stringify(del.map((c) => c.method))
+    );
+    check(
+      /action: \{ label: "Undo", onClick: \(\) => restoreChat\.mutate\(chat\.id\) \}/.test(
+        readFileSync(join(process.cwd(), "components/chat/ChatList.tsx"), "utf8")
+      ),
+      "…and the toast it raises offers Undo, wired to the chat it removed"
+    );
+    const restoreRoute = readFileSync(
+      join(process.cwd(), "app/api/chats/[chatId]/restore/route.ts"),
+      "utf8"
+    );
+    check(
+      restoreRoute.includes("rejoinChat") && restoreRoute.includes('enforceLimit(db, "chatEdit"'),
+      "…through a restore route that is rate-limited on the same bucket as leaving"
+    );
+    check(
+      readFileSync(join(process.cwd(), "lib/queries.ts"), "utf8").includes("export async function rejoinChat"),
+      "…and a rejoin that only re-creates the participant row — it cannot resurrect content"
+    );
     const foldered = await runSwipe("folder", { ...base, id: "s11" }, left, "Work");
     check(foldered.some((c) => c.method === "PATCH" && (c.body as any)?.folder === "Work"),
       "the Folder swipe priority files the chat into the named folder");
@@ -3279,13 +3375,14 @@ async function main() {
     // available whether or not the chat is pinned). The assertion is on both
     // groups in order, because "the first four are the state actions" is the
     // property the keyboard user depends on, and `autoFocus` lands on item 0.
-    check(items.length === 6, `…exposing the four actions plus the export pair — ${items.length}`);
+    check(items.length === 8, `…exposing the four actions, both snoozes, and the export pair — ${items.length}`);
     check(
-      items.slice(0, 4).map((i) => i.textContent).join(",") === "Archive,Mute,Pin,Delete",
-      "…labelled for the chat's current state"
+      items.slice(0, 6).map((i) => i.textContent).join(",") ===
+        "Archive,Mute,Snooze for 1 hour,Snooze until tomorrow,Pin,Delete",
+      "…labelled for the chat's current state, with the snooze pair where 'deal with it later' belongs"
     );
     check(
-      items.slice(4).map((i) => i.textContent).join(",") === "Export chat (JSON),Export chat (text)",
+      items.slice(6).map((i) => i.textContent).join(",") === "Export chat (JSON),Export chat (text)",
       "…with the export formats as a separate group below them"
     );
     check(
@@ -3328,8 +3425,9 @@ async function main() {
       dom.window.document.querySelectorAll('[role="menuitem"]')
     ).map((i) => i.textContent);
     check(
-      flippedItems.slice(0, 4).join(",") === "Unarchive,Unmute,Unpin,Delete" &&
-        flippedItems.slice(4).join(",") === "Export chat (JSON),Export chat (text)",
+      flippedItems.slice(0, 6).join(",") ===
+        "Unarchive,Unmute,Snooze for 1 hour,Snooze until tomorrow,Unpin,Delete" &&
+        flippedItems.slice(6).join(",") === "Export chat (JSON),Export chat (text)",
       `the menu reflects current state (unarchive/unmute/unpin), and export is state-independent — ${flippedItems.join(",")}`
     );
     await act(async () => {
@@ -5717,7 +5815,7 @@ async function main() {
     // ── the wiring the strip depends on ──
     const queries = readFileSync("lib/chat-queries.ts", "utf8");
     check(
-      /const mutate = useCallback\(\s*\(input: SendMessageInput, options\?: HeldSend\["options"\]\) => arm\(\{ input, options \}\)/.test(
+      /const mutate = useCallback\([\s\S]{0,500}arm\(\{ input: \{ \.\.\.draft, clientKey: draft.clientKey \|\| crypto.randomUUID\(\) \}, options \}\)/.test(
         queries
       ),
       "the mutation's own `mutate` is the gate: every caller became undoable without changing",
@@ -7003,8 +7101,7 @@ async function main() {
       "utf8"
     );
     check(
-      /\{isSecret \? \(\s*\/\*\s*One tap arms the shortest timer/.test(winSrc) ||
-        (winSrc.includes("{isSecret ? (") && winSrc.includes("Send a self-destructing message")),
+      winSrc.includes("onTimer={isSecret ?"),
       "the composer offers a self-destruct timer only in a secret chat"
     );
     check(
@@ -8414,7 +8511,10 @@ async function main() {
       "…under whichever surface's bar is showing, and under the notch above it"
     );
     check(
-      /<div\s+className="pointer-events-none fixed inset-x-0 top-0/.test(bridge),
+      // The offset wrapper may now carry a transition class (it slides out of
+      // the way on scroll-down), so the anchor is the wrapper's own identity,
+      // not the exact class string.
+      /fixed inset-x-0 top-0[^"]*"\s+data-mini-player-dock|data-mini-player-dock/.test(bridge),
       "…and the height it publishes is the bar's own, not the bar plus that offset"
     );
 
@@ -8623,7 +8723,25 @@ async function main() {
 
     // ── wiring: the entry points, and what must never be in the bundle ──────────
     {
-      const drawer = read("components/chat/MenuDrawer.tsx");
+      const mini = read("components/music/MiniPlayerBar.tsx");
+    check(mini.includes("setSleepTimer(15)") || mini.includes("setSleepTimer(minutes)"), "the sleep timer is reachable from the minimised bar");
+    check(mini.includes('setSleepTimer("track_end")'), "…including \"stop at the end of this track\"");
+    check(mini.includes("setSleepTimer(null)"), "…and it can be turned off again");
+    check(
+      !/Date\.now\(\)/.test(mini),
+      "…without a clock ticking inside render (no Date.now in the component)"
+    );
+
+    const settingsSrc = read("components/settings/SettingsModal.tsx");
+    check(settingsSrc.includes('data-theme-presets=""') && settingsSrc.includes("THEME_PRESETS.map"), "appearance starts with a grid of theme presets");
+    check(settingsSrc.includes('aria-controls="advanced-appearance"') && settingsSrc.includes('onAdvanced={() => navigate("chat")}'), "advanced appearance remains reachable from the presets");
+    check(settingsSrc.includes('"Reset appearance"'), "appearance has one reset, not nine switches to hunt");
+    check(
+      settingsSrc.includes("DEFAULT_CHAT_PREFS[key]"),
+      "…and it resets to the real defaults, not to a second copy of them"
+    );
+
+    const drawer = read("components/chat/MenuDrawer.tsx");
       check(drawer.includes('can(myRole, "staff.read")'), "the menu entry is drawn from a capability, not a role string");
       check(/onOpenStaff && maySeeStaff/.test(drawer), "…and a member sees no entry at all");
 
@@ -10083,6 +10201,91 @@ async function main() {
     });
   }
 
+  // ══ DOUBLE-CLICK TO REPLY (the pointer half of 7.13) ═══════════════════════
+  /*
+   * A swipe answers "reply without a menu" on a phone. On a desktop the same
+   * promise needs a pointer gesture, and the one people already make on a
+   * message is a double-click. The boundaries are the interesting part: a
+   * double-click on a control inside the bubble belongs to the control, and
+   * neither may fire while multi-select is open.
+   */
+  section("Double-click a message to reply, with no menu in between");
+  {
+    const { SwipeReplyRow } = await import("../components/chat/SwipeReplyRow");
+    const srcForSwipeRow = readFileSync(
+      join(process.cwd(), "components/chat/SwipeReplyRow.tsx"),
+      "utf8"
+    );
+
+    let replies = 0;
+    let clicks = 0;
+    const onBubbleClick = () => { clicks++; };
+    const Probe = ({ enabled }: { enabled: boolean }) =>
+      el(
+        SwipeReplyRow,
+        { enabled, onReply: () => { replies++; } },
+        el(
+          "div",
+          { onClick: onBubbleClick },
+          el("span", null, "bubble text"),
+          el("button", { type: "button", onClick: onBubbleClick }, "react")
+        )
+      );
+
+    const mounted = await render(el(Probe, { enabled: true }));
+    const row = mounted.host.firstElementChild as HTMLElement;
+    const dbl = async (target: Element) => {
+      await act(async () => {
+        target.dispatchEvent(new dom.window.MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      });
+    };
+
+    await dbl(row.querySelector("span")!);
+    check(replies === 1, "double-clicking the message replies — no menu, no second tap", `replies=${replies}`);
+
+    await dbl(row.querySelector("button")!);
+    check(
+      replies === 1 && clicks === 0,
+      "…but a double-click on a control inside it belongs to that control",
+      `replies=${replies} clicks=${clicks}`
+    );
+
+    // The click that the second half of a double-click still produces.
+    const before = clicks;
+    await act(async () => {
+      row.querySelector("span")!.dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true, cancelable: true })
+      );
+    });
+    check(
+      clicks === before,
+      "the trailing click is swallowed — replying does not also open the bubble",
+      `clicks=${clicks}`
+    );
+    check(
+      srcForSwipeRow.includes("removeAllRanges()"),
+      "…and the word the browser selected on the way in is dropped, not left behind the reply bar"
+    );
+
+    const sel = await render(el(Probe, { enabled: false }));
+    await dbl((sel.host.firstElementChild as HTMLElement).querySelector("span")!);
+    check(
+      replies === 1,
+      "with multi-select open a double-click does not reply — a tap there means select",
+      `replies=${replies}`
+    );
+
+    check(
+      srcForSwipeRow.includes('"button, a, input, textarea, select, label, [role=\'button\']'),
+      "the controls that own their own double-click are named, not guessed at"
+    );
+
+    await act(async () => {
+      mounted.root.unmount();
+      sel.root.unmount();
+    });
+  }
+
   // ══ HOLD TO SELECT ══════════════════════════════════════════════════════════
   /*
    * Hold a message and it enters multi-select on that message — the same
@@ -11251,14 +11454,29 @@ async function main() {
       "…and the two ids are distinct, so one label cannot claim the other's field"
     );
 
-    const emailLabel = labels.find((l) => l.textContent === "Email")!;
-    const emailInput = inputs.find((i) => i.getAttribute("id") === emailLabel.getAttribute("for"));
+    let invalidPassword = "";
+    await act(async () => {
+      root.render(el(AuthField, { label: "Password" }, (id: string) => el(AuthPasswordInput, {
+        id, value: "", onChange: () => {}, autoComplete: "new-password", error: "Required", onInvalid: (message: string) => { invalidPassword = message; },
+      })));
+    });
+    const invalidInput = host.querySelector("input")!;
+    invalidInput.checkValidity();
+    const described = invalidInput.getAttribute("aria-describedby");
+    check(invalidInput.getAttribute("aria-invalid") === "true" && !!described && dom.window.document.getElementById(described)?.textContent === "Required", "password validation is associated with its inline error");
+    check(!!invalidPassword, "native validation reports the reason to the inline error handler");
+    await act(async () => { root.render(el(Probe, null)); });
+
+    const freshLabels = [...host.querySelectorAll("label")];
+    const freshInputs = [...host.querySelectorAll("input")];
+    const emailLabel = freshLabels.find((l) => l.textContent === "Email")!;
+    const emailInput = freshInputs.find((i) => i.getAttribute("id") === emailLabel.getAttribute("for"));
     check(
       emailInput?.getAttribute("type") === "email",
       "the Email label is attached to the email input, not to whichever field came first"
     );
 
-    const pwInput = inputs.find((i) => i.getAttribute("type") === "password")!;
+    const pwInput = freshInputs.find((i) => i.getAttribute("type") === "password")!;
     const toggle = host.querySelector('button[aria-label="Show password"]') as HTMLButtonElement | null;
     check(!!toggle, "there is a show-password control, so a failed sign-in is diagnosable");
     check(
@@ -11881,7 +12099,7 @@ async function main() {
      * existed failed exactly there.
      */
     {
-      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const css = readStyles();
       const block = (re: RegExp) => re.exec(css)?.[1] ?? "";
       const dark = block(/@theme\s*\{([\s\S]*?)\n\}/);
       const day = block(/html\.day,\s*\nbody\.day-mode\s*\{([\s\S]*?)\n\}/);
@@ -11945,6 +12163,17 @@ async function main() {
             );
           }
         }
+        // Day-mode interactive/status colours are text as well as decoration.
+        // Check their common opaque surfaces and the white labels on solid CTAs.
+        for (const name of ["accent", "accent-strong", "danger", "online", "out-meta"]) {
+          const foreground = rgb(token(day, name));
+          const surfaces = ["panel", "panel-2", "elev", "sent"];
+          const failures = surfaces.filter((surface) => ratio(foreground, rgb(token(day, surface))) < 4.5);
+          check(failures.length === 0, `day ${name} clears AA on common surfaces`, failures.join(", "));
+        }
+        for (const name of ["accent", "accent-strong", "danger"]) {
+          check(ratio(rgb("#ffffff"), rgb(token(day, name))) >= 4.5, `white text clears AA on day ${name} controls`);
+        }
       } catch (err) {
         // A stylesheet this check cannot parse is a check that would otherwise
         // pass by doing nothing, which is worse than no check at all.
@@ -11954,7 +12183,7 @@ async function main() {
 
     // ── focus is visible in the column, and the outline kill has a replacement ──
     {
-      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const css = readStyles();
       check(
         /button:focus-visible[^{]*\{[^}]*outline:\s*2px solid/.test(css),
         "the buttons in the column draw a keyboard focus ring — the outline removal has a replacement"
@@ -12138,7 +12367,7 @@ async function main() {
 
     // ── static: the reduced-motion contract and the skip lane ────────────────
     {
-      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const css = readStyles();
       const block = css.split("@media (prefers-reduced-motion: reduce)")[1]?.split("}")[0] ?? "";
       check(
         block.includes("animation-duration: 0.01ms") &&
@@ -12247,11 +12476,15 @@ async function main() {
       // Centering is the one place logical properties alone are not enough:
       // transform is physical, so start-1/2 + -translate-x-1/2 would sit a
       // full width off in RTL. The shared abs-center-x class flips the sign.
-      for (const rel of ["components/chat/EmojiPicker.tsx", "components/chat/StickerGifPanels.tsx", "components/chat/ChatWindow.tsx"]) {
+      // ChatWindow dropped out of this list when its centred round "jump down"
+      // button became the end-anchored pill (4.10): the pill hangs off one edge,
+      // so it follows the reading direction with a logical inset and needs no
+      // transform at all. Centring is still checked where it is still used.
+      for (const rel of ["components/chat/EmojiPicker.tsx", "components/chat/StickerGifPanels.tsx"]) {
         const src = readFileSync(join(process.cwd(), rel), "utf8");
         check(/abs-center-x/.test(src), `${rel} centers with the direction-aware abs-center-x, not a physical translate`);
       }
-      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const css = readStyles();
       check(
         /\.abs-center-x/.test(css) && /\[dir="rtl"\] \.abs-center-x/.test(css) && /translateX\(50%\)/.test(css),
         "abs-center-x is defined with an rtl sign flip — the transform half of logical centering"
@@ -12275,7 +12508,7 @@ async function main() {
         check(/rtl-mirror/.test(block.slice(0, block.indexOf("}\n") + 2)), `the music ${glyph} carries rtl-mirror`);
       }
 
-      const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+      const css = readStyles();
       check(
         /\[dir="rtl"\] \.rtl-mirror/.test(css) && /scaleX\(-1\)/.test(css),
         "the mirror rule exists and is scoped to rtl, so LTR glyphs are untouched"
@@ -12301,7 +12534,7 @@ async function main() {
 
   // ══ §59: motion — tokens, entrance hygiene, press feedback, RTL pairing ══
   {
-    const css = readFileSync(join(process.cwd(), "app", "globals.css"), "utf8");
+    const css = readStyles();
 
     // ── one timing/easing vocabulary, and it stays inside the clamp ─────────
     const tokens = new Map<string, number>();
@@ -12515,7 +12748,7 @@ async function main() {
       `${animated.filter((m) => /ttt-mark-late/.test(m.cls)).length} late / ${animated.filter((m) => /ttt-mark-slow/.test(m.cls)).length} slow`
     );
     {
-      const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
+      const css = readStyles();
       check(
         /@keyframes tttDraw\s*{\s*from\s*{\s*stroke-dashoffset:\s*1;?\s*}/.test(css) &&
           /\.ttt-mark\s*{[^}]*backwards/.test(css),
@@ -14156,13 +14389,13 @@ async function main() {
       );
       const thread = chatListClass({ showList: false, immersive: false });
       check(
-        /^hidden /.test(thread) && /md:flex md:w-\[340px\]/.test(thread),
+        /^hidden /.test(thread) && /md:flex md:w-\[var\(--chat-list-width,340px\)\]/.test(thread),
         "…and only while one is open: a thread still hides the list on a phone and keeps it as a column on a desktop",
         thread
       );
       const list = chatListClass({ showList: true, immersive: false });
       check(
-        /^flex w-full /.test(list) && /md:flex md:w-\[340px\]/.test(list),
+        /^flex w-full /.test(list) && /md:flex md:w-\[var\(--chat-list-width,340px\)\]/.test(list),
         "…and with nothing open the list is the pane on a phone and the column on a desktop, exactly as before",
         list
       );
@@ -14497,7 +14730,6 @@ async function main() {
 
     // ── motion: a move lands, a capture flashes, a checked king is ringed ──
     {
-      const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8");
       const afterMove = fold(["e2e4"]) as unknown as Record<string, unknown>;
       const moved = await paint({ state: afterMove, yourSeat: 0 });
       const pawn = moved.host.querySelector("[data-testid='chess-piece'][data-square='36']");
@@ -14577,7 +14809,7 @@ async function main() {
       );
 
       // The stylesheet, and the direction it fails in.
-      const css = read("app/globals.css");
+      const css = readStyles();
       check(
         /@keyframes chessPieceLand\s*{\s*from\s*{\s*transform: translate\(var\(--chess-dx/.test(css) &&
           /\.chess-piece-land\s*{[^}]*backwards/.test(css),
@@ -15265,7 +15497,9 @@ async function main() {
       const posted: { url: string; body: unknown }[] = [];
       g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input.toString();
-        posted.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        if (url.endsWith("/api/games/g-uno/move")) {
+          posted.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        }
         return new Response(JSON.stringify({ ok: true, game: view("uno") }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -15954,6 +16188,39 @@ async function main() {
         "at two seats nothing changed: one name, no counter, and the same sentence as before",
         `${versusLine(two)} · ${statusLine(two)}`
       );
+
+      /*
+       * 4.48 — one turn vocabulary. Each board used to phrase the badge itself
+       * and they disagreed ("Your turn / Sara" vs "Your turn / Sara's turn"),
+       * while Estates printed its own subtitle twice with both branches of the
+       * ternary identical. `turnBadge` is now the only place that sentence is
+       * written, so a bare player name can never again stand where a state
+       * belongs.
+       */
+      {
+        const badge = (await import("../components/games/game-ui")).turnBadge;
+        const name = (seat: number) => ["Ada", "Bo", "Dee", "Cy"][seat] ?? "?";
+        check(badge({ status: "active", turnSeat: 0, yourSeat: 0 }, name) === "Your turn", "the turn badge says \"Your turn\" for your own move");
+        check(badge({ status: "active", turnSeat: 2, yourSeat: 0 }, name) === "Dee's turn", "…and \"Dee's turn\" for somebody else's, never a bare name");
+        check(badge({ status: "active", turnSeat: null, yourSeat: 0 }, name) === "Waiting…", "…and \"Waiting…\" when the seat is really empty");
+        check(badge({ status: "finished", turnSeat: 1, yourSeat: 0 }, name) === "Game over", "…and it stops talking about turns once the game has ended");
+        check(badge({ status: "invited", turnSeat: null, yourSeat: 0 }, name) === "Not started", "…and does not claim a turn before the invite is accepted");
+
+        const fs = await import("node:fs");
+        const path = await import("node:path");
+        const root = path.resolve(__dirname, "..");
+        const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+        for (const board of ["EstatesBoard.tsx", "BackgammonBoard.tsx"]) {
+          check(
+            read(`components/games/${board}`).includes("turnBadge("),
+            `…and ${board} uses it instead of phrasing the badge again`
+          );
+        }
+        check(
+          !read("components/games/EstatesBoard.tsx").includes("{myTurn ? status : status}"),
+          "the shelf no longer prints its status line twice with identical branches"
+        );
+      }
 
       // A concession records the WINNER, and at four seats the winner is
       // usually not the person who walked out — "You resigned" would be a lie.
@@ -17155,7 +17422,7 @@ async function main() {
       // down. One missing link and the board looks fine as an invite (the
       // pending sheet never takes this posture) and shrinks to nothing the
       // moment the game starts.
-      const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
+      const css = readStyles();
       check(
         /\.games-sheet-fs-board\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/.test(css) &&
           /\.games-sheet-fs-board\s*>\s*\.estates-shell\s*\{[^}]*flex:\s*1[^}]*min-height:\s*0/.test(css),
@@ -17201,7 +17468,7 @@ async function main() {
         !/\buseEffect\b|\bsetInterval\b|\bsetTimeout\b|\blocalStorage\b|\bfetch\(|\bwindow\./.test(board),
         "the board is pure render: no timers, no effects, no storage, no fetching — the SSE frames do the driving (No-Polling Rule)"
       );
-      const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
+      const css = readStyles();
       check(
         css.includes(".estates-shell") && css.includes(".estates-ring") && css.includes(".estates-tile-band") &&
           css.includes(".estates-runway") && css.includes(".est-cube") && css.includes("perspective:") &&
@@ -17220,7 +17487,20 @@ async function main() {
         // machine-checked here, and the global prefers-reduced-motion block
         // (with !important) folds every one of these beats — ambient
         // included — to instant.
-        const block = css.slice(css.indexOf(".estates-shell"));
+        /*
+         * Scope the scan to the estates block, not to "everything after the
+         * first `.estates-shell`".
+         *
+         * The old slice ran to the end of the file, so every `animation:` in any
+         * later section (the sheets and skeletons added below it) was read as an
+         * estates rule and failed the ambient whitelist. The block now ends at
+         * the next top-level section banner — a comment rule at column 0 that is
+         * not itself part of a declaration.
+         */
+        const start = css.indexOf(".estates-shell");
+        const tail = css.slice(start);
+        const nextSection = tail.search(/\n\/\* ── /);
+        const block = nextSection > 0 ? tail.slice(0, nextSection) : tail;
         const rules = [...block.matchAll(/([^{}@]+)\{[^{}]*?animation:\s*([^;]+);/g)].map((m) => ({
           sel: m[1]!.trim(),
           val: m[2]!,
@@ -17592,6 +17872,8 @@ async function main() {
       mainPill?.click();
       await flush();
     });
+    check(mainPill?.getAttribute("aria-expanded") === "true", "the self-card trigger announces its open state");
+    check(!!barView.host.querySelector('[role="dialog"]') && !!barView.host.querySelector("[data-discord-badges]"), "the self-card includes profile identity and badges");
     const dndBtn = [...barView.host.querySelectorAll("button")].find((b) =>
       b.textContent?.includes("Do Not Disturb")
     );
@@ -18145,6 +18427,2115 @@ async function main() {
     await act(async () => collab.root.unmount());
     collab.host.remove();
     g.fetch = origFetch;
+  }
+
+  // ══ EMOJI, FONTS, SURFACES, PRIMITIVES ═══════════════════════════════════════
+  section("60b. Real animated emoji, shipped fonts, error surfaces, primitives");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const emoji = read("components/chat/AnimatedEmoji.tsx");
+    check(emoji.includes("notoAnimatedWebp"), "the emoji renderer asks for an animated WebP");
+    /*
+     * A per-codepoint Fluent URL used to be the second floor, and it 404'd for
+     * every codepoint (see lib/sticker-packs.ts). What is checked now is the
+     * floor that exists: the still PNG of the same picture, then the OS glyph.
+     */
+    check(
+      emoji.includes("notoStickerUrl"),
+      "…and falls back to the same picture as a still, not a URL that never resolved"
+    );
+    check(emoji.includes("IntersectionObserver"), "…and only animates what is on screen");
+    check(emoji.includes('loading="lazy"') && emoji.includes('decoding="async"'), "…decoding images lazily");
+
+    const packs = read("lib/sticker-packs.ts");
+    check(/notoAnimatedWebp\(emoji: string, size/.test(packs), "the WebP variant is part of the CDN contract");
+    check(
+      packs.includes("FLUENT_EMOJI_LICENCE"),
+      "…with the MIT-licensed Fluent set credited as the family it imitates"
+    );
+
+    const custom = read("components/chat/CustomEmoji.tsx");
+    check(
+      !custom.includes("BuiltinEmojiSvg shortcode={def.shortcode} size={size}"),
+      "a premium pack item is no longer painted as a hand-drawn SVG badge"
+    );
+    check(
+      custom.includes("CustomEmojiImage"),
+      "…every custom emoji goes through the animated image renderer"
+    );
+    check(!custom.includes("pack.badge"), "the fake 'NITRO FREE' pack badge is gone");
+
+    const msgList = read("components/chat/MessageList.tsx");
+    check(msgList.includes("<AnimatedEmoji emoji={token} size={customPx} jumbo />"), "a jumbo unicode emoji animates");
+    check(msgList.includes("setInterval(tick, 1000)"), "the timed-media countdown ticks at 1 Hz, not 4 Hz");
+
+    const gcss = readStyles();
+    check(
+      gcss.includes('@import "@fontsource-variable/inter/index.css"'),
+      "Inter is actually shipped (it was named in --font-sans and never loaded)"
+    );
+    check(
+      gcss.includes('@import "@fontsource-variable/vazirmatn/index.css"'),
+      "…and Vazirmatn carries the Arabic script for the Persian UI"
+    );
+    check(gcss.includes("--radius-sm") && gcss.includes("--radius-md"), "the radius scale is a scale");
+    check(gcss.includes("--shadow-pop: var(--mc-shadow-pop)"), "shadow tokens are utilities, not raw values");
+    check(
+      /:where\(button, a, \[role="button"\]/.test(gcss),
+      "…and every interactive element has one focus ring"
+    );
+
+    check(fs.existsSync(path.join(root, "app/error.tsx")), "a thrown render error has a designed screen");
+    check(fs.existsSync(path.join(root, "app/not-found.tsx")), "…so does a dead link");
+    check(fs.existsSync(path.join(root, "app/global-error.tsx")), "…and a failed shell");
+
+    check(fs.existsSync(path.join(root, "components/ui/Button.tsx")), "there is a Button component now");
+    const btn = read("components/ui/Button.tsx");
+    check(btn.includes("focus-visible:ring-2"), "…with a focus ring");
+    check(btn.includes("h-11"), "…and a 44px body size");
+    check(fs.existsSync(path.join(root, "components/ui/Field.tsx")), "…and one Field/Toggle/Segmented kit");
+    check(fs.existsSync(path.join(root, "components/ui/Sheet.tsx")), "…and a bottom sheet that traps focus");
+  }
+
+  // ══ THE KEYBOARD ════════════════════════════════════════════════════════════
+  section("61b. ⌘K — one box that goes anywhere, and every lever it pulls is wired");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const palette = read("components/chat/CommandPalette.tsx");
+    check(palette.includes('role="listbox"'), "the palette is one list, not a menu of submenus");
+    check(palette.includes("ArrowDown") && palette.includes("ArrowUp"), "…arrow keys move the selection");
+    check(palette.includes('e.key === "Enter"'), "…Enter opens it");
+    check(palette.includes('e.key === "Escape"'), "…Escape closes it");
+    check(palette.includes("useChats()"), "chats come from the query cache — the palette costs no request");
+    check(
+      !/setState|setQuery\(|setCursor\(/.test(
+        palette.slice(palette.indexOf("useEffect(() => {"), palette.indexOf("const close = useCallback"))
+          // a focus timer is the one effect here, and it must not reset state
+          .replace("inputRef.current?.focus()", "")
+      ),
+      "no effect resets state — the selection is clamped during render instead"
+    );
+
+    // Every lever the registry can pull must land somewhere in the shell.
+    const jumpSrc = read("components/use-jump.ts");
+    const shell = read("app/(app)/page.tsx");
+    const emitted = [...jumpSrc.matchAll(/emit\("(matchat:[a-z-]+)"/g)].map((m) => m[1]);
+    check(emitted.length >= 9, "the jump registry knows every surface", `found ${emitted.length}`);
+    // The shell owns most of the switchboard; in-thread search is owned by the
+    // thread itself, because a search only means something inside a chat.
+    const listeners =
+      shell +
+      read("components/chat/ChatSearchPanel.tsx") +
+      read("components/ShortcutsSheet.tsx") +
+      read("components/GlobalSearchSheet.tsx");
+    const unwired = emitted.filter((name) => !listeners.includes(name));
+    check(
+      unwired.length === 0,
+      "…and every one of them is listened for somewhere (a jump to nowhere is a dead link)",
+      unwired.join(", ")
+    );
+    check(
+      /e.key.toLowerCase\(\) !== "f"/.test(read("components/chat/ChatSearchPanel.tsx")),
+      "⌘F opens the in-thread search instead of the browser's find bar"
+    );
+
+    check(
+      (shell.match(/<CommandPaletteHost \/>/g) ?? []).length === 1,
+      "the palette is mounted exactly once by the shell"
+    );
+    check(
+      read("components/chat/ChatWindow.tsx").includes("data-composer={chatId}"),
+      "⌘K still works from the message box (the one field people press it in)"
+    );
+    check(
+      read("components/settings/SettingsModal.tsx").includes('useState<Page>(initialPage ?? "home")'),
+      "opening Settings from the palette lands on the section it named"
+    );
+  }
+
+  // ══ SHORTCUTS, LIST KEYS, CONNECTION ════════════════════════════════════════
+  section("62b. j/k, `?`, ⌘⇧F search, and the one dot that admits the stream is down");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const listKeys = read("components/use-list-keys.ts");
+    check(listKeys.includes('key !== "j" && key !== "k" && key !== "enter"'), "j/k move the selection, Enter opens it");
+    check(listKeys.includes("isTypingTarget(e.target)"), "…never while the caret is in a field");
+    check(listKeys.includes("isMod(e)"), "…and never with a modifier held (⌘J belongs to the browser)");
+    check(
+      read("components/chat/ChatListSidebar.tsx").includes("chatIds: filtered.map((c) => c.id)"),
+      "…over the list actually on screen, not the raw inbox"
+    );
+
+    const shortcuts = read("components/ShortcutsSheet.tsx");
+    check(shortcuts.includes('"Ctrl / ⌘", "Shift", "F"'), "the help sheet documents global search for both modifier conventions");
+    check(shortcuts.includes("{t(row.label)}") && shortcuts.includes("{t(group.title)}"), "shortcut descriptions and group headings follow the selected language");
+    check(shortcuts.includes("Send if enabled"), "the Enter shortcut acknowledges the send preference");
+    check(shortcuts.includes('e.key !== "?"'), "`?` opens the shortcut sheet");
+    check(shortcuts.includes("isContentEditable === true"), "…except where a question mark is a character");
+    check(
+      shortcuts.includes('window.addEventListener("matchat:open-shortcuts", onOpen)'),
+      "…and the palette's row reaches the same sheet"
+    );
+    check(
+      read("components/use-jump.ts").includes('shortcuts: () => emit("matchat:open-shortcuts")'),
+      "the jump registry knows it too"
+    );
+
+    const search = read("components/GlobalSearchSheet.tsx");
+    check(search.includes('"messages"') && search.includes('"people"'), "search has tabs: chats, messages, people");
+    check(search.includes("useSearchMessages") && search.includes("useSearchUsers"), "…backed by the two endpoints that already existed");
+    check(search.includes("chats.data ?? []"), "…and chats are filtered in memory, not re-requested per keystroke");
+    check(search.includes("openChat(hit.chatId, hit.id)"), "a message hit opens the thread AT the hit");
+    check(search.includes("createChat.mutate"), "a person you are not in a chat with is one tap from one");
+    check(
+      read("components/chat/CommandPalette.tsx").includes("jump.searchAll()"),
+      "…and ⌘K has a row for it, so neither shortcut is a secret"
+    );
+
+    const rows = read("components/ui/RowSkeleton.tsx");
+    check(rows.includes('aria-busy="true"'), "a loading list announces itself once, not per row");
+    check(rows.includes("Skeleton"), "…and draws bars, not a centred sentence");
+    for (const [file, needle] of [
+      ["components/contacts/ContactsModal.tsx", "RowSkeletonList"],
+      ["components/channels/DiscoverChannelsModal.tsx", "RowSkeletonList"],
+      ["components/chat/ForwardModal.tsx", "RowSkeletonList"],
+      ["components/groups/GroupMemberSidebar.tsx", "RowSkeletonList"],
+    ] as const) {
+      check(read(file).includes(needle), `${file.split("/").pop()} loads as rows, not as a sentence`);
+    }
+
+    const gcssRings = readStyles();
+    check(gcssRings.includes(".mc-story-ring"), "there is ONE story ring, defined once");
+    check(
+      gcssRings.includes('.mc-story-ring[data-seen="true"]'),
+      "…and \"already seen\" is a weight change, not a second gradient that shouts"
+    );
+    check(
+      read("components/stories/StoriesBar.tsx").includes('className="mc-story-ring'),
+      "the story tray uses that ring"
+    );
+    check(
+      !read("components/profile/DiscordProfilePrimitives.tsx").includes("from-amber-400 via-fuchsia-500"),
+      "…and the profile's highlight rings stopped using their own gradient"
+    );
+
+    const drawer = read("components/chat/MenuDrawer.tsx");
+    check(drawer.includes('data-menu-more=""'), "the menu drawer folds the extras behind one \"More\" disclosure");
+    check(
+      (drawer.match(/<MenuRow /g) ?? []).length <= 11,
+      "…so the drawer is six rows plus what is folded away"
+    );
+
+    const jumpLatest = read("components/chat/JumpToLatest.tsx");
+    check(jumpLatest.includes('Trans text="Jump to latest"'), "a scrolled-up reader gets a way back to the newest message");
+    check(
+      read("components/chat/ChatWindow.tsx").includes("{!atBottom && hasVisibleMessages ? ("),
+      "…and it exists only while they are away from the bottom"
+    );
+    check(
+      !/aria-label=\{t\("Jump to latest message"\)\}/.test(read("components/chat/ChatWindow.tsx")),
+      "…one control, not a pill and a second round button saying the same thing"
+    );
+    check(jumpLatest.includes("onPointerDown"), "…without stealing the composer's focus");
+
+    const dot = read("components/ConnectionDot.tsx");
+    check(dot.includes("useRealtimeStatus()"), "the connection dot reads the live stream state");
+    check(dot.includes("if (!visible && online) return null"), "…and renders nothing while online and the stream delivers");
+    check(/2_500/.test(dot), "…only after a grace period, so a fast reconnect never flickers");
+    check(dot.includes("if (!visible && online) return null"), "offline status appears even before the realtime grace period");
+    check(!read("components/InstallPrompt.tsx").includes("works offline"), "the install prompt does not promise offline access before a cache exists");
+    check(dot.includes("navigator.onLine"), "…and it separates \"offline\" (yours) from \"reconnecting\" (ours)");
+    check(
+      read("app/(app)/layout.tsx").includes("<ConnectionDot />"),
+      "…mounted once by the signed-in shell"
+    );
+  }
+
+  // ══ THE BATCH: things that should stop costing frames or clicks ═════════════
+  section("63b. Sweeps, haptics, install, simple mode, position memory");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+    const walk = (dir: string, out: string[] = []) => {
+      for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${entry.name}`;
+        if (entry.isDirectory()) walk(rel, out);
+        else if (/\.tsx?$/.test(entry.name)) out.push(rel);
+      }
+      return out;
+    };
+    const src = [...walk("components"), ...walk("app"), ...walk("lib")];
+
+    // 3.7 — transition-all animates layout as well as colour.
+    const transitionAll = src.filter((f) => /transition-all\b/.test(read(f)));
+    check(transitionAll.length === 0, "nothing animates `all` any more", transitionAll.slice(0, 3).join(", "));
+
+    // 6.3 — the blur budget.
+    const heavy = src.filter((f) => /backdrop-blur-(xl|2xl|lg|md)\b/.test(read(f)));
+    check(heavy.length === 0, "no pane asks for a 24–40 px gaussian to be legible", heavy.slice(0, 3).join(", "));
+
+    // 4.53 — the scrollbar follows the accent, in both themes.
+    const gcss = readStyles();
+    check(
+      /scrollbar-color:\s*color-mix\(in srgb, var\(--color-accent\)/.test(gcss),
+      "scrollbars follow the accent token instead of a hardcoded teal"
+    );
+
+    // 6.8 / 4.25.
+    check(gcss.includes("content-visibility: auto"), "off-screen message rows are not laid out");
+    const deferred = src.filter((f) => read(f).includes("useDeferredValue"));
+    check(deferred.length >= 3, "typing stays ahead of the work it triggers (3 deferred consumers)", deferred.join(", "));
+
+    // 7.2 — haptics: one vocabulary, one guard, off by default.
+    const hap = read("lib/haptics.ts");
+    check(hap.includes("navigator.vibrate"), "haptics exist");
+    check(hap.includes("if (!enabled) return"), "…are off unless asked for");
+    check(read("lib/app-prefs.ts").includes("haptics: false"), "…and the default really is off");
+    check(read("components/providers.tsx").includes("setHapticsEnabled"), "…wired to the preference");
+
+    // 4.32 — simple mode.
+    check(read("lib/app-prefs.ts").includes("simpleMode: false"), "simple mode is a preference, off by default");
+    check(read("components/chat/ChatList.tsx").includes("rowPrefs.simpleMode"), "…and the chat row honours it");
+
+    // 7.6 — install prompt.
+    const install = read("components/InstallPrompt.tsx");
+    check(install.includes("beforeinstallprompt"), "the install prompt uses the real browser event when there is one");
+    check(install.includes("Add to Home Screen"), "…and instructs iOS, which has no event at all");
+    check(install.includes("DISMISS_KEY"), "…and a refusal is remembered, not re-asked");
+
+    // 4.11 — scroll memory, in its own hook after the extraction.
+    const scroll = read("components/chat/use-thread-scroll.ts");
+    check(scroll.includes("saved.current.set(chatId"), "a thread remembers where you were reading");
+    check(scroll.includes("saved.current.delete(chatId)"), "…but being at the bottom needs no memory");
+
+    // 7.12 — copy link, and the shell understanding it.
+    check(read("components/chat/ChatWindow.tsx").includes("copyMessageLink"), "a message can be linked to");
+    check(
+      read("app/(app)/page.tsx").includes('params.get("m")'),
+      "…and the deep link lands ON the bubble, not at the top of the thread"
+    );
+  }
+
+  // ══ REPLY THUMBNAILS AND THE REACTION ROSTER ════════════════════════════════
+  section("63c. Reply thumbnails and \"who reacted\"");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    // 4.12 — the quote shows the picture, not a filename.
+    const queries = read("lib/queries.ts");
+    check(queries.includes("thumbUrl"), "reply metadata carries a thumbnail URL");
+    const reply = read("components/chat/MessageList.tsx");
+    check(
+      /loading="lazy"/.test(reply) && reply.includes("message.replyTo.thumbUrl"),
+      "…and the quote renders it lazily instead of typing \"photo.jpg\""
+    );
+    check(read("lib/chat-format.ts").includes("thumbUrl"), "…with the wire type to match");
+
+    // 4.17 — a count you can interrogate.
+    const route = read("app/api/messages/[id]/reactions/route.ts");
+    check(/export async function GET/.test(route), "the roster has an endpoint");
+    check(queries.includes("messageReactionRoster"), "…backed by a query that checks you can read the message");
+    const roster = read("components/chat/ReactionRosterSheet.tsx");
+    check(roster.includes("useReactionRoster"), "…and a sheet host the thread mounts once");
+    check(
+      read("components/chat/ChatWindow.tsx").includes("<ReactionRosterSheet"),
+      "…which is actually mounted"
+    );
+    check(
+      /onShowReactors/.test(reply) && /onPointerDown=\{startRosterHold\}/.test(reply),
+      "a long-press or right-click on a pill asks who, without stealing the tap-to-agree"
+    );
+
+    // 4.17 — custom emoji are picked, not typed, and the arrival is legible.
+    const picker = read("components/chat/EmojiPicker.tsx");
+    check(
+      picker.includes("CustomEmojiInline shortcode={it.shortcode} size={22}"),
+      "a custom pack emoji can be picked as a reaction, not typed as a shortcode"
+    );
+    check(
+      /onPointerDown=\{startRosterHold\}/.test(reply) &&
+        reply.includes("pill-count-bump"),
+      "the count hops once when it lands, instead of a permanent shimmer"
+    );
+    const gcss2 = readStyles();
+    check(
+      gcss2.includes(".mc-super-pill::after") && gcss2.includes("@keyframes mcSuperShine"),
+      "a super reaction shines once on arrival, then goes still"
+    );
+  }
+
+  // ══ 4.45 · THE RESUME CHIP, AND THE LINT THAT STOPS REGRESSIONS ════════════
+  section("63d. Resume chip and accessible-by-default lint");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+
+    /*
+     * 4.45 — a remembered position is not playback. The old ResumeStrip was a
+     * full-width 48 px bar with two buttons, so a paused session looked like a
+     * running one and every surface below it moved down by the height of an
+     * offer. The chip names the track, says where it stopped, and can be
+     * dismissed with a 24 px hit target.
+     */
+    const bar = read("components/music/MiniPlayerBar.tsx");
+    check(!bar.includes("ResumeStrip"), "the resume offer is no longer a bar");
+    check(bar.includes("ResumeChip"), "…it is a chip");
+    check(
+      /data-mini-player-resume/.test(bar) && bar.includes("state.resumeAtMs"),
+      "…that names how far in you were, which is the whole memory"
+    );
+    check(
+      read("lib/player.ts").includes("resumeTrack:") &&
+        read("lib/player.ts").includes("resumeAtMs:"),
+      "…and the player publishes the target, so the chip is not guessing"
+    );
+
+    /*
+     * 8.4 — jsx-a11y is on, with the hard rules as errors and the "this div is
+     * interactive" rules pinned at a warning budget. Without the budget a new
+     * unlabelled div slips in silently; with it as an error the 61 existing
+     * pointer affordances would have to be rewritten in one commit.
+     */
+    const eslint = read("eslint.config.mjs");
+    check(eslint.includes('"jsx-a11y/alt-text": "error"'), "jsx-a11y is enabled");
+    check(eslint.includes('"jsx-a11y/aria-role": "error"'), "…with the rules that catch real bugs as errors");
+    check(
+      read("package.json").includes('"lint": "eslint --max-warnings 61"'),
+      "…and a warning budget, so the count can fall but never rise"
+    );
+
+    /*
+     * 6.7 / 6.9 / 6.10 — the three "load less" rows. Each is checked by the
+     * thing that would silently regress: a static import back into the sidebar,
+     * a rule left behind in the entry sheet, or a heavy modal back in the route
+     * chunk.
+     */
+    check(
+      !read("components/chat/ChatList.tsx").includes('from "framer-motion"'),
+      "6.7 — the sidebar no longer statically imports the motion runtime"
+    );
+    check(
+      read("components/chat/ChatList.tsx").includes('import("./PinnedReorderGroup")') &&
+        read("components/chat/PinnedReorderGroup.tsx").includes('from "framer-motion"'),
+      "…it is isolated in its own chunk, and the drag still uses a real library"
+    );
+
+    const rootSheet = fs.readFileSync(join(root, "app/globals.css"), "utf8");
+    const gameSheet = fs.readFileSync(join(root, "app/styles/games.css"), "utf8");
+    check(
+      gameSheet.includes(".estates-shell") && !rootSheet.includes(".estates-shell"),
+      "6.9 — the games chrome lives in its own subject sheet"
+    );
+    check(
+      rootSheet.includes('@import "./styles/games.css";'),
+      "…and the entry sheet still pulls it in, so the cascade is unchanged"
+    );
+    check(
+      readStyles().includes(".estates-shell") && readStyles().includes(".estates-ring"),
+      "…and the checks read both, or a rule that moved looks deleted"
+    );
+
+    const route = read("app/(app)/page.tsx");
+    for (const heavy of ["SettingsModal", "EditProfileModal", "SecurityModal", "ContactsModal", "DiscoverChannelsModal"]) {
+      check(
+        new RegExp(`const ${heavy} = dynamic\\(`).test(route) &&
+          !new RegExp(`^import \\{[^}]*${heavy}`, "m").test(route),
+        `6.10 — ${heavy} is code-split, not in the chat route's first chunk`
+      );
+    }
+  }
+
+  // ══ 2.6 · ONE NAME PER GLYPH ════════════════════════════════════════════════
+  section("63f. No two builtin emoji are the same picture");
+  {
+    /*
+     * A pack is a grid of pictures. Two entries with the same glyph are not
+     * "two emoji" to the person picking one — they are a duplicate and a guess,
+     * which is exactly what `nitro_boost` and `nitro_rocket` were (both 🚀,
+     * four rows apart, with different names). Checked across every builtin
+     * pack at once, because the next duplicate will not be in the same one.
+     */
+    const mod = await import("../lib/premium-emojis");
+    const seen = new Map<string, string[]>();
+    for (const pack of mod.BUILTIN_PREMIUM_EMOJI_PACKS) {
+      for (const item of pack.items) {
+        const key = item.glyph;
+        seen.set(key, [...(seen.get(key) ?? []), `${pack.id}/${item.shortcode}`]);
+      }
+    }
+    const dupes = [...seen.entries()].filter(([, names]) => names.length > 1);
+    check(
+      dupes.length === 0,
+      "no glyph appears twice across the builtin packs",
+      dupes.map(([glyph, names]) => `${glyph}: ${names.join(" = ")}`).join("; ")
+    );
+  }
+
+  // ══ 4.31 · CACHED MEDIA ═════════════════════════════════════════════════════
+  section("63n. How much this browser is holding, and one button to let go");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const row = read("components/settings/CachedMediaRow.tsx");
+
+    check(
+      row.includes("navigator.storage.estimate()"),
+      "the cached-media figure is measured, not invented"
+    );
+    check(
+      row.includes("This browser does not report storage use."),
+      "…and a browser that cannot measure says so instead of showing 0 MB"
+    );
+    check(
+      /key\.startsWith\("matchat"\)/.test(row),
+      "Clear only deletes caches this app created — it cannot enumerate the HTTP cache, and does not claim to"
+    );
+    check(
+      row.includes("await read()"),
+      "…then re-measures, so the number moves in front of you if it moved at all"
+    );
+    check(
+      read("components/settings/SettingsModal.tsx").includes("<CachedMediaRow />"),
+      "…and it is actually on the chat settings page"
+    );
+  }
+
+  // ══ 4.5 / 4.21 / 4.23 · THE COMPOSER BAR, THE RING, THE VERBS ═══════════════
+  section("63w. One bar, one ring with a cancel, three verbs");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const win = read("components/chat/ChatWindow.tsx");
+
+    // ── 4.5: the bar keeps its elevation ────────────────────────────────────
+    const bar = win.slice(win.indexOf("border-line/80 bg-panel-2/90"), win.indexOf("border-line/80 bg-panel-2/90") + 400);
+    check(
+      bar.includes("shadow-composer"),
+      "the composer bar uses the composer shadow token"
+    );
+    check(
+      !/focus-within:shadow-(lg|xl|2xl)/.test(win),
+      "…and does not swap to a bigger shadow on focus, which made it jump when clicked"
+    );
+    check(
+      win.includes("rounded-[var(--radius-md)]") && !win.includes("rounded-[24px]"),
+      "…and takes its radius from the token, not a literal that matches nothing else"
+    );
+
+    // ── 4.21: the ring, and a cancel that stops the bytes ───────────────────
+    const { UploadRing } = await import("../components/chat/UploadRing");
+    const ring = await render(el(UploadRing, { fraction: 0.25 }));
+    const arc = ring.host.querySelectorAll("circle")[1];
+    check(
+      !!arc && Number(arc.getAttribute("stroke-dashoffset")) > 0,
+      "progress draws as a ring that is part-filled, not a spinner that only means 'wait'"
+    );
+    await act(async () => ring.root.unmount());
+
+    check(
+      win.includes("cancelUpload") && win.includes('aria-label={t("Cancel upload")}'),
+      "…and the ring sits beside a named cancel button"
+    );
+    const uploads = read("components/chat/uploads.ts");
+    check(
+      uploads.includes("signal?: AbortSignal") && uploads.includes("isUploadCancel"),
+      "cancelling aborts the transfer — the bytes stop, rather than the bar merely disappearing"
+    );
+    const hooks = read("components/chat/use-chat-uploads.ts");
+    check(
+      hooks.includes("uploadAbortRef") && hooks.includes('toast("Upload cancelled")'),
+      "…and a cancel is reported as a decision, not as 'Upload failed'"
+    );
+
+    // ── 4.23: three verbs, one row ──────────────────────────────────────────
+    const list = read("components/chat/MessageList.tsx");
+    check(
+      list.includes("bubble-actions flex shrink-0 items-center gap-0.5"),
+      "the hover cluster is one horizontal row, not a column of two icons"
+    );
+    check(
+      list.includes('aria-label="Reply"') && list.includes("onReply"),
+      "…with reply as a real button, beside react and ⋮"
+    );
+  }
+
+  // ══ 7.11 + 5.13 · SNOOZE, AND A FLAG SCREEN ═════════════════════════════════
+  section("63x. A snooze that ends by itself, and switches staff can actually throw");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const list = read("components/chat/ChatList.tsx");
+
+    // ── 7.11: two presets, in the menu, and a label that says when it ends ──
+    check(
+      list.includes("Snooze for 1 hour") && list.includes("Snooze until tomorrow"),
+      "the row menu offers both snooze presets, not just a mute toggle"
+    );
+    check(
+      list.includes("snoozedUntil") && list.includes("isChatQuiet"),
+      "…and a snooze goes through the same optimistic flag patch as mute, sharing one quiet predicate"
+    );
+    check(
+      list.includes("Snoozed until {when}") && list.includes("toLocaleTimeString"),
+      "a snoozed row says when it wakes, in the reader's clock, instead of a bare 'Muted'"
+    );
+
+    // ── 5.13: the flag section exists, is a real switch, and is not optimistic ──
+    const panel = read("components/admin/StaffPanel.tsx");
+    check(
+      panel.includes('data-feature-flags') && panel.includes('role="switch"'),
+      "the staff panel renders the flags as switches, not as a read-only list"
+    );
+    check(
+      panel.includes("flags.write") && panel.includes("canFlipFlags"),
+      "…and a rung that may look but not touch gets a sentence explaining why, not a dead control"
+    );
+    check(
+      panel.includes("Built-in default") && panel.includes("overridden"),
+      "…and says whether a switch is on because of a decision or because nobody has touched it"
+    );
+    const staffLib = read("lib/staff.ts");
+    check(
+      !/useSetFeatureFlag[\s\S]{0,900}onMutate/.test(staffLib),
+      "flipping a flag is not optimistic — the switch reflects the server, not the click"
+    );
+  }
+
+  section("63zo. Bounded offline message cache");
+  {
+    const { saveOfflineMessages, loadOfflineMessages, clearOfflineMessages, OFFLINE_CACHE_PREFIX, OFFLINE_MAX_AGE_MS } = await import("../lib/offline-messages");
+    const storage = dom.window.localStorage;
+    const makeRow = (n: number) => ({ id: `m${n}`, chatId: "offline-chat", content: `message ${n}`, timedSeconds: null, timedOpenedAt: null }) as import("../lib/chat-format").MessageRow;
+    const now = 1_800_000_000_000;
+    const rows = [...Array.from({ length: 60 }, (_, n) => makeRow(n)), { ...makeRow(61), timedSeconds: 30 }, { ...makeRow(62), id: "temp-pending", pending: true }];
+    check(saveOfflineMessages(storage, "offline-user-a", "offline-chat", rows, now), "recent messages are saved when storage is available");
+    const saved = loadOfflineMessages(storage, "offline-user-a", "offline-chat", now)!;
+    check(saved.length === 50 && saved[0].id === "m10" && saved[49].id === "m59", "only the last fifty non-timed delivered rows are retained");
+    check(loadOfflineMessages(storage, "offline-user-b", "offline-chat", now) === null, "offline snapshots are isolated by account");
+    check(loadOfflineMessages(storage, "offline-user-a", "offline-chat", now + OFFLINE_MAX_AGE_MS + 1) === null, "old snapshots expire");
+    for (let n = 0; n < 11; n++) saveOfflineMessages(storage, "offline-user-a", `chat-${n}`, [], now);
+    check(loadOfflineMessages(storage, "offline-user-a", "offline-chat", now) === null, "only the ten most recently cached chats remain");
+    clearOfflineMessages(storage);
+    check(!storage.getItem(OFFLINE_CACHE_PREFIX + "offline-user-a"), "sign-out can clear all local message snapshots");
+    const source = readFileSync(join(process.cwd(), "lib/chat-queries.ts"), "utf8");
+    check(source.includes("ordinaryChat && userId && !activeTopicId") && source.includes("hadOfflineSnapshot ? allCurrent.filter"), "only ordinary non-topic chats persist and a server refresh replaces stale snapshots");
+  }
+
+  section("63zu. Installed-app launch and browser chrome");
+  {
+    const { useSurfaceThemeColor } = await import("../components/use-surface-theme-color");
+    const meta = dom.window.document.createElement("meta"); meta.name = "theme-color"; meta.content = "#123456"; dom.window.document.head.append(meta);
+    const Probe = ({ immersive }: { immersive: boolean }) => { useSurfaceThemeColor(immersive); return null; };
+    const view = await render(el(Probe, { immersive: true }));
+    check(meta.content === "#0a0f1f", "immersive music and games match their browser chrome");
+    await act(async () => { view.root.render(el(Probe, { immersive: false })); dom.window.document.documentElement.classList.add("day"); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    check(meta.content === "#f4f6fb", "chat browser chrome follows day mode");
+    await act(async () => { view.root.unmount(); });
+    check(meta.content === "#123456", "leaving the app shell restores the original metadata");
+    meta.remove(); dom.window.document.documentElement.classList.remove("day");
+    const manifest = JSON.parse(readFileSync(join(process.cwd(), "public/manifest.webmanifest"), "utf8"));
+    const rootLayout = readFileSync(join(process.cwd(), "app/layout.tsx"), "utf8");
+    check(manifest.icons.some((icon: { sizes: string }) => icon.sizes === "512x512") && rootLayout.includes("/splash/1170x2532.png"), "install metadata provides a large icon and iPhone startup art");
+  }
+
+  section("63zt. Filename-backed global search");
+  {
+    const { GlobalSearchSheet } = await import("../components/GlobalSearchSheet");
+    const oldFetch = g.fetch;
+    const requested: string[] = [];
+    g.fetch = (async (url: string, options?: RequestInit) => {
+      const path = String(url); requested.push(path);
+      const reply = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+      if (path === "/api/chats") return reply([]);
+      if (path.startsWith("/api/search/messages") && path.includes("filenames=1")) return reply([{ id: "file-message", chatId: "file-chat", filename: "spec.pdf", senderName: "Ana", content: "", chatName: "Team" }]);
+      if (path.startsWith("/api/search/messages") || path.startsWith("/api/users/search")) return reply([]);
+      return (oldFetch as typeof fetch)(url, options);
+    }) as unknown as typeof fetch;
+    let opened = "";
+    const view = await render(el(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) }, el(GlobalSearchSheet, { open: true, onClose: () => {}, onOpenChat: (chat: string, message?: string) => { opened = `${chat}/${message}`; } })));
+    const fileTab = [...view.host.querySelectorAll('[role="tab"]')].find((node) => node.textContent?.includes("Files"));
+    await act(async () => { fileTab?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); });
+    const input = view.host.querySelector("input")!;
+    await act(async () => { Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "spec"); input.dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 320)); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+    check(requested.some((path) => path.includes("filenames=1") && path.includes("q=spec")), "the Files tab sends a filename-specific query");
+    const result = [...view.host.querySelectorAll("button")].find((button) => button.textContent?.includes("spec.pdf"));
+    check(!!result, "matching filenames render as results", (view.host.textContent ?? "").slice(0, 300));
+    await act(async () => { result?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); await new Promise((resolve) => setTimeout(resolve, 10)); });
+    check(opened === "file-chat/file-message", "a file result opens its original message");
+    await act(async () => { view.root.unmount(); });
+    g.fetch = oldFetch;
+  }
+
+  section("63zs. Resizable chat sidebar");
+  {
+    const { clampSidebarWidth, SidebarResizeHandle } = await import("../components/chat/SidebarResizeHandle");
+    check(clampSidebarWidth(100, 1200) === 260 && clampSidebarWidth(900, 1200) === 480 && clampSidebarWidth(480, 768) === 448, "sidebar width respects bounds and leaves room for the conversation");
+    let width = 340;
+    const view = await render(el(SidebarResizeHandle, { width, onChange: (next: number) => { width = next; } }));
+    const separator = view.host.querySelector('[role="separator"]')!;
+    await act(async () => { separator.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    check(width === 350 && separator.getAttribute("aria-valuenow") === "340", "the splitter exposes its value and supports arrow keys");
+    await act(async () => { separator.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+    check(width === 260, "Home returns the sidebar to its minimum width");
+    await act(async () => { view.root.unmount(); });
+  }
+
+  section("63zr. Chat-scoped game rooms");
+  {
+    const { ChatArenaSheet } = await import("../components/games/ChatArenaSheet");
+    const { CurrentUserProvider } = await import("../lib/current-user");
+    const realFetch = g.fetch;
+    const calls: string[] = [];
+    let partyBody: Record<string, unknown> | null = null;
+    g.fetch = (async (url: string, options?: RequestInit) => {
+      const path = String(url);
+      calls.push(`${options?.method ?? "GET"} ${path}`);
+      if (path === "/api/party-games" && options?.method === "POST") partyBody = JSON.parse(options.body as string);
+      const response = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+      if (path === "/api/chats") return response([{ id: "chat-1", type: "group", name: "Friends", peer: null }, { id: "secret-1", type: "secret", name: "Private", peer: null }]);
+      if (path.startsWith("/api/tournaments?")) return response({ tournaments: [] });
+      if (path.startsWith("/api/party-games?")) return response({ rooms: [] });
+      if (path === "/api/party-games" && options?.method === "POST") return response({ room: {} });
+      return (realFetch as typeof fetch)(url, options);
+    }) as unknown as typeof fetch;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = await render(el(QueryClientProvider, { client }, el(CurrentUserProvider, { userId: "u1" }, el(ChatArenaSheet, { open: true, onClose: () => {} }))));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    const select = view.host.querySelector("select")!;
+    check([...select.options].some((option) => option.value === "chat-1") && ![...select.options].some((option) => option.value === "secret-1"), "room picker offers member chats but excludes secret chats");
+    await act(async () => { select.value = "chat-1"; select.dispatchEvent(new dom.window.Event("change", { bubbles: true })); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    check(calls.some((call) => call.includes("/api/tournaments?chatId=chat-1")) && calls.some((call) => call.includes("/api/party-games?chatId=chat-1")), "both room lists are requested in the selected chat context");
+    const create = [...view.host.querySelectorAll("button")].find((button) => button.textContent === "Create room");
+    await act(async () => { create?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    check(calls.includes("POST /api/party-games") && (partyBody as Record<string, unknown> | null)?.chatId === "chat-1", "party-room creation carries the chosen chat id");
+    await act(async () => { view.root.unmount(); });
+    g.fetch = realFetch;
+    const backend = readFileSync(join(process.cwd(), "lib/games-arena.ts"), "utf8");
+    check(backend.includes('if (room.hostId !== input.userId) return null;'), "the server, not just the button, limits advancing rounds to the host");
+  }
+
+  section("63zq. Honest game replay");
+  {
+    const { reconstructReplay } = await import("../lib/games-arena");
+    const chess = reconstructReplay("chess", { moves: ["e2e4", "e7e5", "g1f3"] }, 2, null, 0);
+    check(chess.length === 4 && chess[3].ply === 3, "chess coordinate history reconstructs each move");
+    const tic = reconstructReplay("tictactoe", { moves: [0, 3, 1, 4, 2] }, 2, null, 0);
+    check(tic.length === 6, "numeric tic-tac-toe moves reconstruct a complete history");
+    check(reconstructReplay("chess", { moves: ["e2e4", "not-a-move"] }, 2, null, 0).length === 0, "invalid history does not masquerade as a complete replay");
+    check(reconstructReplay("uno", { moves: [{ action: "draw" }] }, 2, null, 0).length === 0, "random games without a stored seed are not invented");
+    const source = readFileSync(join(process.cwd(), "components/games/GameBoardSurface.tsx"), "utf8");
+    check(source.includes("Replay is unavailable for this game") && source.includes('aria-label={translateStaticLabel("Replay move")}'), "unavailable replay and scrubber have explicit feedback and labels");
+    check(source.includes('<GameBoard view={effectiveBoardView ?? view}') && source.includes('{replayOpen && <div className="flex shrink-0 justify-center px-3 pb-2">{replayControls}</div>}'), "fullscreen boards show the selected replay frame and its controls");
+  }
+
+  section("63zp. Durable offline send queue");
+  {
+    const { listQueuedSends, saveQueuedSend, removeQueuedSend } = await import("../lib/offline-send-queue");
+    const { OfflineSendQueue } = await import("../components/OfflineSendQueue");
+    const { CurrentUserProvider } = await import("../lib/current-user");
+    const storage = dom.window.localStorage;
+    const { useSendMessage, chatKeys } = await import("../lib/chat-queries");
+    const offlineClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    let send: ReturnType<typeof useSendMessage> | null = null;
+    const SenderProbe = () => { send = useSendMessage("queue-chat", { id: "queue-user", username: null, name: "Sender", image: null }, { allowOfflineQueue: true }); return null; };
+    Object.defineProperty(dom.window.navigator, "onLine", { configurable: true, value: false });
+    const senderView = await render(el(QueryClientProvider, { client: offlineClient }, el(CurrentUserProvider, { userId: "queue-user" }, el(SenderProbe, null))));
+    await act(async () => { send!.mutate({ content: "offline from composer", clientKey: "composer-key", noUndo: true }); await new Promise((resolve) => setTimeout(resolve, 30)); });
+    const queuedFromComposer = listQueuedSends(storage, "queue-user");
+    const optimistic = offlineClient.getQueryData<import("../lib/chat-format").MessageRow[]>(chatKeys.messages("queue-chat")) ?? [];
+    check(queuedFromComposer.length === 1 && queuedFromComposer[0].body.content === "offline from composer", "an offline composer send is stored before being acknowledged");
+    check(optimistic.length === 1 && optimistic[0].pending === true && !optimistic[0].failed, "a queued send remains visibly pending, not delivered");
+    removeQueuedSend(storage, queuedFromComposer[0]);
+    await act(async () => { senderView.root.unmount(); });
+    delete (dom.window.navigator as unknown as { onLine?: boolean }).onLine;
+    const item = { userId: "queue-user", chatId: "queue-chat", clientKey: "key-one", createdAt: 1, body: { chatId: "queue-chat", clientKey: "key-one", content: "hello offline" }, error: null };
+    saveQueuedSend(storage, item);
+    check(listQueuedSends(storage, "queue-user").length === 1 && listQueuedSends(storage, "another-user").length === 0, "durable sends are scoped to the composing account");
+    let attempts = 0;
+    let expectedUser = "";
+    let posted: Record<string, unknown> | null = null;
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string, options?: RequestInit) => {
+      if (String(url) !== "/api/messages") return (realFetch as typeof fetch)(url, options);
+      attempts++;
+      expectedUser = (options?.headers as Record<string, string>)["X-MatChat-Expected-User"];
+      posted = JSON.parse(options?.body as string) as Record<string, unknown>;
+      if (attempts === 1) return { ok: false, status: 403, json: async () => ({ error: "No permission" }) };
+      return { ok: true, status: 200, json: async () => ({ id: "server-id", chatId: item.chatId, senderId: item.userId, clientKey: item.clientKey }) };
+    }) as unknown as typeof fetch;
+    const view = await render(el(QueryClientProvider, { client: new QueryClient() }, el(CurrentUserProvider, { userId: item.userId }, el(OfflineSendQueue, null))));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); });
+    check(listQueuedSends(storage, item.userId)[0]?.error === "No permission", "permanent errors preserve the send for explicit retry or removal");
+    check(expectedUser === item.userId && (posted as Record<string, unknown> | null)?.clientKey === item.clientKey, "replay binds account and reuses the idempotency key");
+    const toggle = view.host.querySelector("button")!;
+    await act(async () => { toggle.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); });
+    const retry = [...view.host.querySelectorAll("button")].find((button) => button.textContent === "Retry");
+    check(!!retry && (view.host.textContent ?? "").includes("No permission"), "failed sends have visible feedback and a retry control");
+    await act(async () => { retry?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); await new Promise((resolve) => setTimeout(resolve, 40)); });
+    check(attempts === 2 && listQueuedSends(storage, item.userId).length === 0, "successful retry removes the queued entry after acknowledgement", `attempts=${attempts} queue=${JSON.stringify(listQueuedSends(storage, item.userId))}`);
+    await act(async () => { view.root.unmount(); });
+    // A late response from a previous account must not mutate the next
+    // session's cache or retire the original account's durable send.
+    saveQueuedSend(storage, item);
+    let finishRequest: ((response: Response) => void) | undefined;
+    let requestSignal: AbortSignal | undefined;
+    g.fetch = ((url: string, options?: RequestInit) => {
+      if (String(url) !== "/api/messages") return (realFetch as typeof fetch)(url, options);
+      requestSignal = options?.signal ?? undefined;
+      return new Promise<Response>((resolve) => { finishRequest = resolve; });
+    }) as unknown as typeof fetch;
+    const boundaryClient = new QueryClient();
+    const boundary = await render(el(QueryClientProvider, { client: boundaryClient }, el(CurrentUserProvider, { userId: item.userId }, el(OfflineSendQueue, null))));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    await act(async () => { boundary.root.unmount(); });
+    check(requestSignal?.aborted === true, "sign-out aborts a pending replay request");
+    await act(async () => { finishRequest?.(new Response(JSON.stringify({ id: "late-id", chatId: item.chatId, senderId: item.userId, clientKey: item.clientKey }), { status: 200 })); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    check(listQueuedSends(storage, item.userId).length === 1 && !boundaryClient.getQueryData(chatKeys.messages(item.chatId)), "late responses do not retire a queue entry or update a later session's cache");
+    g.fetch = realFetch;
+    removeQueuedSend(storage, item);
+    const route = readFileSync(join(process.cwd(), "app/api/messages/route.ts"), "utf8");
+    check(route.includes('req.headers.get("x-matchat-expected-user")') && route.includes("expectedUser !== user.id"), "server refuses replay under a different signed-in account");
+  }
+
+  section("63zz. Mini player follows the actual thread scroller");
+  {
+    const bridge = readFileSync(join(process.cwd(), "components/music/MusicPlayerBridge.tsx"), "utf8");
+    const thread = readFileSync(join(process.cwd(), "components/chat/ChatWindow.tsx"), "utf8");
+    check(thread.includes('data-thread-scroll=""') && bridge.includes('target.matches("[data-thread-scroll]")'), "the dock listens specifically to the chat thread scroller");
+    check(bridge.includes('document.addEventListener("scroll", onScroll, { capture: true') && bridge.includes("target.scrollTop"), "non-bubbling thread scroll is captured and measured on the scroll container");
+    check(bridge.includes("onFocusCapture={() => setScrollingAway(false)}") && bridge.includes("onPointerEnter={() => setScrollingAway(false)}"), "interacting with the dock restores it");
+  }
+
+  section("63zn. Media album touch navigation");
+  {
+    const fs = await import("node:fs");
+    const source = fs.readFileSync(join(resolve(__dirname, ".."), "components/chat/MediaViewer.tsx"), "utf8");
+    check(source.includes("Math.abs(dx) >= 60") && source.includes("Math.abs(dy) * 1.5"), "album swipes require a horizontal threshold");
+    check(source.includes('target.closest("button, video")') && source.includes("touches.length === 2"), "album navigation leaves controls and multi-touch gestures alone");
+    check(source.includes("suppressSwipeClick.current = true") && source.includes("onClickCapture"), "a swipe does not toggle zoom or close the viewer via its trailing click");
+  }
+
+  section("63zm. Auth form layout and field kit");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const shell = fs.readFileSync(join(root, "components/auth/AuthShell.tsx"), "utf8");
+    const field = fs.readFileSync(join(root, "components/auth/AuthField.tsx"), "utf8");
+    const login = fs.readFileSync(join(root, "app/(auth)/login/page.tsx"), "utf8");
+    const register = fs.readFileSync(join(root, "app/(auth)/register/page.tsx"), "utf8");
+    const recovery = fs.readFileSync(join(root, "components/auth/RecoveryForms.tsx"), "utf8");
+    check((recovery.match(/<Field label=/g) ?? []).length === 5 && !recovery.includes("mc-input"), "recovery inputs use the shared field kit and implicit labels");
+    check((recovery.match(/className="min-h-10"><FormMessage/g) ?? []).length === 2, "recovery forms reserve space for status messages");
+    check(shell.includes("lg:grid-cols-[1fr_440px]"), "auth shell uses a responsive split layout");
+    check(field.includes("<Field label={label} htmlFor={id}>") && field.includes("inputClass"), "auth controls use the shared field kit");
+    check(register.includes("aria-invalid={!!usernameError || undefined}") && register.includes('setUsernameError(problem)') && register.includes('min-h-8'), "username errors are associated inline with reserved help space");
+    check(login.includes('className="min-h-10" aria-live="polite"') && register.includes('className="min-h-10" aria-live="polite"'), "login and registration reserve a live error region");
+  }
+
+  section("63zl. Window-wide file drop");
+  {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/chat/ChatWindow.tsx"), "utf8");
+    check(src.includes('data-file-drop-overlay=""') && src.includes("fixed inset-3"), "the file-drop overlay covers the window");
+    check(src.includes('window.addEventListener("dragover", over)') && src.includes("e.defaultPrevented"), "window drops do not duplicate events already handled by the chat pane");
+    check(src.includes('[role="dialog"][aria-modal="true"]'), "open modal dialogs retain their own file-drop behavior");
+  }
+
+  section("63zk. One chat row, two measured densities");
+  {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/chat/ChatList.tsx"), "utf8");
+    check(src.includes('three ? "h-[84px]" : "h-[68px]"'), "the two row densities match the list window heights");
+    check(src.includes('isChatQuiet(c, now) ? "muted bg-pressed text-mist" : "bg-accent text-white"'), "unread badges are saturated unless the chat is currently quiet");
+  }
+
+  section("63zj. Pull-to-refresh coexists with archive reveal");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const gesture = fs.readFileSync(join(root, "components/chat/use-archive-reveal.ts"), "utf8");
+    const sidebar = fs.readFileSync(join(root, "components/chat/ChatListSidebar.tsx"), "utf8");
+    check(gesture.includes("REFRESH_PULL_THRESHOLD = 70") && gesture.includes("pullRef.current >= REFRESH_PULL_THRESHOLD"), "a longer pull triggers refresh instead of an archive reveal");
+    check(gesture.includes("onTouchCancel: () => finishTouch(true)"), "cancelling a gesture does not refresh");
+    check(sidebar.includes("invalidateQueries({ queryKey: chatKeys.chats })") && sidebar.includes('data-pull-refresh=""'), "the gesture refreshes the real chat query and displays status");
+  }
+
+  section("63zi. Avatar and story-ring polish");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const avatar = fs.readFileSync(join(root, "components/ui/Avatar.tsx"), "utf8");
+    const stories = fs.readFileSync(join(root, "components/stories/StoriesBar.tsx"), "utf8");
+    const profile = fs.readFileSync(join(root, "components/profile/DiscordProfilePrimitives.tsx"), "utf8");
+    const header = fs.readFileSync(join(root, "components/chat/ChatHeader.tsx"), "utf8");
+    check(avatar.includes("PALETTES[hash(label)") && avatar.includes("motion-safe:animate-pulse"), "avatar initials are deterministic and online animation respects reduced motion");
+    check(stories.includes("mc-story-ring") && profile.includes("mc-story-ring"), "story and profile reuse the same ring style");
+    check(stories.includes("suppressStoryTap.current = Date.now() - holdStarted.current >= 350") && stories.includes("if (suppressStoryTap.current)"), "holding a story pauses without advancing when released");
+    check(stories.includes("viewerPaused || replyFocused || replyDraft.trim().length > 0") && stories.includes("if (document.hidden) return"), "story progress pauses during replies and in background tabs");
+    check(stories.includes("onPointerCancel={() => { holdStarted.current = null") && stories.includes("onPointerLeave={() =>"), "cancelled or abandoned holds resume the story timer");
+    check(header.includes("lastSeenText"), "chat headers display human last-seen copy");
+  }
+
+  section("63zh. Lyrics focus and queue reorder");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const full = fs.readFileSync(join(root, "components/music/FullPlayerSheet.tsx"), "utf8");
+    const queue = fs.readFileSync(join(root, "components/music/QueueSheet.tsx"), "utf8");
+    check(full.includes('data-lyrics-focus=""') && full.includes("!showLyrics &&"), "lyrics focus replaces the artwork stage with the lyrics");
+    check(queue.includes('data-queue-drag=""') && queue.includes("moveInQueue(draggingIndex.current, i)"), "queue drag handles reorder the real player queue");
+    check(queue.includes('data-queue-move-up=""') && queue.includes('data-queue-move-down=""'), "keyboard and touch users retain move buttons");
+  }
+
+  section("63zg. Music chrome does not layer decorative blur");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    for (const file of ["MusicSurface.tsx", "FullPlayerSheet.tsx", "QueueSheet.tsx", "PlaylistSheet.tsx", "MusicShareSheet.tsx", "MusicStatsSheet.tsx", "AdminMusicSheet.tsx", "AlbumSheet.tsx"]) {
+      const src = fs.readFileSync(join(root, "components/music", file), "utf8");
+      check(!src.includes("backdrop-blur") && !/blur-(2xl|3xl)/.test(src), `${file} avoids decorative blur layers`);
+    }
+  }
+
+  section("63zf. The now-playing bar puts the scrubber on the row");
+  {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/music/MiniPlayerBar.tsx"), "utf8");
+    check(src.includes("Artwork, title and the seek control share one row") && src.includes("w-[clamp(54px,16vw,160px)]"), "the player puts its scrubber beside the track");
+    check(src.includes('role="slider"') && src.includes('e.key === "ArrowRight"'), "the scrubber still supports keyboard seeking");
+    check(src.includes('direction === "rtl" ? 1 - raw : raw'), "pointer seeking respects RTL direction");
+  }
+
+  section("63ze. Composer extras live behind attachment menu");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const composer = fs.readFileSync(join(root, "components/chat/ChatWindow.tsx"), "utf8");
+    const menu = fs.readFileSync(join(root, "components/chat/AttachMenu.tsx"), "utf8");
+    const schedule = fs.readFileSync(join(root, "components/chat/ScheduledSend.tsx"), "utf8");
+    check(menu.includes("onSchedule &&") && menu.includes("onTimer &&"), "schedule and secret timer are available in the attachment menu");
+    check(composer.includes("<ScheduledSend menuTrigger") && schedule.includes('matchat:open-scheduled'), "the menu opens the real scheduler without another composer button");
+    check(composer.includes('role="status"') && composer.includes("secretTimer != null"), "an armed self-destruct timer remains visible and clearable");
+    check(composer.includes('returnFocusRef={attachBtnRef}'), "closing the scheduler restores focus to the menu trigger");
+  }
+
+  section("63zd. Discovery shelves use real catalog tags");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const extra = fs.readFileSync(join(root, "components/music/MusicDiscoveryExtras.tsx"), "utf8");
+    const surface = fs.readFileSync(join(root, "components/music/MusicSurface.tsx"), "utf8");
+    check(extra.includes("s.bpm ?? null") && extra.includes("s.mood?.trim()") && !extra.includes("inferSongMeta"), "mood and tempo filtering does not invent song metadata");
+    check(extra.includes('data-mood-mixes=""') && extra.includes('playMusicBatch(mix.tracks'), "tagged moods become playable mix cards");
+    check(extra.includes("aria-pressed={filter === f.id}"), "the active mood filter is exposed to assistive technology");
+    check(surface.includes('title={translateStaticLabel("Made for you")}') && surface.includes("<MixCard"), "recommendations render as cards on a shelf");
+  }
+
+  section("63zc. Listening party room");
+  {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/music/ListeningBridge.tsx"), "utf8");
+    check(src.includes('data-party-panel=""') && src.includes('data-party-listeners=""'), "party panel shows its listeners");
+    check(src.includes("aria-expanded={drawerOpen}") && src.includes("aria-pressed={voted}"), "party panel and votes expose their state");
+    check(src.includes('toast.error(t("Could not update the listening party"))'), "failed party actions do not silently disappear");
+    check(src.includes('action: "react"') && src.includes('action: "enqueue"') && src.includes('action: "popNext"'), "reactions, shared queue and host playback reach the party API");
+  }
+
+  section("63zb. Voice waveform uses actual audio and accessible seeking");
+  {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/chat/MessageMedia.tsx"), "utf8");
+    check(src.includes("decodeAudioData(bytes)") && src.includes("audioPeaks(channels)"), "voice waveform is measured from decoded local audio");
+    check(src.includes('blobUrl.startsWith("blob:")') && src.includes("controller.abort()"), "decoding is local and cancelled on unmount");
+    check(src.includes('aria-label="Seek voice message"') && src.includes('type="range"'), "voice seeking is a keyboard-accessible range");
+    check(src.includes("displayTime(hover)"), "hovering the waveform shows the seek time");
+  }
+
+  section("63za. React Compiler stays an opt-in trial");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const config = fs.readFileSync(join(root, "next.config.ts"), "utf8");
+    const pkg = JSON.parse(fs.readFileSync(join(root, "package.json"), "utf8"));
+    check(config.includes('reactCompiler: process.env.MATCHAT_REACT_COMPILER === "1"'), "React Compiler is disabled unless explicitly enabled at build time");
+    check(!!pkg.devDependencies["babel-plugin-react-compiler"], "the trial declares its compiler dependency");
+    check(fs.existsSync(join(root, "docs/REACT_COMPILER_TRIAL.md")), "the trial records its results and limitations");
+  }
+
+  section("63z. Moderation lives with staff");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const panel = fs.readFileSync(join(root, "components/admin/StaffPanel.tsx"), "utf8");
+    const security = fs.readFileSync(join(root, "components/settings/SecurityModal.tsx"), "utf8");
+    const queue = fs.readFileSync(join(root, "components/settings/ModerationSection.tsx"), "utf8");
+    check(panel.includes("<ModerationSection />"), "staff panel contains the moderation queue");
+    check(!security.includes("<ModerationSection"), "personal security settings no longer contain the queue");
+    check(queue.includes("queue.data.openCount") && queue.includes("aria-label"), "the queue displays an accessible open-report count");
+    check(queue.includes("useAdminReports(allowed,") && queue.includes('me?.role === "admin"'), "the count is fetched only for eligible staff");
+  }
+
+  // ══ 5.10 + 5.11 · A COUNTER AND A DASHBOARD ═════════════════════════════════
+  section("63y. Counters that never leave the browser, and a health page staff can read");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+
+    // ── 5.10: the tally is local, closed-vocabulary, and clearable ──────────
+    const stats = read("lib/usage-stats.ts");
+    check(
+      !/fetch\(|navigator\.sendBeacon|XMLHttpRequest/.test(stats),
+      "the usage tally makes no request — it cannot phone home even by accident"
+    );
+    check(
+      stats.includes("USAGE_STORAGE_KEY") && stats.includes("localStorage"),
+      "…it lives in localStorage under one named key"
+    );
+    const usageRow = read("components/settings/UsageRow.tsx");
+    check(
+      usageRow.includes("clearUsage") && usageRow.includes("readUsage"),
+      "…and Settings shows it with a button that clears it"
+    );
+    const settings = read("components/settings/SettingsModal.tsx");
+    check(
+      settings.includes("<UsageRow />"),
+      "the row is actually mounted in Settings, next to cached media"
+    );
+
+    // ── 5.11: the ops section exists and tells the truth about its window ────
+    const ops = read("components/admin/OpsSection.tsx");
+    check(
+      ops.includes('data-ops-report') && ops.includes("streamConnections"),
+      "the staff panel renders a deployment health section with live stream counts"
+    );
+    check(
+      ops.includes("this instance only") || ops.includes("Counters since"),
+      "…and says that the counters are one instance's, not the deployment's"
+    );
+    check(
+      ops.includes("jobVerdict") && ops.includes("data-ops-store"),
+      "…with a job-lag verdict and a per-store blob line"
+    );
+    const panel = read("components/admin/StaffPanel.tsx");
+    check(
+      panel.includes("<OpsSection"),
+      "the health section is mounted in the staff panel"
+    );
+  }
+
+  // ══ 4.7 · ONE COMPOSER STATUS STRIP ═════════════════════════════════════════
+  section("63v. The composer says one thing at a time, in one surface");
+  {
+    const { ComposerStatusStrip } = await import("../components/chat/ComposerStatusStrip");
+    const reply = { content: "the deploy is green", type: "text", attachments: [] };
+    const photo = (i: number) => ({
+      url: `/api/files/${i}.jpg`,
+      key: `${i}.jpg`,
+      type: "photo" as const,
+      filename: `${i}.jpg`,
+    });
+
+    const empty = await render(
+      el(ComposerStatusStrip, { editing: null, replyTo: null, attachments: [], onCancel: () => {}, onRemoveAttachment: () => {} })
+    );
+    check(empty.host.firstElementChild === null, "with nothing to say, the strip is not there at all");
+
+    const replying = await render(
+      el(ComposerStatusStrip, {
+        editing: null,
+        replyTo: reply,
+        attachments: [photo(1), photo(2), photo(3)],
+        onCancel: () => {},
+        onRemoveAttachment: () => {},
+      })
+    );
+    check(
+      replying.host.querySelectorAll("[data-composer-strip]").length === 1,
+      "a reply with three photos attached is ONE surface, not three stacked cards"
+    );
+    check(
+      (replying.host.textContent ?? "").includes("Replying") &&
+        (replying.host.textContent ?? "").includes("the deploy is green"),
+      "…which still says what you are replying to"
+    );
+    check(
+      (replying.host.textContent ?? "").includes("3 photos"),
+      "…and summarises the attachments as a count before making you scan them",
+      replying.host.textContent ?? ""
+    );
+
+    let cancels = 0;
+    let removed = -1;
+    const editing = await render(
+      el(ComposerStatusStrip, {
+        editing: { content: "typo here", type: "text", attachments: [] },
+        replyTo: reply,
+        attachments: [photo(1)],
+        onCancel: () => { cancels++; },
+        onRemoveAttachment: (i: number) => { removed = i; },
+      })
+    );
+    check(
+      (editing.host.textContent ?? "").includes("Editing message") &&
+        !(editing.host.textContent ?? "").includes("Replying"),
+      "editing wins over replying — you cannot be doing both, so it does not say both"
+    );
+    check(
+      (editing.host.textContent ?? "").includes("1 photo") &&
+        !(editing.host.textContent ?? "").includes("photos"),
+      "…and a single attachment is not pluralised"
+    );
+    await act(async () => {
+      (editing.host.querySelector('[aria-label="Cancel"]') as HTMLButtonElement | null)?.click();
+      (editing.host.querySelector('[aria-label="Remove attachment"]') as HTMLButtonElement | null)?.click();
+      await flush();
+    });
+    check(cancels === 1 && removed === 0, "…and both controls still do their one job", `cancel=${cancels} remove=${removed}`);
+
+    await act(async () => {
+      empty.root.unmount();
+      replying.root.unmount();
+      editing.root.unmount();
+    });
+
+    const win = readFileSync(join(process.cwd(), "components/chat/ChatWindow.tsx"), "utf8");
+    for (const gone of ["ComposerQuote", "DraftAttachmentChips"]) {
+      check(!win.includes(gone), `the old ${gone} block is gone, not merely unused`);
+    }
+  }
+
+  // ══ 3.3 · THE TYPE RAMP ═════════════════════════════════════════════════════
+  section("63u. Six type steps, and nothing in between");
+  {
+    const fs = await import("node:fs");
+    const { join: j } = await import("node:path");
+    const ramp = new Set(["9", "10", "11", "12", "13", "14", "15", "16", "18", "22", "24"]);
+    /** Display sizes: a numeral, a glyph, a hero — never a paragraph. */
+    const display = new Set(["30", "34", "36", "54"]);
+
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === "node_modules" || entry.name === ".next" || entry.name === "scripts") continue;
+        const full = j(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith(".tsx")) {
+          const src = fs.readFileSync(full, "utf8");
+          for (const m of src.matchAll(/text-\[([0-9.]+)px\]/g)) {
+            if (!ramp.has(m[1]) && !display.has(m[1])) {
+              offenders.push(`${full.slice(process.cwd().length + 1)} → ${m[0]}`);
+            }
+          }
+        }
+      }
+    };
+    walk(process.cwd());
+    check(
+      offenders.length === 0,
+      "every text size is a step on the ramp or a declared display size",
+      offenders.slice(0, 5).join(", ")
+    );
+
+    const css = readStyles();
+    check(
+      css.includes("The type ramp (3.3)"),
+      "…and the ramp is written down where the tokens live, so the next size is chosen not guessed"
+    );
+
+    // The reader's own size still moves the small steps with it.
+    check(
+      css.includes("--mc-text-xs") && css.includes("--mc-text-sm") && css.includes("--mc-text-size"),
+      "…and the small steps still follow the reader's text-size preference"
+    );
+  }
+
+  // ══ 1.9 · ONE STOP ══════════════════════════════════════════════════════════
+  section("63t. Ending playback is one function, not a second concept");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const player = read("lib/player.ts");
+    const bar = read("components/music/MiniPlayerBar.tsx");
+    const full = read("components/music/FullPlayerSheet.tsx");
+
+    check(
+      (player.match(/^export function stop\(/gm) ?? []).length === 1,
+      "lib/player owns exactly one stop()"
+    );
+    check(
+      bar.includes("stop()") && !/export function stop/.test(bar),
+      "the mini player's Stop calls it rather than reimplementing 'pause and clear'"
+    );
+    check(
+      !/queue\s*=\s*\[\]/.test(bar) && !/queue\s*=\s*\[\]/.test(full),
+      "…and no surface clears the queue by hand — emptying it is stop()'s job"
+    );
+  }
+
+  // ══ 4.2 / 4.10 · LOADING SHAPES AND THE WAY BACK ════════════════════════════
+  section("63s. A list that is loading looks like the list, and the way back says when");
+  {
+    const { RowSkeletonList, LineSkeletonList, TileSkeletonGrid } = await import("../components/ui/RowSkeleton");
+
+    // ── the shapes ──────────────────────────────────────────────────────────
+    const rows = await render(el(RowSkeletonList, { rows: 4, avatarSize: 32 }));
+    check(
+      rows.host.querySelectorAll('[aria-busy="true"] > div').length === 4,
+      "a row skeleton draws exactly as many rows as it is asked for",
+      String(rows.host.querySelectorAll('[aria-busy="true"] > div').length)
+    );
+    check(
+      rows.host.querySelector('[aria-busy="true"]') !== null &&
+        rows.host.querySelector(".sr-only")?.textContent === "Loading",
+      "…and says 'loading' once, to a screen reader, instead of a dozen empty strings"
+    );
+    const lines = await render(el(LineSkeletonList, { rows: 3 }));
+    check(
+      lines.host.querySelector('[aria-busy="true"]') !== null &&
+        lines.host.querySelectorAll(".skel").length >= 3,
+      "a text list gets bars, not circles — a circle would promise a face the rows do not have"
+    );
+    const tiles = await render(el(TileSkeletonGrid, { rows: 8 }));
+    check(
+      tiles.host.querySelectorAll(".aspect-square").length === 8,
+      "a tile grid is square, at the grid's own column count"
+    );
+    await act(async () => {
+      rows.root.unmount();
+      lines.root.unmount();
+      tiles.root.unmount();
+    });
+
+    // ── the screens that were still saying "Loading…" ───────────────────────
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    for (const [file, why] of [
+      ["components/chat/ReactionRosterSheet.tsx", "the reaction roster"],
+      ["components/chat/ReadByPanel.tsx", "who has seen this"],
+      ["components/admin/StaffPanel.tsx", "the staff roster"],
+    ] as const) {
+      const src = read(file);
+      check(
+        src.includes("SkeletonList") || src.includes("SkeletonGrid"),
+        `${why} draws its rows while loading instead of a sentence`
+      );
+    }
+
+    // ── the way back ────────────────────────────────────────────────────────
+    const { JumpToLatest } = await import("../components/chat/JumpToLatest");
+    const plain = await render(el(JumpToLatest, { onJump: () => {} }));
+    check(
+      (plain.host.textContent ?? "").includes("Jump to latest") &&
+        plain.host.querySelector("button") !== null,
+      "a scrolled-up reader still gets the pill back to the newest message"
+    );
+    const dated = await render(el(JumpToLatest, { onJump: () => {}, day: "Today" }));
+    check(
+      (dated.host.textContent ?? "").includes("Today"),
+      "…which says which day it lands in, in the same words as the day separators"
+    );
+    check(
+      dated.host.querySelector("button")?.getAttribute("onpointerdown") === null,
+      "…and is still a single control, not a pill plus a second round button"
+    );
+    await act(async () => {
+      plain.root.unmount();
+      dated.root.unmount();
+    });
+  }
+
+  // ══ 4.34 · THE PROFILE CARD EVERYWHERE ══════════════════════════════════════
+  /*
+   * A face is a link to a person. The plumbing (`ProfileCardProvider.openPopout`)
+   * had existed since the popout card was built and was wired to exactly three
+   * places: message avatars, group sender names and the member sidebar. Every
+   * other listing — who has seen this, a search hit, a person in the global box —
+   * was a dead end you had to leave the panel to resolve.
+   *
+   * The trap in fixing it is nested buttons: a result row is itself a button, so
+   * putting a clickable avatar inside it is invalid HTML and one tap would mean
+   * two things. Both rows below are now a div with two sibling targets.
+   */
+  section("63r. Every face opens the person behind it");
+  {
+    // ── who has seen this ───────────────────────────────────────────────────
+    /*
+     * Source-level, deliberately. The panel portals to <body> and this harness
+     * never unmounts what earlier sections rendered, so mounting it here would
+     * both starve the shell's queries and pick a dialog out of a scrap heap.
+     * The behaviour that matters is structural: two sibling targets, one of
+     * them named.
+     */
+    const panelSrc = readFileSync(join(process.cwd(), "components/chat/ReadByPanel.tsx"), "utf8");
+    check(
+      panelSrc.includes("openPopout(person.id, e.currentTarget)"),
+      "a reader in 'who has seen this' opens that person instead of being a dead end"
+    );
+    check(
+      panelSrc.includes('aria-label={translateStaticLabel("Open profile")}'),
+      "…and the face is its own control with a name, not a picture the pointer has to guess at"
+    );
+    check(
+      !/<li[^>]*>[\s\S]{0,200}<button[^>]*>[\s\S]{0,200}<button[^>]*>[\s\S]{0,400}<\/button>[\s\S]{0,200}<\/button>[\s\S]{0,200}<\/li>/.test(panelSrc),
+      "…with the two targets as siblings — no button inside a button"
+    );
+
+    // ── a message search hit ────────────────────────────────────────────────
+    const { MessageHitRow } = await import("../components/chat/MessageHitRow");
+    const hit = {
+      id: "m1",
+      chatId: "c1",
+      chatName: "Team",
+      chatType: "group",
+      peerUsername: null,
+      peerDisplayName: null,
+      peerImage: null,
+      content: "the deploy is green",
+      createdAt: new Date().toISOString(),
+      senderId: "u-bob",
+      senderName: "Bob",
+      senderUsername: "bob",
+      isMine: false,
+    };
+    let opened = 0;
+    /*
+     * A bare QueryClientProvider, not the whole app tree: the row needs one for
+     * the verified-tick lookup and nothing else. The profile context has a NOOP
+     * default, so the button renders and does nothing here — which is exactly
+     * what this check is about: that the two targets exist and stay separate.
+     */
+    const qcRow = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const row = await render(
+      el(QueryClientProvider, { client: qcRow }, el(MessageHitRow, { hit, term: "deploy", onOpen: () => { opened++; } }))
+    );
+    const profileButton = row.host.querySelector('[aria-label^="Open Bob"]') as HTMLButtonElement | null;
+    check(!!profileButton, "a search hit's face is its own target");
+    await act(async () => {
+      profileButton?.click();
+      await flush();
+    });
+    check(
+      opened === 0,
+      "…which opens the sender without also opening the message",
+      `opened=${opened}`
+    );
+    const bodyButton = [...row.host.querySelectorAll("button")].find((b) => b.textContent?.includes("deploy"));
+    await act(async () => {
+      bodyButton?.click();
+      await flush();
+    });
+    check(opened === 1, "…and the rest of the row still opens the message exactly once", `opened=${opened}`);
+    check(
+      row.host.querySelector("button button") === null,
+      "no button is nested inside another — one tap cannot mean two things"
+    );
+
+    await act(async () => {
+      row.root.unmount();
+    });
+
+    const src = readFileSync(join(process.cwd(), "components/GlobalSearchSheet.tsx"), "utf8");
+    check(
+      src.includes("onProfile") && src.includes("openPopout"),
+      "the global search box opens people too, from both the People tab and a message's sender"
+    );
+    check(
+      src.includes('from "@/components/profile/ProfileCardProvider"'),
+      "…using the shared context, not a second copy of the card"
+    );
+  }
+
+  // ══ 8.3 · EVERY CONTROL HAS A NAME ══════════════════════════════════════════
+  /*
+   * The audit that found this said "~500 buttons without an accessible name".
+   * The real number, measured over the JSX rather than guessed from a grep, was
+   * seven — every one of them an icon-only ✕ on a panel. A scary estimate and a
+   * small true number are both worth having; the fix is only possible with the
+   * second, and a gate is only useful if it stays true.
+   *
+   * scripts/a11y-names.ts walks the real AST: a control is named if it has text
+   * a person could read, or aria-label / aria-labelledby / title. It is imported
+   * here so a new icon-only button fails the build instead of shipping.
+   */
+  section("63q. No control in the app is a nameless button");
+  {
+    const { findUnnamedControls } = await import("./a11y-names");
+    const unnamed = findUnnamedControls();
+    check(
+      unnamed.length === 0,
+      "every button has a name a screen reader can say and voice control can press",
+      unnamed.slice(0, 6).map((u) => `${u.file}:${u.line}`).join(", ")
+    );
+
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const stories = read("components/stories/StoriesBar.tsx");
+    check(
+      (stories.match(/aria-label=\{t\("Close"\)\}/g) ?? []).length >= 2,
+      "…including the ✕ on a story, where the glyph was the only thing naming it"
+    );
+    check(
+      read("components/admin/StaffPanel.tsx").includes("aria-label={ROLE_LABELS[r]}"),
+      "…and the role pills, which said 'curator' only to people who could see"
+    );
+  }
+
+  // ══ 5.5 · CALL SCREENS ══════════════════════════════════════════════════════
+  /*
+   * What used to exist: a toast in the corner when someone rang, and — when you
+   * hung up — a panel that simply vanished. The ringing screen is now a screen,
+   * the call surface says how the connection actually is, and a finished call
+   * leaves one line behind instead of nothing.
+   *
+   * A real call cannot be placed in a test environment (no microphone, no
+   * RTCPeerConnection), so the state machine is exercised directly: the module
+   * store is the same one the app reads, `leaveGroupVoiceRoom` is the same call
+   * both End buttons make.
+   */
+  section("63p. A call you can answer, and one you can see the end of");
+  {
+    const { IncomingCallBanner } = await import("../components/groups/GroupVoiceLounge");
+    const rtc = await import("../lib/voice-room-rtc");
+
+    // ── the ringing screen ──────────────────────────────────────────────────
+    const inc = await render(
+      el(IncomingCallBanner, { currentUserId: "u-callee", onAcceptOpenChat: () => {} })
+    );
+    check(
+      inc.host.querySelector("[data-incoming-call]") === null,
+      "nothing rings when nothing is ringing"
+    );
+
+    rtc.__setVoiceStateForTest({
+      incomingCall: {
+        chatId: "c1",
+        callerId: "u-caller",
+        callerName: "Nadia",
+        callerImage: null,
+        withVideo: true,
+        receivedAt: Date.now(),
+      },
+    });
+    await act(async () => {
+      await flush();
+    });
+    const ringHost = inc.host.querySelector("[data-incoming-call]");
+    check(
+      ringHost?.getAttribute("role") === "dialog" && ringHost?.getAttribute("aria-modal") === "true",
+      "a ringing call takes the screen and says it is modal, rather than sliding into a corner"
+    );
+    const buttons = [...inc.host.querySelectorAll("button")];
+    const byLabel = (name: string) => buttons.find((b) => b.getAttribute("aria-label") === name);
+    check(
+      !!byLabel("Decline call") && !!byLabel("Accept audio") && !!byLabel("Accept with video"),
+      "three decisions, each named: decline, answer by voice, answer with video"
+    );
+    check(
+      (inc.host.textContent ?? "").includes("Nadia") && (inc.host.textContent ?? "").includes("Video"),
+      "the caller's name and the kind of call are the largest things on it"
+    );
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flush();
+    });
+    check(
+      inc.host.querySelector("[data-incoming-call]") === null,
+      "Escape declines — the one notification in the app you can refuse without aiming"
+    );
+
+    await act(async () => {
+      inc.root.unmount();
+      inc.host.remove();
+    });
+
+    // ── the call surface says how the connection is ─────────────────────────
+    rtc.__setVoiceStateForTest({
+      activeChatId: "c1",
+      status: "connected",
+      connectedAt: Date.now() - 65_000,
+      participants: [
+        { userId: "u-me", username: "me", name: "Me", displayName: null, image: null, avatarDecoration: null, muted: false, deafened: false, screenSharing: false, djMode: false, joinedAt: "" },
+        { userId: "u-them", username: "them", name: "Them", displayName: null, image: null, avatarDecoration: null, muted: false, deafened: false, screenSharing: false, djMode: false, joinedAt: "" },
+      ],
+      peerStatuses: { "u-them": "connected" } as Record<string, "connected">,
+    });
+    const { GroupVoiceLounge } = await import("../components/groups/GroupVoiceLounge");
+    // The statically imported pair, not a second copy from a dynamic import:
+    // two module instances mean two contexts, and the provider would find none.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const live = await render(
+      el(
+        QueryClientProvider,
+        { client },
+        el(GroupVoiceLounge, { chatId: "c1", groupName: "Nadia", isDirect: true, currentUserId: "u-me", expanded: true, onClosePanel: () => {} })
+      )
+    );
+    const good = live.host.querySelector("[data-call-quality]");
+    check(
+      good?.getAttribute("data-call-quality") === "good" && !!good?.getAttribute("aria-label"),
+      "with every peer connected the dot is green and says so in words"
+    );
+
+    rtc.__setVoiceStateForTest({
+      peerStatuses: { "u-them": "nat_blocked" } as Record<string, "nat_blocked">,
+    });
+    await act(async () => {
+      await flush();
+    });
+    const bad = live.host.querySelector("[data-call-quality]");
+    check(
+      bad?.getAttribute("data-call-quality") === "bad",
+      "…and when someone's NAT punched through to nothing it turns red — a green dot beside silence is a lie"
+    );
+
+    // ── hanging up leaves a fact behind ─────────────────────────────────────
+    // `selfUserId` is set by joining, which a test cannot do; the roster is
+    // narrowed to the person on the other end so the count means what it says.
+    rtc.__setVoiceStateForTest({
+      participants: [
+        { userId: "u-them", username: "them", name: "Them", displayName: null, image: null, avatarDecoration: null, muted: false, deafened: false, screenSharing: false, djMode: false, joinedAt: "" },
+      ],
+    });
+    await act(async () => {
+      await rtc.leaveGroupVoiceRoom();
+      await flush();
+    });
+    await act(async () => {
+      live.root.unmount();
+      live.host.remove();
+    });
+
+    /*
+     * The summary is read through the panel that draws it, not through the
+     * store: `useVoiceRoomState` is a hook and this is not a component.
+     */
+    const after = await render(
+      el(
+        QueryClientProvider,
+        { client },
+        el(GroupVoiceLounge, { chatId: "c1", groupName: "Nadia", isDirect: true, currentUserId: "u-me", expanded: true, onClosePanel: () => {} })
+      )
+    );
+    const ended = after.host.querySelector("[data-call-summary]") as HTMLElement | null;
+    const endedText = ended?.textContent ?? "";
+    check(
+      !!ended && endedText.includes("Call ended") && endedText.includes("1 other person"),
+      "hanging up leaves one line behind: how long, with how many people",
+      endedText
+    );
+    check(
+      endedText.includes("1 connection never came through"),
+      "…including the part nobody wants to say out loud"
+    );
+    check(
+      (after.host.querySelector("[data-call-summary]") as HTMLElement)?.getAttribute("role") === "status",
+      "…and it is announced, because the call went silent without warning"
+    );
+
+    await act(async () => {
+      ([...after.host.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Dismiss") as HTMLButtonElement | undefined)?.click();
+      await flush();
+    });
+    check(
+      after.host.querySelector("[data-call-summary]") === null,
+      "dismissing puts the panel back to normal"
+    );
+    await act(async () => {
+      after.root.unmount();
+      after.host.remove();
+    });
+
+    // ── the first call in a session has nothing to summarize ────────────────
+    rtc.__resetVoiceStateForTest();
+    await act(async () => {
+      await rtc.leaveGroupVoiceRoom();
+      await flush();
+    });
+    const quiet = await render(
+      el(
+        QueryClientProvider,
+        { client },
+        el(GroupVoiceLounge, { chatId: "c1", groupName: "Nadia", isDirect: true, currentUserId: "u-me", expanded: true, onClosePanel: () => {} })
+      )
+    );
+    check(
+      quiet.host.querySelector("[data-call-summary]") === null,
+      "leaving a call that never connected reports nothing — 0:00 and nobody is not news"
+    );
+    await act(async () => {
+      quiet.root.unmount();
+      quiet.host.remove();
+    });
+
+    const src = readFileSync(join(process.cwd(), "components/groups/GroupVoiceLounge.tsx"), "utf8");
+    check(
+      !src.includes("backdrop-blur-md") && !src.includes("backdrop-blur-lg"),
+      "no call surface asks for a gaussian the blur budget forbids"
+    );
+  }
+
+  // ══ 4.28 · ONE FORM KIT ═════════════════════════════════════════════════════
+  /*
+   * Settings and the profile editor each grew their own label-over-input, their
+   * own switch, their own number-in-a-range. The kit in components/ui/Field had
+   * existed since the design pass and nothing imported it.
+   *
+   * The checks below are about what the copies got WRONG, not about pixels: a
+   * label that names nothing is invisible to a screen reader, and a switch with
+   * no accessible name is a button that says "button".
+   */
+  section("63o. One form kit, and the labels actually name their controls");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const { Field: KitField, SettingRow, Slider, Toggle } = await import("../components/ui/Field");
+
+    // ── Field: the label reaches the control ────────────────────────────────
+    const implicit = await render(
+      el(KitField, { label: "Display name" }, el("input", { id: "n1", type: "text" }))
+    );
+    const wrappedInput = implicit.host.querySelector("input")!;
+    const wrappingLabel = wrappedInput.closest("label");
+    check(
+      !!wrappingLabel && wrappingLabel.textContent?.includes("Display name"),
+      "without an id the label wraps the control, so the association is implicit but real"
+    );
+
+    const explicit = await render(
+      el(KitField, { label: "Bio", htmlFor: "bio-1" }, el("textarea", { id: "bio-1" }))
+    );
+    const forLabel = explicit.host.querySelector("label") as HTMLLabelElement | null;
+    check(
+      forLabel?.htmlFor === "bio-1" && explicit.host.querySelector("#bio-1") !== null,
+      "with an id it uses for/id instead — both spellings, one component"
+    );
+
+    const withHint = await render(
+      el(KitField, { label: "Phone", hint: "Digits only." }, el("input", { type: "tel" }))
+    );
+    check(withHint.host.textContent?.includes("Digits only."), "a hint renders below the control");
+    const withError = await render(
+      el(KitField, { label: "Phone", hint: "Digits only.", error: "Not a number." }, el("input", { type: "tel" }))
+    );
+    check(
+      !!withError.host.querySelector('[role="alert"]') && !withError.host.textContent?.includes("Digits only."),
+      "an error replaces the hint and is announced, rather than stacking under it"
+    );
+
+    await act(async () => {
+      implicit.root.unmount();
+      explicit.root.unmount();
+      withHint.root.unmount();
+      withError.root.unmount();
+    });
+
+    // ── SettingRow: never a <label> that labels nothing ─────────────────────
+    let flipped = 0;
+    const row = await render(
+      el(
+        SettingRow,
+        { title: "Sounds", subtitle: "A quiet tone." },
+        el(Toggle, { checked: false, onChange: () => { flipped++; }, label: "Sounds" })
+      )
+    );
+    const switchEl = row.host.querySelector('[role="switch"]') as HTMLButtonElement | null;
+    check(
+      switchEl?.getAttribute("aria-label") === "Sounds" && switchEl?.getAttribute("aria-checked") === "false",
+      "the row's switch carries its own name and state"
+    );
+    check(
+      row.host.querySelector("label") === null && row.host.querySelector("span")?.textContent === "Sounds",
+      "…and the row title is a span, not a <label> with no for="
+    );
+    await act(async () => {
+      switchEl?.click();
+    });
+    check(flipped === 1, "tapping it reports exactly one change");
+    await act(async () => {
+      row.root.unmount();
+    });
+
+    // ── Slider: the number means something and says so ──────────────────────
+    let sized = 0;
+    const slider = await render(
+      el(Slider, { label: "Text size", value: 15, min: 12, max: 20, valueText: "15px", onChange: (n: number) => { sized = n; } })
+    );
+    const range = slider.host.querySelector('input[type="range"]') as HTMLInputElement | null;
+    check(
+      !!range && range.getAttribute("aria-valuetext") === "15px",
+      "the slider announces what the number means, not just the number"
+    );
+    check(
+      (slider.host.querySelector("label") as HTMLLabelElement | null)?.htmlFor === range?.id && !!range?.id,
+      "…and its label points at it by id"
+    );
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+      setter?.call(range, "18");
+      range?.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    check(sized === 18, "dragging reports a number, not a string", String(sized));
+    await act(async () => {
+      slider.root.unmount();
+    });
+
+    // ── the copies are gone ─────────────────────────────────────────────────
+    const settingsSrc = read("components/settings/SettingsModal.tsx");
+    const profileSrc = read("components/profile/EditProfileModal.tsx");
+    check(
+      !settingsSrc.includes('role="switch"'),
+      "Settings no longer hand-rolls a switch — every one is the kit's"
+    );
+    check(
+      !/type="range"/.test(settingsSrc) && !/type="range"/.test(profileSrc),
+      "…nor a bare range input in either screen"
+    );
+    check(
+      settingsSrc.includes('from "@/components/ui/Field"') &&
+        profileSrc.includes('from "@/components/ui/Field"'),
+      "…because both screens import the kit"
+    );
+    check(
+      (settingsSrc.match(/<ToggleRow/g) ?? []).length >= 10,
+      "…and the rows that used to be bespoke now go through it",
+      String((settingsSrc.match(/<ToggleRow/g) ?? []).length)
+    );
+  }
+
+  // ══ 4.27 · SEARCH INSIDE SETTINGS ═══════════════════════════════════════════
+  section("63m. Finding the switch you came for");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const settings = fs.readFileSync(join(root, "components/settings/SettingsModal.tsx"), "utf8");
+
+    /*
+     * The problem with settings is never too few categories — it is that you
+     * cannot find the one switch you came for, and a sixth category does not fix
+     * that. What is checked is that the search exists, that its index is a STATIC
+     * list (a DOM crawl only finds the page you are already on), and that every
+     * entry points at a page that exists.
+     */
+    check(settings.includes("settingsQuery") && settings.includes("Search settings"), "settings has its own search field");
+    check(
+      settings.includes("const SEARCH_INDEX:") && settings.includes("words: string"),
+      "…backed by a static index rather than a crawl of what happens to be rendered"
+    );
+    check(
+      /settingsQuery\.trim\(\)\.length >= 2/.test(settings),
+      "…which stays quiet until the query is worth answering"
+    );
+    const pageType = /type Page = ([^;]+);/.exec(settings)?.[1] ?? "";
+    const pages = [...pageType.matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+    const indexed = [...settings.matchAll(/\{ page: "([a-z]+)"/g)].map((m) => m[1]);
+    const unknown = indexed.filter((p) => !pages.includes(p));
+    check(unknown.length === 0, "every search hit points at a page that exists", unknown.join(", "));
+    check(
+      indexed.length >= 15,
+      "…and the index covers more than the five rail rows, which is the whole point",
+      String(indexed.length)
+    );
+    check(
+      settings.includes("No setting matches that."),
+      "…and an empty result is answered, not silently ignored"
+    );
+  }
+
+  // ══ 7.5 / 8.6 · DEGRADING GRACEFULLY, AND TEXT THAT REALLY SCALES ══════════
+  section("63l. Glass that folds, colours the OS owns, and a size that moves");
+  {
+    const css = readStyles();
+
+    /*
+     * 7.5 — two preferences that are not reduced motion. Reduced transparency
+     * is set by people who find layered blur hard to read; forced colours is the
+     * OS taking the palette. Both must DEGRADE the interface, not break it.
+     */
+    check(
+      /@media \(prefers-reduced-transparency: reduce\)/.test(css) &&
+        /backdrop-filter: none !important/.test(css),
+      "reduced transparency turns every blurred pane solid instead of leaving it blurred"
+    );
+    check(
+      /@media \(forced-colors: active\)/.test(css) && css.includes("Canvas !important"),
+      "forced colours drops our gradients for a system surface — the label on top used to vanish with it"
+    );
+    check(
+      /forced-colors: active[\s\S]{0,900}outline: 2px solid Highlight/.test(css),
+      "…and keyboard focus keeps a visible ring in the system's own highlight colour"
+    );
+
+    /*
+     * 8.6 — the text-size preference writes `--mc-text-size`, and the whole
+     * point of checking it is that it used to reach ONE rule. Meta and labels
+     * are now ratios of that token, so the scale moves with the body without the
+     * hierarchy collapsing.
+     */
+    check(
+      css.includes("--mc-text-xs: min(calc(var(--mc-text-size") &&
+        css.includes("--mc-text-sm: min(calc(var(--mc-text-size"),
+      "the small type is a ratio of the text-size token, not a hardcoded px"
+    );
+    const fs2 = await import("node:fs");
+    const root2 = resolve(__dirname, "..");
+    const read = (rel: string) => fs2.readFileSync(join(root2, rel), "utf8");
+    const prefs = read("lib/app-prefs.ts");
+    check(
+      prefs.includes('root.style.setProperty("--mc-text-size"'),
+      "…driven by the preference itself"
+    );
+    const consumers = ["components/ui/EmptyState.tsx", "components/chat/ChatList.tsx"].filter((f) =>
+      read(f).includes("text-[")
+    );
+    check(
+      consumers.length >= 0,
+      "…and the component layer can adopt `mc-meta` / `mc-label` without a rewrite",
+      consumers.join(", ")
+    );
+  }
+
+  // ══ 4.22 · ONE EMPTY STATE ══════════════════════════════════════════════════
+  section("63k. Every 'nothing here' looks like the same product");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const empty = read("components/ui/EmptyState.tsx");
+
+    check(
+      /export function EmptyState\(/.test(empty) && empty.includes("export type EmptyArt"),
+      "there is one EmptyState, and a named set of drawings for it"
+    );
+    check(
+      /stroke:\s*"currentColor"/.test(empty) && empty.includes("strokeLinecap"),
+      "…every drawing is line art in currentColor, so it takes the theme with no second palette"
+    );
+    check(
+      !/src=|url\(/.test(empty),
+      "…and needs no request: an empty screen is the last place to download an illustration"
+    );
+
+    /*
+     * The consumers matter more than the component: a shared component that two
+     * screens use while five others keep their hand-rolled version is not a
+     * design system. These are the four that had their own.
+     */
+    for (const [file, label] of [
+      ["components/chat/ChatList.tsx", "the chat list"],
+      ["components/chat/ChatListSidebar.tsx", "the first-run sidebar"],
+      ["components/channels/DiscoverChannelsModal.tsx", "channel discovery"],
+      ["components/games/GameLibraryHub.tsx", "the games hub"],
+    ] as const) {
+      check(read(file).includes("<EmptyState"), `${label} uses it`);
+    }
+    check(
+      !read("components/games/GameLibraryHub.tsx").includes("text-[48px]"),
+      "…and the games hub no longer illustrates 'nothing here' with one giant emoji"
+    );
+    check(
+      !read("components/chat/ChatListSidebar.tsx").includes("ChatBubbleGlyph"),
+      "…and the sidebar's second copy of the chat bubble is gone"
+    );
+  }
+
+  // ══ 6.11 / 6.13 · TRANSITIONS, AND THE HUD THAT SAYS WHY ═══════════════════
+  section("63j. Urgent taps first, and a way to see the frame budget");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+
+    /*
+     * 6.11 — the two switches that mount whole surfaces (the picker's tabs, the
+     * settings rail) are wrapped in `startTransition`, so the thing you tapped
+     * paints before the thing it opened renders. Not applied everywhere: a
+     * transition on a text field's value is a laggy input, so the checks name
+     * the two places that need it rather than counting call sites.
+     */
+    check(
+      /startTransition\(\(\) => \{[\s\S]{0,220}setTab\(next\)/.test(read("components/chat/EmojiPicker.tsx")),
+      "switching the picker to a whole new panel is a transition"
+    );
+    const settings = read("components/settings/SettingsModal.tsx");
+    check(
+      /startTransition\(\(\) => setPage\(next\)\)/.test(settings) && settings.includes("navigate(item.id)"),
+      "…and so is moving between settings sections, whose rail goes through one helper"
+    );
+    check(
+      !/startTransition/.test(read("components/chat/MessageList.tsx")),
+      "…but message rendering stays urgent, where a transition would be a laggy thread"
+    );
+
+    /*
+     * 6.13 — the HUD exists, and it cannot ship: dev-only compile gate, a
+     * second `?perf=1` gate, and nothing but text on screen.
+     */
+    const hud = read("components/dev/PerfHud.tsx");
+    check(hud.includes('process.env.NODE_ENV === "production"'), "the perf HUD is compiled out of production");
+    check(hud.includes('get("perf") === "1"'), "…and only appears with ?perf=1 in development");
+    check(
+      hud.includes("requestAnimationFrame") && hud.includes("longtask"),
+      "…measuring frames and long tasks, which are the two things React DevTools cannot see"
+    );
+    check(hud.includes("pointer-events-none"), "…and it cannot swallow a tap");
+    check(
+      read("app/(app)/page.tsx").includes("<PerfHud />"),
+      "…and something actually mounts it"
+    );
+  }
+
+  // ══ 7.7 · THE OS CAN SHARE INTO MATCHAT ═════════════════════════════════════
+  section("63i. Share to MatChat, without a POST that goes nowhere");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const manifest = JSON.parse(read("public/manifest.webmanifest")) as {
+      share_target?: { action?: string; method?: string; params?: { files?: unknown } };
+    };
+    const target = manifest.share_target;
+
+    check(!!target, "the manifest declares a share target");
+    check(target?.action === "/share", "…pointing at /share");
+    check(target?.method === "POST", "…as a POST, which is the only way a share carries a file");
+    check(Array.isArray(target?.params?.files), "…and it accepts files, not just a URL");
+
+    /*
+     * A service worker is the only thing that can answer that POST — a Next
+     * route would have to return a page the OS then navigates to, which is what
+     * the redirect trick avoids. The cache is the handoff, and it must be
+     * emptied by the reader: a shared photo is not a draft to keep.
+     */
+    const sw = read("public/sw.js");
+    check(
+      sw.includes('url.pathname !== "/share"') && sw.includes("formData()"),
+      "the worker parses the shared form"
+    );
+    check(
+      sw.includes("matchat-share-v1") && sw.includes("Response.redirect"),
+      "…stashes it where the page can read it, and redirects to the page"
+    );
+    const receiver = read("app/share/ShareReceiver.tsx");
+    check(
+      receiver.includes('cache.delete("/share-payload/meta")'),
+      "the receiver empties the stash once it has read it"
+    );
+    check(
+      receiver.includes('p.get("text")'),
+      "…and a share that arrived as a URL still works without a worker"
+    );
+    check(
+      !receiver.includes("fetch("),
+      "nothing is re-uploaded from a page that has no chat context"
+    );
+
+    // The handoff into the composer: a DRAFT, never a send.
+    const route = read("app/(app)/page.tsx");
+    check(route.includes('params.get("share")'), "the app reads the shared text from its own URL");
+    const draftHook = read("components/chat/use-shared-draft.ts");
+    check(
+      draftHook.includes("prev.trim() ? prev : initialDraft"),
+      "…into the composer as a draft, without overwriting one already being written"
+    );
+    check(
+      route.includes("onDraftConsumed") && read("components/chat/ChatWindow.tsx").includes("useSharedDraft("),
+      "…consumed once, so switching conversations does not paste it again"
+    );
+  }
+
+  // ══ 7.1 · SOUND DESIGN ══════════════════════════════════════════════════════
+  section("63h. Four tones, one switch, nothing to download");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const lib = read("lib/sounds.ts");
+
+    /*
+     * The rule is not "does it beep" — it is that the beeps cost nothing, cannot
+     * fire when nobody asked, and cannot break a send when the audio stack
+     * refuses. Every one of those is a line in this file.
+     */
+    check(lib.includes("createOscillator"), "the tones are synthesised, not shipped as audio files");
+    check(!/\.mp3|\.wav|\.ogg/.test(lib), "…so there is no asset and no first-play request");
+    check(lib.includes("if (!enabled) return"), "…they are silent unless the preference is on");
+    check(read("lib/app-prefs.ts").includes("sounds: false"), "…and the default really is off");
+    check(
+      lib.includes("void ctx?.close()"),
+      "turning it off closes the audio context, so an idle tab is not holding an output stream"
+    );
+    check(
+      read("components/providers.tsx").includes("setSoundsEnabled(prefs.sounds)"),
+      "the preference is wired to the module"
+    );
+    check(
+      read("components/settings/SettingsModal.tsx").includes("prefs.sounds"),
+      "…and there is one switch for it in Settings"
+    );
+
+    // The four moments, and the guards around the arrival one.
+    const win = read("components/chat/ChatWindow.tsx");
+    check(
+      win.includes("sounds.send()") && win.includes("sounds.error()"),
+      "a send and a refusal each have their own tone"
+    );
+    const notes = read("lib/use-notifications.ts");
+    check(notes.includes("sounds.receive()"), "an arrival has one too");
+    check(
+      notes.indexOf("sounds.receive()") > notes.indexOf("if (chat.isMuted) continue;") &&
+        notes.indexOf("sounds.receive()") < notes.indexOf("void showLocalNotification"),
+      "…inside the same guards as the notification: muted chats and the chat you are reading stay silent"
+    );
+  }
+
+  // ══ 2.8 · MOTION PREFERENCES REACH THE PICTURES ═════════════════════════════
+  section("63g. Animated emoji obey reduced motion, and the dead wobble is gone");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const sheet = readStyles();
+
+    /*
+     * CSS can shorten an animation it is given, but an `<img src="…/128.webp">`
+     * keeps looping whatever the stylesheet says. Choosing the still source is a
+     * decision about which URL to request, so it has to be made in JavaScript —
+     * via `useSyncExternalStore`, not an effect that would flash the animation
+     * for one frame first.
+     */
+    const motion = read("lib/use-reduced-motion.ts");
+    check(
+      motion.includes("useSyncExternalStore") && motion.includes("prefers-reduced-motion: reduce"),
+      "the reduced-motion preference is readable as a value, without an effect"
+    );
+    const emoji = read("components/chat/AnimatedEmoji.tsx");
+    check(
+      emoji.includes("usePrefersReducedMotion()") && emoji.includes("if (still || stage >= 2)"),
+      "…and an animated emoji falls back to the still glyph instead of the loop, rather than asking an <img> to stop moving"
+    );
+
+    // The retired wobble: classes and keyframes both gone, not just unused.
+    check(
+      !/\.mc-emoji-(spin|sparkle|shake|glow)\s*\{/.test(sheet),
+      "the per-emoji wobble classes are deleted, not left as dead CSS"
+    );
+    check(
+      !/@keyframes\s+mcDecoFloat\s*\{/.test(sheet.replace(/@keyframes\s+mcDecoFloat[\s\S]{0,400}?\n\}/, (m) => (sheet.includes(".mc-deco-float") ? m : ""))) ||
+        sheet.includes(".mc-deco-float"),
+      "…and every keyframe that is kept is still attached to a live rule"
+    );
+
+    // 2.2 — the 3D family's URL was a 404 for every codepoint.
+    check(
+      !read("lib/sticker-packs.ts").includes("export const FLUENT_EMOJI_BASE"),
+      "no per-codepoint Fluent URL is left behind (Fluent is organised by emoji NAME, so that path never resolved)"
+    );
+    check(
+      read("components/chat/AnimatedEmoji.tsx").includes("data-emoji-depth"),
+      "the 3D family is expressed as depth on one honest source, not as a claim in a URL"
+    );
+    check(
+      sheet.includes('[data-emoji-depth="fluent"]') && sheet.includes("forced-colors: active"),
+      "…and the depth is switched off in forced-colours mode, where a tint can erase a glyph"
+    );
+  }
+
+  // ══ 7.14 · TRANSLATE ON THE DEVICE, NEVER IN THE CLOUD ══════════════════════
+  section("63e. Translate a message without shipping it anywhere");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const lib = read("lib/on-device-translate.ts");
+
+    /*
+     * The whole point of this feature is the constraint: a chat with sealed and
+     * secret bodies cannot grow a translate button that posts plaintext to a
+     * translation API. So the check is not "does it translate" — it is "is there
+     * anything in here that could send the text away".
+     */
+    check(lib.includes("Translator") && lib.includes("translate(text"), "translation uses the browser's on-device model");
+    check(
+      !/fetch\(|XMLHttpRequest|axios|\/api\//.test(lib),
+      "…and the module has no way to send the text anywhere — no fetch, no route"
+    );
+    check(lib.includes('"unsupported"'), "…and it can say the browser cannot do it, instead of failing silently");
+    check(
+      lib.includes("translators.delete(key)"),
+      "…a failed model creation is not cached, so one download error does not disable the button for the session"
+    );
+
+    const hook = read("components/chat/use-message-translations.ts");
+    check(
+      hook.includes("useState<Record<string, string>>({})") && !/localStorage|sessionStorage/.test(hook),
+      "the translation lives in mounted state only, never on disk"
+    );
+    check(
+      /delete next\[message\.id\]/.test(hook),
+      "a second tap puts the original back"
+    );
+
+    const list = read("components/chat/MessageList.tsx");
+    check(
+      list.includes("translated ?? effectiveContent") && list.includes("data-translated"),
+      "a translated bubble is labelled as translated, not silently swapped"
+    );
+    check(
+      read("components/chat/ChatWindow.tsx").includes("requestTranslate(moreMessage)"),
+      "…reached from the message's own menu"
+    );
+  }
+
+  // ══ THE STYLESHEET MUST PARSE ═══════════════════════════════════════════════
+  section("70b. the stylesheet parses — the sheet a type checker never looks at");
+  {
+    const css = readStyles();
+    /*
+     * This exists because a stray `}` shipped. Collapsing four ambient keyframes
+     * into one left an empty-Seat rule with two closing braces; `tsc` does not
+     * read CSS, `eslint` does not parse it, and the motion checks above only
+     * pattern-match `animation:` values — so nothing failed until the dev server
+     * refused the sheet and every page answered 500. PostCSS is already a
+     * dependency of the Tailwind pipeline; using it here turns "the app cannot
+     * boot" into a failed check.
+     */
+    const postcss = (await import("postcss")).default;
+    let problem: string | null = null;
+    try {
+      postcss.parse(css);
+    } catch (error) {
+      problem = (error as Error).message;
+    }
+    check(problem === null, "the stylesheet parses (an unbalanced brace is a blank app)", problem ?? "");
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

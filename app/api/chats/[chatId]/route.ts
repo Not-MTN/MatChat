@@ -20,6 +20,14 @@ async function readChatId(ctx: { params: Promise<{ chatId: string }> }): Promise
 const patchSchema = z.object({
   pinned: z.boolean().optional(),
   muted: z.boolean().optional(),
+  /**
+   * Snooze (7.11): mute now, un-mute at that instant. Seconds, not a preset
+   * name — the preset→instant maths lives in `snoozeUntil` on the client, and
+   * a name like "tomorrow" is meaningless to a server in another timezone.
+   * Clamped to a week: a "snooze" longer than that is a mute, and saying so is
+   * clearer than silently accepting year 3000.
+   */
+  snoozeSeconds: z.number().int().min(1).max(7 * 24 * 60 * 60).optional(),
   archived: z.boolean().optional(),
   folder: z.union([z.string().trim().min(1).max(40), z.null()]).optional(),
 });
@@ -56,7 +64,14 @@ export async function PATCH(
       );
     }
   }
-  if (parsed.data.muted !== undefined) {
+  if (parsed.data.snoozeSeconds !== undefined) {
+    // A snooze is a mute with a deadline, so it writes the same two columns.
+    // It wins over `muted` in the same payload rather than fighting it: the
+    // specific instruction is the one the user just picked from the menu.
+    const until = new Date(Date.now() + parsed.data.snoozeSeconds * 1000);
+    const ok = await setChatMuted(db, chatId, user.id, true, until);
+    if (!ok) return notFound("Chat");
+  } else if (parsed.data.muted !== undefined) {
     const ok = await setChatMuted(db, chatId, user.id, parsed.data.muted);
     if (!ok) return notFound("Chat");
   }

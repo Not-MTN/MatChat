@@ -45,8 +45,8 @@ import {
   type CustomEmojiDef,
   type CustomEmojiPackDef,
 } from "@/lib/premium-emojis";
-import { BuiltinEmojiSvg } from "./BuiltinEmojiSvg";
-import { PackEmblemIcon, SparklePrismIcon, VectorParticleShape } from "@/components/ui/AppIcons";
+import { AnimatedEmoji, CustomEmojiImage } from "./AnimatedEmoji";
+import { PackEmblemIcon, VectorParticleShape } from "@/components/ui/AppIcons";
 
 let initialFetchTriggered = false;
 
@@ -75,14 +75,16 @@ export function useCustomEmojiPacks(): CustomEmojiPackDef[] {
   );
 }
 
-const ANIM_CLASS: Record<CustomEmojiAnim, string> = {
-  float: "mc-emoji-float",
-  pulse: "mc-emoji-pulse",
-  spin: "mc-emoji-spin",
-  sparkle: "mc-emoji-sparkle",
-  shake: "mc-emoji-shake",
-  glow: "mc-emoji-glow",
-};
+/*
+ * Retired here: the looping wobble classes (`mc-emoji-pulse` and friends).
+ *
+ * They used to animate a static SVG so the "premium" packs would appear alive.
+ * Now that the artwork itself animates, a second CSS loop on top of it reads as
+ * a rendering fault rather than a flourish — the keyframes and their
+ * `CustomEmojiAnim` type are still used by the pack-maker's style picker, where
+ * the choice is stored as data, but nothing on screen loops any more. React
+ * pops (`mc-pop`) and the tap burst remain: those answer something the user did.
+ */
 
 const BURST_VECTORS = [
   { tx: "-28px", ty: "-36px", rot: "-24deg" },
@@ -172,10 +174,13 @@ export function InteractiveBurst({
 export function CustomEmojiInline({
   shortcode,
   size = 20,
+  jumbo = false,
   onInspect,
 }: {
   shortcode: string;
   size?: number;
+  /** Jumbo messages paint at 72–112 px and get the larger source. */
+  jumbo?: boolean;
   onInspect?: (def: CustomEmojiDef) => void;
 }) {
   useCustomEmojiPacks();
@@ -184,8 +189,16 @@ export function CustomEmojiInline({
     return <span>:{shortcode}:</span>;
   }
 
-  const isBuiltin = Boolean(def.isBuiltin || def.id?.startsWith("builtin:"));
-
+  /*
+   * Every custom emoji now renders as an animated image.
+   *
+   * The old branch was: built-ins → a hand-drawn SVG badge with a looping CSS
+   * wobble, everything else → whatever URL the pack carried. So the packs
+   * advertised themselves as Telegram/Discord premium emoji and showed an
+   * abstract gradient shape, while `def.imageUrl` (a real Google animation) sat
+   * unused on the same object. There is one renderer now, it animates, and its
+   * fallbacks end at the system glyph rather than at a shape that means nothing.
+   */
   return (
     <span
       role={onInspect ? "button" : undefined}
@@ -199,32 +212,27 @@ export function CustomEmojiInline({
           : undefined
       }
       title={`:${def.shortcode}: · ${def.packTitle ?? "Premium Free"}`}
-      style={
-        isBuiltin
-          ? { width: size, height: size }
-          : {
-              width: size,
-              height: size,
-              background: def.imageUrl ? undefined : def.bgGradient,
-            }
-      }
-      className={`mx-0.5 inline-flex shrink-0 items-center justify-center rounded-md align-text-bottom ${
-        isBuiltin ? "drop-shadow-sm" : "shadow-sm"
-      } ${onInspect ? "cursor-pointer hover:brightness-110" : ""} ${
-        ANIM_CLASS[def.animStyle] ?? "mc-emoji-pulse"
+      className={`mx-0.5 inline-flex shrink-0 items-center justify-center align-text-bottom ${
+        onInspect ? "cursor-pointer transition-transform hover:scale-110" : ""
       }`}
+      style={{ width: size, height: size }}
     >
-      {isBuiltin ? (
-        <BuiltinEmojiSvg shortcode={def.shortcode} size={size} />
-      ) : def.imageUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={def.imageUrl}
-          alt={def.label}
-          className="h-full w-full rounded-md object-cover"
+      {def.imageUrl ? (
+        <CustomEmojiImage
+          url={def.imageUrl}
+          glyph={def.glyph}
+          size={size}
+          label={def.label}
+          className="rounded-[3px]"
         />
       ) : (
-        <SparklePrismIcon size={Math.max(12, Math.round(size * 0.66))} className="text-white" />
+        <AnimatedEmoji
+          emoji={def.glyph || "✨"}
+          size={size}
+          jumbo={jumbo}
+          variant={def.family === "fluent" ? "fluent" : "noto"}
+          title={def.label}
+        />
       )}
     </span>
   );
@@ -250,30 +258,33 @@ export function EmojiStatusBadge({
 
   const custom = resolveCustomEmoji(trimmed);
   if (custom) {
-    const isBuiltin = Boolean(custom.isBuiltin || custom.id?.startsWith("builtin:"));
+    /*
+     * No looping CSS animation on the badge any more. The image itself loops —
+     * an animation on top of an animation is what made the old status look like
+     * a rendering fault rather than a flourish.
+     */
     return (
       <span
         title={`Emoji status · ${custom.label}`}
-        style={
-          isBuiltin
-            ? { width: size + 2, height: size + 2 }
-            : {
-                width: size + 2,
-                height: size + 2,
-                background: custom.imageUrl ? undefined : custom.bgGradient,
-              }
-        }
-        className={`inline-flex shrink-0 items-center justify-center rounded-full ${
-          ANIM_CLASS[custom.animStyle] ?? "mc-emoji-pulse"
-        } ${className}`}
+        style={{ width: size + 2, height: size + 2 }}
+        className={`inline-flex shrink-0 items-center justify-center rounded-full ${className}`}
       >
-        {isBuiltin ? (
-          <BuiltinEmojiSvg shortcode={custom.shortcode} size={size + 2} />
-        ) : custom.imageUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={custom.imageUrl} alt={custom.label} className="h-full w-full rounded-full object-cover" />
+        {/* The animated status the "Telegram Premium" badge claimed to be. */}
+        {custom.imageUrl ? (
+          <CustomEmojiImage
+            url={custom.imageUrl}
+            glyph={custom.glyph}
+            size={size + 2}
+            label={custom.label}
+            className="rounded-full"
+          />
         ) : (
-          <SparklePrismIcon size={Math.max(11, Math.round(size * 0.72))} className="text-white" />
+          <AnimatedEmoji
+            emoji={custom.glyph || "✨"}
+            size={size + 2}
+            variant={custom.family === "fluent" ? "fluent" : "noto"}
+            title={custom.label}
+          />
         )}
       </span>
     );
@@ -283,7 +294,7 @@ export function EmojiStatusBadge({
     <span
       title="Active Emoji Status"
       style={{ fontSize: size, lineHeight: 1 }}
-      className={`mc-emoji-float inline-flex shrink-0 items-center justify-center select-none drop-shadow-sm ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center select-none ${className}`}
     >
       {trimmed}
     </span>
@@ -343,12 +354,13 @@ export function AddPackPopover({
               <PackEmblemIcon packId={pack.id} size={20} />
             </span>
             <div>
-              <div className="flex items-center gap-1.5">
-                <h3 className="text-sm font-bold">{pack.title}</h3>
-                <span className="rounded-full bg-gradient-to-r from-fuchsia-500/20 to-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                  {pack.badge}
-                </span>
-              </div>
+              {/*
+                The "NITRO FREE" / "TG PREMIUM FREE" badge used to sit here, in
+                a fuchsia-to-amber gradient, on every pack. It was the loudest
+                thing in the picker and it promised a subscription product the
+                app does not sell — the packs are simply free. Removed.
+              */}
+              <h3 className="text-sm font-bold">{pack.title}</h3>
               <p className="text-xs text-muted">
                 Clicked <code className="rounded bg-white/10 px-1">:{emoji.shortcode}:</code> · {pack.items.length} animated items
               </p>
@@ -608,13 +620,13 @@ export function PackMakerModal({
             >
               <div
                 style={{ background: it.bgGradient }}
-                className={`flex h-9 w-9 items-center justify-center rounded-lg text-white shadow-sm ${ANIM_CLASS[it.animStyle]}`}
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-white shadow-sm"
               >
                 {it.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={it.imageUrl} alt="" className="h-full w-full rounded-lg object-cover" />
+                  <img src={it.imageUrl} alt="" className="h-full w-full rounded-lg object-cover" loading="lazy" decoding="async" />
                 ) : (
-                  <BuiltinEmojiSvg shortcode={it.shortcode || "star"} size={34} />
+                  <AnimatedEmoji emoji={it.glyph || "✨"} size={34} />
                 )}
               </div>
               <input

@@ -1,14 +1,15 @@
 "use client";
-import { useT as useUiText } from "@/lib/i18n";
+import { useT as useUiText, usePlural } from "@/lib/i18n";
 import { Trans as PersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
 import React, { useState } from "react";
 import { toast } from "sonner";
 import { useAdminReportDetail, useAdminReports, useMe, useResolveReport, useReportAccountAction } from "@/lib/chat-queries";
 
-/** Queue and single-target preview, inside the existing Security modal. */
+/** Staff-only report queue and single-target preview. */
 export function ModerationSection() {
   const localizedUi = useUiText();
+  const plural = usePlural();
   const { data: me } = useMe();
   const allowed = me?.role === "admin" || me?.role === "owner";
   const [open, setOpen] = useState(false);
@@ -17,17 +18,18 @@ export function ModerationSection() {
   const [offset, setOffset] = useState(0);
   const [reason, setReason] = useState("");
   const [confirm, setConfirm] = useState<"suspend" | "reinstate" | null>(null);
-  const queue = useAdminReports(allowed && open, status, offset);
+  const queue = useAdminReports(allowed, status, offset);
   const detail = useAdminReportDetail(allowed && open ? id : null);
   const resolve = useResolveReport();
   const accountAction = useReportAccountAction();
   if (!allowed) return null;
   return (
-    <section className="mb-5">
+    <section className="mb-5" data-moderation-queue="">
       <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><PersianText text={"Moderation"} /></h3>
       <div className="space-y-3 rounded-2xl border border-line bg-panel-2 p-4">
         <button type="button" className="text-sm font-semibold text-accent" onClick={() => { setOpen(!open); setId(null); }}>
           {open ? localizedUi("Close report queue") : localizedUi("Open report queue")}
+          {queue.data && <span className="ms-2 rounded-full bg-accent px-2 py-0.5 text-xs text-white" aria-label={plural("openReports", queue.data.openCount)}>{queue.data.openCount}</span>}
         </button>
         {open && <>
           <p className="text-xs text-mist"><PersianText text={"Reports show only the item reported. Suspension signs the account out and prevents access until reinstated. Owners are protected; admins cannot suspend other admins."} /></p>
@@ -38,7 +40,7 @@ export function ModerationSection() {
           </label>
           {queue.isLoading && <p className="text-sm text-mist"><PersianText text={"Loading reports…"} /></p>}
           {queue.isError && <p role="alert" className="text-sm text-danger"><PersianText text={"Couldn't load reports."} /></p>}
-          {queue.data && <p className="text-sm text-mist">{queue.data.openCount} open reports</p>}
+          {queue.data && <p className="text-sm text-mist">{plural("openReports", queue.data.openCount)}</p>}
           <ul className="space-y-1">
             {queue.data?.reports.map((report) => <li key={report.id}>
               <button type="button" className="w-full rounded-lg px-2 py-2 text-start text-sm text-ink hover:bg-hover-2" onClick={() => { setId(report.id); setConfirm(null); setReason(""); }}>

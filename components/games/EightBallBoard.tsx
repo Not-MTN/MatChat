@@ -1103,7 +1103,7 @@ export function EightBallBoard(props: PoolBoardProps) {
     <button
       type="button"
       onClick={() => setRotated((r) => !r)}
-      className="flex h-10 min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-sky-400/10 text-[12.5px] font-semibold text-sky-100 ring-1 ring-sky-300/25 transition active:scale-[0.99]"
+      className="flex h-10 min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-sky-400/10 text-[12px] font-semibold text-sky-100 ring-1 ring-sky-300/25 transition active:scale-[0.99]"
     >
       🔄 {rotated ? "Turn the table back" : "Turn the table sideways — a much bigger table"}
     </button>
@@ -1222,7 +1222,7 @@ export function EightBallBoard(props: PoolBoardProps) {
         data-pool-theatre-status=""
       >
         {result ? (
-          <span className="text-[12.5px] font-extrabold text-white">
+          <span className="text-[12px] font-extrabold text-white">
             {result.winner === yourSeat
               ? "🏆 You won!"
               : result.winner === null
@@ -1347,14 +1347,14 @@ export function EightBallBoard(props: PoolBoardProps) {
             <span className="text-[14px] font-extrabold text-white">
               {result.winner === yourSeat ? "🏆 You won!" : result.winner === null ? "🤝 Draw" : "💥 You lost"}
             </span>
-            <span className="ms-2 text-[11.5px] font-medium text-white/60">
+            <span className="ms-2 text-[11px] font-medium text-white/60">
               {resultReason(result.reason, result.winner === yourSeat)}
             </span>
           </span>
         ) : (
           <>
             <span
-              className={`turn-bob inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-bold tracking-wide ring-1 ${
+              className={`turn-bob inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide ring-1 ${
                 canPlay
                   ? "bg-emerald-400/15 text-emerald-100 ring-emerald-300/30"
                   : "bg-black/40 text-white/80 ring-white/15"
@@ -1362,18 +1362,18 @@ export function EightBallBoard(props: PoolBoardProps) {
             >
               {status.headline}
             </span>
-            {status.note && <span className="text-[11.5px] text-white/60">{status.note}</span>}
+            {status.note && <span className="text-[11px] text-white/60">{status.note}</span>}
           </>
         )}
         <span className="ms-auto flex items-center gap-1.5">
           {onEightNow && !result && (
-            <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[10.5px] font-extrabold text-amber-200 ring-1 ring-amber-300/40">
+            <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-200 ring-1 ring-amber-300/40">
               <PersianText text={"🎱 Take the 8"} />
             </span>
           )}
           {myGroup && !result && (
             <span
-              className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold ring-1 ${
+              className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${
                 myGroup === "solids"
                   ? "bg-amber-300/15 text-amber-200 ring-amber-300/30"
                   : "bg-sky-300/15 text-sky-200 ring-sky-300/30"
@@ -1393,7 +1393,7 @@ export function EightBallBoard(props: PoolBoardProps) {
         <button
           type="button"
           onClick={toggleTheatre}
-          className="mb-2 flex min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-sky-400/10 px-3 text-[12.5px] font-semibold text-sky-100 ring-1 ring-sky-300/25 transition active:scale-[0.99]"
+          className="mb-2 flex min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-sky-400/10 px-3 text-[12px] font-semibold text-sky-100 ring-1 ring-sky-300/25 transition active:scale-[0.99]"
           data-pool-cramped-hint=""
         >
           <PersianText text={"⛶ Bigger table — play full screen"} />
@@ -1456,8 +1456,8 @@ function SpinPicker({
       onPointerCancel={(ev) => ev.currentTarget.releasePointerCapture?.(ev.pointerId)}
     >
       <div className="absolute inset-1 rounded-full bg-gradient-to-br from-white via-slate-100 to-slate-300 shadow-[inset_-5px_-6px_10px_rgba(15,23,42,0.28),0_5px_12px_rgba(0,0,0,0.22)] ring-1 ring-white/80">
-        <span className="absolute inset-x-0 top-1.5 text-center text-[8px] font-black uppercase tracking-widest text-slate-500/70"><PersianText text={"follow"} /></span>
-        <span className="absolute inset-x-0 bottom-1.5 text-center text-[8px] font-black uppercase tracking-widest text-slate-500/70"><PersianText text={"draw"} /></span>
+        <span className="absolute inset-x-0 top-1.5 text-center text-[9px] font-black uppercase tracking-widest text-slate-500/70"><PersianText text={"follow"} /></span>
+        <span className="absolute inset-x-0 bottom-1.5 text-center text-[9px] font-black uppercase tracking-widest text-slate-500/70"><PersianText text={"draw"} /></span>
         <span
           className="absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-rose-500 shadow-[0_2px_5px_rgba(190,24,93,0.55)] ring-2 ring-rose-200/80 transition-[left,top] duration-75"
           style={{ left: `${dotX}px`, top: `${dotY}px` }}
@@ -1576,7 +1576,7 @@ function GroupTray({
 }) {
   return (
     <div
-      className={`flex items-center gap-1 rounded-full px-2 py-1 transition-all ${
+      className={`flex items-center gap-1 rounded-full px-2 py-1 transition-colors ${
         active ? "bg-white/10 ring-1 ring-white/25" : "bg-white/[0.03]"
       }`}
       title={label}
@@ -1594,7 +1594,7 @@ function MiniBall({ id, sunk, active }: { id: number; sunk: boolean; active: boo
   return (
     <span
       aria-hidden
-      className="inline-block rounded-full transition-all duration-300"
+      className="inline-block rounded-full transition-colors duration-300"
       style={{
         width: 15,
         height: 15,

@@ -698,6 +698,33 @@ export function summaryTurnName(summary: SummaryNames): string | null {
   return null;
 }
 
+/**
+ * The turn BADGE — the one-line, uppercase, in-board answer to "is it me?".
+ *
+ * Every board used to phrase this itself, and they disagreed: backgammon said
+ * "Your turn / Sara", Estates said "Your turn / Sara's turn", and the shelf
+ * under Estates printed its own status twice (`myTurn ? status : status`). At a
+ * glance you could not tell whether a given pill was telling you it was your
+ * move or somebody else's, because half of them name the player and half name
+ * the state. This is the single sentence every board now prints.
+ *
+ *   your move        → "Your turn"
+ *   somebody else's  → "Mira's turn"   (never a bare name: a bare name is a label)
+ *   between turns    → "Waiting…"
+ *   table finished   → "Game over"
+ */
+export function turnBadge(
+  view: { status: string; turnSeat: number | null; yourSeat: number | null },
+  nameOf: (seat: number) => string
+): string {
+  if (view.status === "finished" || view.status === "abandoned") return "Game over";
+  if (view.status === "invited") return "Not started";
+  if (view.status !== "active") return "Not started";
+  if (view.yourSeat !== null && view.turnSeat === view.yourSeat) return "Your turn";
+  if (view.turnSeat === null) return "Waiting…";
+  return `${nameOf(view.turnSeat)}'s turn`;
+}
+
 /** The one status sentence for a full view: whose turn, who won, what died. */
 export function statusLine(view: GameView): string {
   const me = view.yourSeat;

@@ -242,7 +242,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
         <button type="button" onClick={() => coverInput.current?.click()} className={`flex flex-1 min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-3 text-center ${cover ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
           {cover ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={cover.url} alt="" className="h-14 w-14 rounded-lg object-cover" />
+            <img src={cover.url} alt="" className="h-14 w-14 rounded-lg object-cover" loading="lazy" decoding="async" />
           ) : <><span className="text-lg">🖼️</span><span className="text-[12px] font-semibold"><PersianText text={"Shared cover *"} /></span><span className="text-[10px] text-fog"><PersianText text={"Auto-compressed"} /></span></>}
           {coverProg != null && <span className="text-[10px] text-accent">{Math.round(coverProg * 100)}%</span>}
         </button>

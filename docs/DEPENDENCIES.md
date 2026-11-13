@@ -9,10 +9,12 @@ Why the rule exists: before it, 17 of 35 packages in `dependencies` were importe
 by nothing. That is not untidiness, it is attack surface that ships on every
 deploy, plus the install time of a chat app pretending to be a component library.
 
-## Production dependencies (21)
+## Production dependencies (23)
 
 | Package | Why it is here | Imported by |
 | --- | --- | --- |
+| `@fontsource-variable/inter` | Inter as a self-hosted variable file, imported by `app/globals.css`. The app named "Inter" in `--font-sans` for months without ever shipping it, so every screen rendered in the OS fallback — three different designs depending on the viewer. Self-hosting rather than `next/font/google` because the build has no network to Google's font CDN and because a third-party origin would have to be allowed in the CSP for no benefit. | `app/globals.css` |
+| `@fontsource-variable/vazirmatn` | The same treatment for the Arabic script (Persian UI). `fa` had no font of its own, so it fell back to whatever the OS offered — and to `Georgia, serif` in a few old rules. Listed after Inter in the stack so Latin runs stay Inter and Persian runs pick this by `unicode-range`. | `app/globals.css` |
 | `next` | The framework. Pinned to an exact version — a patch bump of the router is a deployment change, not a routine one. | everything |
 | `react`, `react-dom` | Pinned to 19.2.8 alongside Next 16.4.6. | components |
 | `better-auth` | Sessions, credentials, password reset, e-mail verification, account linking. See the versioning note below. | `lib/auth.ts`, `app/api/auth/[...all]` |
@@ -33,12 +35,15 @@ deploy, plus the install time of a chat app pretending to be a component library
 | `jsqr` | Decodes a verification code from a screenshot, which is the only way to scan on a desktop browser — `BarcodeDetector` is not implemented there. Runs entirely on the device; the image is never uploaded. | `components/chat/SecretVerifyQr.tsx` |
 | `tsx` | **In `dependencies` on purpose.** The self-hosted cron path is `npm run jobs:cleanup`, which runs a `.ts` file; on an install without dev dependencies, `tsx` is what makes that possible. | `package.json` scripts |
 
-## Declared development dependencies (18)
+## Declared development dependencies (19)
 
 `typescript`, `eslint`, `eslint-config-next`, `tailwindcss`, `@tailwindcss/postcss`,
 `drizzle-kit`, `@electric-sql/pglite`, `jsdom`, `@playwright/test`, `@types/node`,
 `@types/react`, `@types/react-dom`, `@types/pg`, `@types/jsdom`, `@types/web-push`,
-`@types/qrcode`, `pngjs`, `@types/pngjs`.
+`@types/qrcode`, `pngjs`, `@types/pngjs`, `babel-plugin-react-compiler`.
+
+`babel-plugin-react-compiler` supports the opt-in Next.js build trial documented in
+[REACT_COMPILER_TRIAL.md](REACT_COMPILER_TRIAL.md); it is not enabled by default.
 
 `pngjs` is named explicitly even though `qrcode` already pulls it in: the UI suite
 decodes the verification code's PNG to prove the rendered image is actually
@@ -110,6 +115,8 @@ already allows, so the fix is `overrides` rather than vendoring or waiting.
 
 | Advisory | Path | Why it is accepted rather than silenced |
 | --- | --- | --- |
+| `@fontsource-variable/inter` | Inter as a self-hosted variable file, imported by `app/globals.css`. The app named "Inter" in `--font-sans` for months without ever shipping it, so every screen rendered in the OS fallback — three different designs depending on the viewer. Self-hosting rather than `next/font/google` because the build has no network to Google's font CDN and because a third-party origin would have to be allowed in the CSP for no benefit. | `app/globals.css` |
+| `@fontsource-variable/vazirmatn` | The same treatment for the Arabic script (Persian UI). `fa` had no font of its own, so it fell back to whatever the OS offered — and to `Georgia, serif` in a few old rules. Listed after Inter in the stack so Latin runs stay Inter and Persian runs pick this by `unicode-range`. | `app/globals.css` |
 | GHSA-67mh-4wv8-2f99 — `esbuild <= 0.24.2`, moderate: its dev server lets any website read responses | `drizzle-kit → @esbuild-kit/esm-loader → @esbuild-kit/core-utils → esbuild@0.18.20` (a nested copy) | The vulnerable behaviour is `esbuild serve`, which MatChat never starts; the loader is used for `drizzle-kit generate/push`. npm also includes this chain in `--omit=dev` audit because of the Better Auth peer, so it must not be described as absent from the production dependency tree. `@esbuild-kit/core-utils` pins `esbuild ~0.18.20` exactly, and `drizzle-kit@0.31.10` *is* the latest stable release, so no fixed version exists to move to. |
 | The same chain, re-attributed to `better-auth` | `better-auth` declares `drizzle-kit` as a **peer** dependency, so npm auto-installs it | The Better Auth 1.7.20 upgrade did not remove this peer chain. npm suggests a breaking downgrade of drizzle-kit to 0.18.1, which has not been accepted. |
 

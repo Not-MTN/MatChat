@@ -1,5 +1,6 @@
 "use client";
 import { useT as useUiText } from "@/lib/i18n";
+import { RowSkeletonList } from "@/components/ui/RowSkeleton";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -111,7 +112,7 @@ export function ForwardModal({
       {open && (
         <div className="flex max-h-[80vh] flex-col">
           <div className="border-b border-line/60 px-4 py-3">
-            <h2 className="text-[17px] font-bold text-ink">
+            <h2 className="text-[16px] font-bold text-ink">
               <PersianText text={"Forward"} /> {messages.length > 1 ? `${messages.length} messages` : localizedUi("message")}
             </h2>
             <p className="mt-0.5 text-xs text-mist"><PersianText text={"Choose where to send a copy."} /></p>
@@ -129,7 +130,7 @@ export function ForwardModal({
 
           <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
             {!chats ? (
-              <div className="px-4 py-10 text-center text-sm text-fog"><PersianText text={"Loading chats…"} /></div>
+              <RowSkeletonList rows={6} avatarSize={40} />
             ) : targets.length === 0 ? (
               <div className="px-4 py-10 text-center text-sm text-fog">
                 {q ? `No chats match “${query}”.` : localizedUi("No chats you can post in.")}

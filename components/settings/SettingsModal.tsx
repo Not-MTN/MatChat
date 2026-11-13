@@ -2,7 +2,9 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import { Trans, useT } from "@/lib/i18n";
-import React, { useEffect, useMemo, useState } from "react";
+import { CachedMediaRow } from "./CachedMediaRow";
+import { UsageRow } from "./UsageRow";
+import React, { startTransition, useCallback, useEffect, useMemo, useState } from "react";
 import { parseQuietHours } from "@/lib/quiet-hours";
 import { PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH } from "@/lib/validation";
 import { toast } from "sonner";
@@ -11,6 +13,7 @@ import { userLabel, type PrivacyScope, PRIVACY_LABELS, DEFAULT_PRIVACY } from "@
 import { signOutAndLeave } from "@/lib/auth-client";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
+import { Field as FormField, Select as FormSelect, SettingRow, Slider, Toggle } from "@/components/ui/Field";
 import { RecoveryBotsSection } from "@/components/settings/RecoveryBotsSection";
 import { usePrefs } from "@/components/providers";
 import {
@@ -24,6 +27,7 @@ import {
 } from "@/lib/notifications";
 import {
   APP_ICON_HUES,
+  DEFAULT_CHAT_PREFS,
   MAX_SAVED_ACCOUNTS,
   MESSAGE_COLORS,
   NAME_COLORS,
@@ -34,6 +38,7 @@ import {
   upsertSavedAccount,
   type AppIconId,
   type ChatListView,
+  type ChatPrefs,
   type MessageColorId,
   type MessageCorners,
   type MicDevice,
@@ -47,16 +52,62 @@ import { UNDO_WINDOW_SECONDS, clampUndoWindow } from "@/lib/undo-send";
 
 type Page = "home" | "account" | "chat" | "privacy" | "blocked" | "devices" | "themes" | "notifications";
 
+/** The one place a page's name is written, so the header and search agree. */
+/**
+ * What settings search looks at (4.27).
+ *
+ * Deliberately a static list and not a crawl of the DOM: a crawl only finds what
+ * happens to be rendered, which is the page you are already on — exactly the
+ * case that needs no search. Every entry is a thing a person might type.
+ */
+const SEARCH_INDEX: { page: Page; label: string; words: string }[] = [
+  { page: "chat", label: "Chat settings", words: "appearance wallpaper wallpaper theme bubble message colour corners text size compact simple mode vibration swipe enter" },
+  { page: "chat", label: "Wallpaper & chat theme", words: "wallpaper background pattern aurora dusk paper mint" },
+  { page: "chat", label: "Message colour", words: "bubble colour outgoing tint" },
+  { page: "chat", label: "Text size", words: "font size bigger smaller readable text" },
+  { page: "chat", label: "Simple mode", words: "minimal calm fewer badges clean" },
+  { page: "chat", label: "Vibration", words: "haptics buzz tap phone" },
+  { page: "chat", label: "Sounds", words: "sound tone audio beep notification" },
+  { page: "chat", label: "Swipe action", words: "gesture swipe archive pin mute delete folder" },
+  { page: "chat", label: "Undo send window", words: "undo send delay cancel seconds" },
+  { page: "themes", label: "Themes", words: "theme palette day night dark light colour scheme" },
+  { page: "themes", label: "Night mode", words: "dark mode auto night schedule" },
+  { page: "account", label: "Account", words: "profile name username bio phone birthday email accounts" },
+  { page: "account", label: "Change login email", words: "email address login change" },
+  { page: "notifications", label: "Notifications", words: "alerts push background device permission quiet hours" },
+  { page: "notifications", label: "Quiet hours", words: "do not disturb mute schedule silent" },
+  { page: "privacy", label: "Privacy & security", words: "privacy last seen read receipts blocked devices sessions" },
+  { page: "privacy", label: "Two-step verification", words: "2fa two step password second factor" },
+  { page: "privacy", label: "Read receipts", words: "seen ticks privacy" },
+  { page: "privacy", label: "Active sessions", words: "devices logged in sign out" },
+  { page: "privacy", label: "Blocked users", words: "block unblock people" },
+  { page: "privacy", label: "Delete my account", words: "delete remove account danger zone" },
+  ];
+
+const PAGE_TITLES: Record<Page, string> = {
+  home: "Settings",
+  account: "Account",
+  chat: "Chat settings",
+  privacy: "Privacy & security",
+  blocked: "Blocked users",
+  devices: "Devices",
+  themes: "Themes",
+  notifications: "Notifications",
+};
+
 export function SettingsModal({
   open,
   onClose,
   onOpenEditProfile,
   onOpenSecurity,
+  initialPage,
 }: {
   open: boolean;
   onClose: () => void;
   onOpenEditProfile?: () => void;
   onOpenSecurity?: () => void;
+  /** Section to land on — the command palette names a section, so it opens one. */
+  initialPage?: Page;
 }) {
   return (
     <Modal open={open} onClose={onClose} size="xl">
@@ -65,6 +116,7 @@ export function SettingsModal({
       */}
       <SettingsPanel
         key={open ? "open" : "closed"}
+        initialPage={initialPage}
         onClose={onClose}
         onOpenEditProfile={onOpenEditProfile}
         onOpenSecurity={onOpenSecurity}
@@ -77,33 +129,30 @@ function SettingsPanel({
   onClose,
   onOpenEditProfile,
   onOpenSecurity,
+  initialPage,
 }: {
   onClose: () => void;
   onOpenEditProfile?: () => void;
   onOpenSecurity?: () => void;
+  initialPage?: Page;
 }) {
   const t = useT();
   const { data: me } = useMe();
-  const [page, setPage] = useState<Page>("home");
+  const [page, setPage] = useState<Page>(initialPage ?? "home");
+  /**
+   * 6.11 — navigating between settings sections is the app's worst case for a
+   * blocking update: each page is a different 100–400 line component, several of
+   * them with their own queries. Marking the navigation as a transition keeps the
+   * rail responsive (the row you tapped highlights immediately) while the page
+   * that replaces it renders.
+   */
+  const navigate = useCallback((next: Page) => {
+    startTransition(() => setPage(next));
+  }, []);
 
   const activeDesktopTab: Page = page === "home" ? "chat" : page;
 
-  const title =
-    page === "home"
-      ? "Settings"
-      : page === "account"
-        ? "Account"
-        : page === "chat"
-          ? "Chat settings"
-          : page === "privacy"
-            ? "Privacy & security"
-            : page === "blocked"
-              ? "Blocked users"
-              : page === "devices"
-                ? "Devices"
-                : page === "notifications"
-                  ? "Notifications"
-                  : "Themes";
+  const title = PAGE_TITLES[page];
 
   const desktopNavItems: { id: Page; label: string; hint: string }[] = [
     { id: "chat", label: "Chat settings", hint: "Appearance & media" },
@@ -112,6 +161,30 @@ function SettingsPanel({
     { id: "notifications", label: "Notifications", hint: "Alerts & sounds" },
     { id: "privacy", label: "Privacy & security", hint: "2FA & recovery" },
   ];
+
+  /*
+   * 4.27 — search inside settings, instead of more categories.
+   *
+   * The problem with a settings screen is never that it has too few sections;
+   * it is that you cannot find the one switch you came for. Every runtime entry
+   * here is a thing a person might type — "night", "vibrate", "haptics",
+   * "wallpaper", "language", "two-step", "delete my account" — mapped to the
+   * page that owns it, with the words that page uses so the result reads back
+   * like an answer rather than a category.
+   *
+   * Deliberately a static list and not a crawl of the DOM: a DOM crawl would
+   * only find what happens to be rendered, which is the one page you are already
+   * on — exactly the case that needs no search.
+   */
+  const [settingsQuery, setSettingsQuery] = useState("");
+  const settingsResults = useMemo(() => {
+    const q = settingsQuery.trim().toLowerCase();
+    if (q.length < 2) return [];
+    return SEARCH_INDEX.filter(
+      (entry) =>
+        entry.label.toLowerCase().includes(q) || entry.words.includes(q)
+    ).slice(0, 6);
+  }, [settingsQuery]);
 
   return (
     <div className="flex max-h-[86dvh] overflow-hidden rounded-2xl md:h-[min(640px,84dvh)]">
@@ -141,6 +214,46 @@ function SettingsPanel({
           </span>
         </button>
 
+        {/*
+          4.27 — the rail is a set of five destinations, and five is already more
+          than anyone scans. A search box is worth more than a sixth category:
+          it answers "where is the vibration switch" in one line instead of
+          asking the reader to guess which of Appearance / Account / Privacy owns
+          it.
+        */}
+        <label className="sr-only" htmlFor="settings-search">
+          {t("Search settings")}
+        </label>
+        <input
+          id="settings-search"
+          type="search"
+          value={settingsQuery}
+          onChange={(event) => setSettingsQuery(event.target.value)}
+          placeholder={t("Search settings")}
+          className="mb-2 w-full rounded-xl border border-line/70 bg-panel-2 px-2.5 py-1.5 text-[12px] text-ink placeholder:text-fog focus:border-accent/60 focus:outline-none"
+        />
+        {settingsResults.length > 0 ? (
+          <ul className="mb-2 space-y-0.5" data-settings-results="">
+            {settingsResults.map((hit) => (
+              <li key={`${hit.page}-${hit.label}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigate(hit.page);
+                    setSettingsQuery("");
+                  }}
+                  className="w-full rounded-lg px-2 py-1.5 text-start text-[12px] text-ink transition-colors hover:bg-hover"
+                >
+                  <span className="block truncate font-semibold">{t(hit.label)}</span>
+                  <span className="block truncate text-[10px] text-fog">{t(PAGE_TITLES[hit.page])}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : settingsQuery.trim().length >= 2 ? (
+          <p className="mb-2 px-2 text-[11px] text-fog">{t("No setting matches that.")}</p>
+        ) : null}
+
         <div className="mb-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider text-fog">
           {t("Settings Studio")}
         </div>
@@ -154,7 +267,7 @@ function SettingsPanel({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setPage(item.id)}
+                onClick={() => navigate(item.id)}
                 className={`flex w-full flex-col rounded-xl px-3 py-2 text-start transition ${
                   selected
                     ? "bg-accent/15 text-accent ring-1 ring-accent/30"
@@ -162,7 +275,7 @@ function SettingsPanel({
                 }`}
               >
                 <span className="text-[13px] font-semibold">{t(item.label)}</span>
-                <span className="truncate text-[10.5px] text-mist">{t(item.hint)}</span>
+                <span className="truncate text-[10px] text-mist">{t(item.hint)}</span>
               </button>
             );
           })}
@@ -176,7 +289,7 @@ function SettingsPanel({
             {page !== "home" && (
               <button
                 onClick={() =>
-                  setPage(
+                  navigate(
                     page === "blocked" || page === "devices"
                       ? "privacy"
                       : page === "themes"
@@ -213,28 +326,28 @@ function SettingsPanel({
             <>
               <div className="md:hidden">
                 <HomePage
-                  onAccount={() => setPage("account")}
-                  onChat={() => setPage("chat")}
-                  onPrivacy={() => setPage("privacy")}
-                  onNotifications={() => setPage("notifications")}
+                  onAccount={() => navigate("account")}
+                  onChat={() => navigate("chat")}
+                  onPrivacy={() => navigate("privacy")}
+                  onNotifications={() => navigate("notifications")}
                   onOpenEditProfile={onOpenEditProfile}
                 />
               </div>
               <div className="hidden md:block">
-                <ChatSettingsPage onThemes={() => setPage("themes")} />
+                <ChatSettingsPage onThemes={() => navigate("themes")} />
               </div>
             </>
           )}
           {page === "account" && (
             <AccountPage onOpenEditProfile={onOpenEditProfile} onOpenSecurity={onOpenSecurity} />
           )}
-          {page === "chat" && <ChatSettingsPage onThemes={() => setPage("themes")} />}
-          {page === "themes" && <ThemesPage />}
+          {page === "chat" && <ChatSettingsPage onThemes={() => navigate("themes")} />}
+          {page === "themes" && <ThemesPage onAdvanced={() => navigate("chat")} />}
           {page === "privacy" && (
             <PrivacyPage
               onOpenSecurity={onOpenSecurity}
-              onBlocked={() => setPage("blocked")}
-              onDevices={() => setPage("devices")}
+              onBlocked={() => navigate("blocked")}
+              onDevices={() => navigate("devices")}
             />
           )}
           {page === "notifications" && <NotificationsPage />}
@@ -264,7 +377,7 @@ function HomePage({
     <div className="space-y-3">
       <button
         onClick={onOpenEditProfile}
-        className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-3 py-3 text-start transition-all hover:bg-hover hover:shadow-sm"
+        className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-3 py-3 text-start transition-colors hover:bg-hover hover:shadow-sm"
       >
         <Avatar
           label={me ? userLabel(me) : "me"}
@@ -482,7 +595,7 @@ function AccountForm({
           <button
             onClick={saveProfile}
             disabled={update.isPending}
-            className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-2.5 text-sm font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
+            className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-2.5 text-sm font-semibold text-white shadow-md transition-colors hover:shadow-lg disabled:opacity-50"
           >
             {update.isPending ? localizedUi("Saving…") : localizedUi("Save profile")}
           </button>
@@ -641,273 +754,352 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
               <LanguageCard label="فارسی" selected={prefs.language === "fa"} onSelect={() => setPrefs({ language: "fa" })} />
             </div>
           </div>
-          <div>
-            <div className="mb-1 flex justify-between text-sm text-ink">
-              <span>{t("Text size")}</span>
-              <span className="text-fog">{prefs.textSize}px</span>
-            </div>
-            <input
-              type="range"
-              min={12}
-              max={20}
-              value={prefs.textSize}
-              onChange={(e) => setPrefs({ textSize: Number(e.target.value) })}
-              className="w-full accent-[var(--color-accent)]"
-            />
-          </div>
+          <Slider
+            label={t("Text size")}
+            value={prefs.textSize}
+            min={12}
+            max={20}
+            valueText={`${prefs.textSize}px`}
+            onChange={(next) => setPrefs({ textSize: next })}
+          />
           <div>
             <div className="mb-2 text-sm font-medium text-ink"><Trans text={"Chat wallpaper"} /></div>
             <div className="grid grid-cols-3 gap-2">
               {WALLPAPERS.map((w) => (
-                <button
-                  key={w.id}
-                  onClick={() => setPrefs({ wallpaper: w.id as WallpaperId })}
-                  aria-label={w.label}
-                  aria-pressed={prefs.wallpaper === w.id}
-                  className={`h-14 rounded-xl border bg-canvas ${prefs.wallpaper === w.id ? "border-accent ring-2 ring-accent/40" : "border-line"}`}
-                  // Preview in the theme that is actually on screen, so the
-                  // swatch matches what the chat will look like.
-                  style={{ backgroundImage: night ? w.css : w.dayCss, backgroundSize: w.id === "dots" ? "12px 12px" : "cover" }}
-                  title={w.label}
-                />
-              ))}
+                  <button
+                    key={w.id}
+                    onClick={() => setPrefs({ wallpaper: w.id as WallpaperId })}
+                    aria-label={w.label}
+                    aria-pressed={prefs.wallpaper === w.id}
+                    className={`h-14 rounded-xl border bg-canvas ${prefs.wallpaper === w.id ? "border-accent ring-2 ring-accent/40" : "border-line"}`}
+                    // Preview in the theme that is actually on screen, so the
+                    // swatch matches what the chat will look like.
+                    style={{ backgroundImage: night ? w.css : w.dayCss, backgroundSize: w.id === "dots" ? "12px 12px" : "cover" }}
+                    title={w.label}
+                  />
+                ))}
+              </div>
             </div>
-          </div>
-          <div>
-            <div className="mb-2 text-sm font-medium text-ink"><Trans text={"Name color"} /></div>
-            <div className="flex gap-2">
-              {(Object.keys(nameColors) as NameColorId[]).map((id) => (
-                <button
-                  key={id}
-                  onClick={() => setPrefs({ nameColor: id })}
-                  className={`h-8 w-8 rounded-full ring-offset-2 ring-offset-panel-2 transition-shadow ${prefs.nameColor === id ? "ring-2 ring-accent" : ""}`}
-                  style={{ background: nameColors[id] }}
-                  aria-label={id}
-                  aria-pressed={prefs.nameColor === id}
-                />
-              ))}
-            </div>
-          </div>
-          <div>
-            <div className="mb-2 text-sm font-medium text-ink"><Trans text={"Message color"} /></div>
-            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label={translateStaticLabel("Message color")}>
-              {(Object.keys(MESSAGE_COLORS) as MessageColorId[]).map((id) => {
-                const c = MESSAGE_COLORS[id];
-                const selected = prefs.messageColor === id;
-                return (
+            <div>
+              <div className="mb-2 text-sm font-medium text-ink"><Trans text={"Name color"} /></div>
+              <div className="flex gap-2">
+                {(Object.keys(nameColors) as NameColorId[]).map((id) => (
                   <button
                     key={id}
-                    onClick={() => setPrefs({ messageColor: id })}
-                    role="radio"
-                    aria-checked={selected}
-                    aria-label={c.label}
-                    title={c.label}
-                    className={`flex h-14 items-center justify-center rounded-xl border transition-shadow ${
-                      selected ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-line-strong"
-                    }`}
-                    style={{
-                      // Preview in the theme actually on screen so the swatch
-                      // shows exactly how the message will read.
-                      backgroundImage: night ? `linear-gradient(180deg, ${c.night[0]} 0%, ${c.night[1]} 100%)` : undefined,
-                      backgroundColor: night ? undefined : c.day,
-                    }}
-                  >
-                    <span
-                      className="rounded-md px-2 py-0.5 text-[12px] font-semibold leading-tight"
-                      style={{ color: night ? c.nightText : c.dayText }}
+                    onClick={() => setPrefs({ nameColor: id })}
+                    className={`h-8 w-8 rounded-full ring-offset-2 ring-offset-panel-2 transition-shadow ${prefs.nameColor === id ? "ring-2 ring-accent" : ""}`}
+                    style={{ background: nameColors[id] }}
+                    aria-label={id}
+                    aria-pressed={prefs.nameColor === id}
+                  />
+                ))}
+              </div>
+            </div>
+            <div>
+              <div className="mb-2 text-sm font-medium text-ink"><Trans text={"Message color"} /></div>
+              <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label={translateStaticLabel("Message color")}>
+                {(Object.keys(MESSAGE_COLORS) as MessageColorId[]).map((id) => {
+                  const c = MESSAGE_COLORS[id];
+                  const selected = prefs.messageColor === id;
+                  return (
+                    <button
+                      key={id}
+                      onClick={() => setPrefs({ messageColor: id })}
+                      role="radio"
+                      aria-checked={selected}
+                      aria-label={c.label}
+                      title={c.label}
+                      className={`flex h-14 items-center justify-center rounded-xl border transition-shadow ${
+                        selected ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-line-strong"
+                      }`}
+                      style={{
+                        // Preview in the theme actually on screen so the swatch
+                        // shows exactly how the message will read.
+                        backgroundImage: night ? `linear-gradient(180deg, ${c.night[0]} 0%, ${c.night[1]} 100%)` : undefined,
+                        backgroundColor: night ? undefined : c.day,
+                      }}
                     >
-                      Aa
-                    </span>
-                  </button>
-                );
-              })}
+                      <span
+                        className="rounded-md px-2 py-0.5 text-[12px] font-semibold leading-tight"
+                        style={{ color: night ? c.nightText : c.dayText }}
+                      >
+                        Aa
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1 text-[12px] leading-snug text-fog">
+                <PersianText text={"Colour of your outgoing messages. Every choice keeps the text readable in Day and Night."} />
+              </p>
             </div>
-            <p className="mt-1 text-[12px] leading-snug text-fog">
-              <PersianText text={"Colour of your outgoing messages. Every choice keeps the text readable in Day and Night."} />
-            </p>
-          </div>
-          <button onClick={onThemes} className="w-full text-start text-sm text-accent">
-            <Trans text={"Browse wallpapers"} />
-          </button>
-          <SelectRow
-            label="Message corners"
-            value={prefs.messageCorners}
-            options={[
-              { id: "rounded", label: "Rounded" },
-              { id: "soft", label: "Soft" },
-              { id: "sharp", label: "Sharp" },
-            ]}
-            onChange={(v) => setPrefs({ messageCorners: v as MessageCorners })}
-          />
-          <SelectRow
-            label="Chat list view"
-            value={prefs.chatListView}
-            options={[
-              { id: "two", label: "Two-line" },
-              { id: "three", label: "Three-line" },
-            ]}
-            onChange={(v) => setPrefs({ chatListView: v as ChatListView })}
-          />
-          <div>
-            <div className="mb-2 text-sm font-medium text-ink"><Trans text={"App icon"} /></div>
-            <div className="flex gap-2">
-              {(Object.keys(APP_ICON_HUES) as AppIconId[]).map((id) => (
-                <button
-                  key={id}
-                  onClick={() => setPrefs({ appIcon: id })}
-                  className={`flex h-12 w-12 items-center justify-center rounded-2xl text-white ${prefs.appIcon === id ? "ring-2 ring-accent" : ""}`}
-                  style={{ background: APP_ICON_HUES[id] }}
-                  title={id}
-                >
-                  M
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Chat list gestures"} /></h3>
-        <div className="rounded-2xl border border-line bg-panel-2 p-4">
-          <SelectRow
-            label="Swipe action"
-            value={prefs.swipeAction}
-            options={[
-              { id: "archive", label: "Archive" },
-              { id: "pin", label: "Pin" },
-              { id: "delete", label: "Delete" },
-              { id: "mute", label: "Mute" },
-              { id: "folder", label: "Change folder" },
-            ]}
-            onChange={(v) => setPrefs({ swipeAction: v as SwipeAction })}
-          />
-          <p className="mt-2 text-xs text-fog">Swipe a chat in the list to {prefs.swipeAction} it.</p>
-        </div>
-      </section>
-
-      <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Night mode"} /></h3>
-        <div className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
-          <ToggleRow
-            title={translateStaticLabel("Auto night mode")}
-            description="Switch to night theme after 7pm and back at 7am."
-            checked={prefs.autoNight}
-            onChange={(v) => setPrefs({ autoNight: v })}
-          />
-        </div>
-      </section>
-
-      <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Media and sound"} /></h3>
-        <div className="overflow-hidden rounded-2xl border border-line bg-panel-2 px-4">
-          <ToggleRow title={translateStaticLabel("Tap to show next media")} description="Advance through albums with a tap." checked={prefs.tapNextMedia} onChange={(v) => setPrefs({ tapNextMedia: v })} />
-          <div className="border-t border-line/60" />
-          <ToggleRow title={translateStaticLabel("Pause music while recording")} checked={prefs.pauseMusicRecording} onChange={(v) => setPrefs({ pauseMusicRecording: v })} />
-          <div className="border-t border-line/60" />
-          <ToggleRow title={translateStaticLabel("Pause music while playing media")} checked={prefs.pauseMusicMedia} onChange={(v) => setPrefs({ pauseMusicMedia: v })} />
-          <div className="border-t border-line/60" />
-          <ToggleRow
-            title={translateStaticLabel("Save listening history")}
-            description="Recently played shows up in Music. Turn off and new plays stop being recorded."
-            checked={prefs.historyEnabled}
-            onChange={(v) => setPrefs({ historyEnabled: v })}
-          />
-          <div className="border-t border-line/60 px-0 py-3">
-            <p className="text-[12px] leading-snug text-fog" data-music-platform-note="">
-              <PersianText text={"Music plays in this browser on phones, tablets, and desktops. For lock-screen controls and background audio on iPhone/iPad, install MatChat to your Home Screen. Android and desktop browsers usually keep Media Session controls without installing."} />
-            </p>
-          </div>
-          <div className="border-t border-line/60 py-3">
+            <button onClick={onThemes} className="w-full text-start text-sm text-accent">
+              <Trans text={"Browse wallpapers"} />
+            </button>
             <SelectRow
-              label="Microphone for voice messages"
-              value={prefs.microphone}
+              label="Message corners"
+              value={prefs.messageCorners}
               options={[
-                { id: "default", label: "Default" },
-                { id: "communications", label: "Communications" },
+                { id: "rounded", label: "Rounded" },
+                { id: "soft", label: "Soft" },
+                { id: "sharp", label: "Sharp" },
               ]}
-              onChange={(v) => setPrefs({ microphone: v as MicDevice })}
+              onChange={(v) => setPrefs({ messageCorners: v as MessageCorners })}
             />
-          </div>
-        </div>
-      </section>
-
-      <section>
-        <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Other settings"} /></h3>
-        <div className="overflow-hidden rounded-2xl border border-line bg-panel-2 px-4">
-          <ToggleRow title={translateStaticLabel("Send with Enter")} description="Shift+Enter still inserts a new line." checked={prefs.sendWithEnter} onChange={(v) => setPrefs({ sendWithEnter: v })} />
-          <div className="border-t border-line/60 py-3">
             <SelectRow
-              label="Undo send window"
-              value={String(prefs.undoSendWindow)}
-              options={UNDO_WINDOW_SECONDS.map((seconds) => ({
-                id: String(seconds),
-                label: seconds === 0 ? "Off — send immediately" : `${seconds} seconds`,
-              }))}
-              onChange={(v) => setPrefs({ undoSendWindow: clampUndoWindow(v) })}
+              label="Chat list view"
+              value={prefs.chatListView}
+              options={[
+                { id: "two", label: "Two-line" },
+                { id: "three", label: "Three-line" },
+              ]}
+              onChange={(v) => setPrefs({ chatListView: v as ChatListView })}
             />
-            <p className="mt-1 text-xs text-fog">
-              <PersianText text={"A send you cancel was never sent — nothing reaches the other side, and no copy of it is left in the chat. Leaving the tab while one is waiting still sends it; only Undo stops it."} />
-            </p>
+            <div>
+              <div className="mb-2 text-sm font-medium text-ink"><Trans text={"App icon"} /></div>
+              <div className="flex gap-2">
+                {(Object.keys(APP_ICON_HUES) as AppIconId[]).map((id) => (
+                  <button
+                    key={id}
+                    onClick={() => setPrefs({ appIcon: id })}
+                    className={`flex h-12 w-12 items-center justify-center rounded-2xl text-white ${prefs.appIcon === id ? "ring-2 ring-accent" : ""}`}
+                    style={{ background: APP_ICON_HUES[id] }}
+                    title={id}
+                  >
+                    M
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-/**
- * Miniature chat preview used to pick Day or Night. Painted with literal
- * colours — not the theme tokens — because each card must show its own theme
- * regardless of which one is currently applied to the page.
- */
-function ThemeCard({
-  label,
-  mode,
-  selected,
-  disabled,
-  onSelect,
-}: {
-  label: string;
-  mode: "day" | "dark";
-  selected: boolean;
-  disabled?: boolean;
-  onSelect: () => void;
-}) {
-  const t = useT();
-  const day = mode === "day";
-  const palette = day
-    ? { canvas: "#dfe7ef", inBubble: "#ffffff", outBubble: "#effdde", ink: "#000000", panel: "#ffffff", accent: "#3390ec" }
-    : { canvas: "#0b0d14", inBubble: "#1e232f", outBubble: "#10B981", ink: "#f0f2f5", panel: "#12141c", accent: "#10B981" };
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      aria-label={`${label} theme`}
-      onClick={onSelect}
-      className={`overflow-hidden rounded-2xl border text-start transition-shadow ${
-        selected ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-line-strong"
-      } ${disabled ? "opacity-60" : ""}`}
-    >
-      <div className="relative h-[84px] w-full p-2.5" style={{ background: palette.canvas }}>
-        <span
-          className="absolute start-2.5 top-2.5 block h-5 w-[58%] rounded-[10px] rounded-se-[4px]"
-          style={{ background: palette.inBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
-        />
-        <span
-          className="absolute end-2.5 top-[34px] block h-5 w-[50%] rounded-[10px] rounded-ee-[4px]"
-          style={{ background: palette.outBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
-        />
-        <span
-          className="absolute bottom-2 start-2.5 end-2.5 flex h-6 items-center justify-end rounded-full pe-1"
-          style={{ background: palette.panel, boxShadow: "0 1px 2px rgba(16,35,47,0.12)" }}
-        >
-          <span className="block h-4 w-4 rounded-full" style={{ background: palette.accent }} />
-        </span>
+        </section>
+  
+        <section>
+          <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Chat list gestures"} /></h3>
+          <div className="rounded-2xl border border-line bg-panel-2 p-4">
+            <SelectRow
+              label="Swipe action"
+              value={prefs.swipeAction}
+              options={[
+                { id: "archive", label: "Archive" },
+                { id: "pin", label: "Pin" },
+                { id: "delete", label: "Delete" },
+                { id: "mute", label: "Mute" },
+                { id: "folder", label: "Change folder" },
+              ]}
+              onChange={(v) => setPrefs({ swipeAction: v as SwipeAction })}
+            />
+            <p className="mt-2 text-xs text-fog">Swipe a chat in the list to {prefs.swipeAction} it.</p>
+          </div>
+        </section>
+  
+        <section>
+          <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Night mode"} /></h3>
+          <div className="rounded-2xl border border-line bg-panel-2 px-4 py-3">
+            <ToggleRow
+              title={translateStaticLabel("Auto night mode")}
+              description="Switch to night theme after 7pm and back at 7am."
+              checked={prefs.autoNight}
+              onChange={(v) => setPrefs({ autoNight: v })}
+            />
+          </div>
+        </section>
+  
+        <section>
+          <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Media and sound"} /></h3>
+          <div className="overflow-hidden rounded-2xl border border-line bg-panel-2 px-4">
+            <ToggleRow title={translateStaticLabel("Tap to show next media")} description="Advance through albums with a tap." checked={prefs.tapNextMedia} onChange={(v) => setPrefs({ tapNextMedia: v })} />
+            <div className="border-t border-line/60" />
+            <ToggleRow title={translateStaticLabel("Pause music while recording")} checked={prefs.pauseMusicRecording} onChange={(v) => setPrefs({ pauseMusicRecording: v })} />
+            <div className="border-t border-line/60" />
+            <ToggleRow title={translateStaticLabel("Pause music while playing media")} checked={prefs.pauseMusicMedia} onChange={(v) => setPrefs({ pauseMusicMedia: v })} />
+            <div className="border-t border-line/60" />
+            <ToggleRow
+              title={translateStaticLabel("Save listening history")}
+              description="Recently played shows up in Music. Turn off and new plays stop being recorded."
+              checked={prefs.historyEnabled}
+              onChange={(v) => setPrefs({ historyEnabled: v })}
+            />
+            <div className="border-t border-line/60 px-0 py-3">
+              <p className="text-[12px] leading-snug text-fog" data-music-platform-note="">
+                <PersianText text={"Music plays in this browser on phones, tablets, and desktops. For lock-screen controls and background audio on iPhone/iPad, install MatChat to your Home Screen. Android and desktop browsers usually keep Media Session controls without installing."} />
+              </p>
+            </div>
+            <div className="border-t border-line/60 py-3">
+              <SelectRow
+                label="Microphone for voice messages"
+                value={prefs.microphone}
+                options={[
+                  { id: "default", label: "Default" },
+                  { id: "communications", label: "Communications" },
+                ]}
+                onChange={(v) => setPrefs({ microphone: v as MicDevice })}
+              />
+            </div>
+          </div>
+        </section>
+  
+        <section>
+          <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Other settings"} /></h3>
+          <div className="overflow-hidden rounded-2xl border border-line bg-panel-2 px-4">
+            <ToggleRow title={translateStaticLabel("Send with Enter")} description="Shift+Enter still inserts a new line." checked={prefs.sendWithEnter} onChange={(v) => setPrefs({ sendWithEnter: v })} />
+            <ToggleRow
+              title={translateStaticLabel("Compact player bar")}
+              description="Shrink the minimised music bar to artwork, title, play and close."
+              checked={prefs.compactPlayer}
+              onChange={(v) => setPrefs({ compactPlayer: v })}
+            />
+            {/*
+              Simple mode is the owner's "one primary action per screen" rule as
+              a switch: it hides badges, folder chips and secondary meta rather
+              than removing the features, so nothing is lost — it is folded.
+            */}
+            {/*
+              4.31 — how much this browser is holding, and one button to let it
+              go. The number is real (`navigator.storage.estimate()`), and the
+              copy says whose space it is, because "340 MB" on a settings screen
+              with no owner reads as a threat.
+            */}
+            <CachedMediaRow />
+            {/*
+              5.10 — what this browser has counted, and one button to forget it.
+              Next to "cached media" because both answer "what does this app
+              keep on my machine".
+            */}
+            <UsageRow />
+            <ToggleRow
+              title={translateStaticLabel("Simple mode")}
+              description="Hide badges, folder chips and secondary labels. Fewer things on every screen."
+              checked={prefs.simpleMode}
+              onChange={(v) => setPrefs({ simpleMode: v })}
+            />
+            <ToggleRow
+              title={translateStaticLabel("Vibration")}
+              description="A short tap when you send, react or when something fails. Phones only."
+              checked={prefs.haptics}
+              onChange={(v) => setPrefs({ haptics: v })}
+            />
+            {/*
+              7.1 — four synthesised tones, not four shipped files: send,
+              receive, open and error. One switch, off by default, and the
+              sound is generated rather than downloaded so it costs no request
+              and can be retuned by editing a frequency.
+            */}
+            <ToggleRow
+              title={translateStaticLabel("Sounds")}
+              description="A quiet tone when a message is sent or arrives. Off means the app is silent."
+              checked={prefs.sounds}
+              onChange={(v) => setPrefs({ sounds: v })}
+            />
+            <div className="border-t border-line/60 py-3">
+              <SelectRow
+                label="Undo send window"
+                value={String(prefs.undoSendWindow)}
+                options={UNDO_WINDOW_SECONDS.map((seconds) => ({
+                  id: String(seconds),
+                  label: seconds === 0 ? "Off — send immediately" : `${seconds} seconds`,
+                }))}
+                onChange={(v) => setPrefs({ undoSendWindow: clampUndoWindow(v) })}
+              />
+              <p className="mt-1 text-xs text-fog">
+                <PersianText text={"A send you cancel was never sent — nothing reaches the other side, and no copy of it is left in the chat. Leaving the tab while one is waiting still sends it; only Undo stops it."} />
+              </p>
+            </div>
+          </div>
+        </section>
       </div>
-      <div className="flex items-center justify-between px-3 py-2">
-        <span className="text-sm font-medium text-ink">{t(label)}</span>
+    );
+  }
+  
+  /**
+   * Miniature chat preview used to pick Day or Night. Painted with literal
+   * colours — not the theme tokens — because each card must show its own theme
+   * regardless of which one is currently applied to the page.
+   */
+  function ThemeCard({
+    label,
+    mode,
+    selected,
+    disabled,
+    onSelect,
+  }: {
+    label: string;
+    mode: "day" | "dark";
+    selected: boolean;
+    disabled?: boolean;
+    onSelect: () => void;
+  }) {
+    const t = useT();
+    const day = mode === "day";
+    const palette = day
+      ? { canvas: "#dfe7ef", inBubble: "#ffffff", outBubble: "#effdde", ink: "#000000", panel: "#ffffff", accent: "#3390ec" }
+      : { canvas: "#0b0d14", inBubble: "#1e232f", outBubble: "#10B981", ink: "#f0f2f5", panel: "#12141c", accent: "#10B981" };
+    return (
+      <button
+        type="button"
+        role="radio"
+        aria-checked={selected}
+        aria-label={`${label} theme`}
+        onClick={onSelect}
+        className={`overflow-hidden rounded-2xl border text-start transition-shadow ${
+          selected ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-line-strong"
+        } ${disabled ? "opacity-60" : ""}`}
+      >
+        <div className="relative h-[84px] w-full p-2.5" style={{ background: palette.canvas }}>
+          <span
+            className="absolute start-2.5 top-2.5 block h-5 w-[58%] rounded-[10px] rounded-se-[4px]"
+            style={{ background: palette.inBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
+          />
+          <span
+            className="absolute end-2.5 top-[34px] block h-5 w-[50%] rounded-[10px] rounded-ee-[4px]"
+            style={{ background: palette.outBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
+          />
+          <span
+            className="absolute bottom-2 start-2.5 end-2.5 flex h-6 items-center justify-end rounded-full pe-1"
+            style={{ background: palette.panel, boxShadow: "0 1px 2px rgba(16,35,47,0.12)" }}
+          >
+            <span className="block h-4 w-4 rounded-full" style={{ background: palette.accent }} />
+          </span>
+        </div>
+        <div className="flex items-center justify-between px-3 py-2">
+          <span className="text-sm font-medium text-ink">{t(label)}</span>
+          <span
+            aria-hidden
+            className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+              selected ? "border-accent bg-accent text-white" : "border-line-strong text-transparent"
+            }`}
+          >
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m5 12 5 5L20 7" />
+            </svg>
+          </span>
+        </div>
+      </button>
+    );
+  }
+  
+  /** One language option. The selected card shows the native name next to it. */
+  function LanguageCard({
+    label,
+    selected,
+    onSelect,
+  }: {
+    label: string;
+    selected: boolean;
+    onSelect: () => void;
+  }) {
+    return (
+      <button
+        type="button"
+        role="radio"
+        aria-checked={selected}
+        aria-label={`${label} language`}
+        onClick={onSelect}
+        className={`flex items-center justify-between rounded-2xl border px-3.5 py-3 transition-shadow ${
+          selected ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-line-strong"
+        }`}
+      >
+        <span className="text-sm font-medium text-ink">{label}</span>
         <span
           aria-hidden
           className={`flex h-4 w-4 items-center justify-center rounded-full border ${
@@ -918,69 +1110,107 @@ function ThemeCard({
             <path d="m5 12 5 5L20 7" />
           </svg>
         </span>
+      </button>
+    );
+  }
+  
+/** The appearance knobs the themes page owns — what "reset" actually resets. */
+const APPEARANCE_KEYS = [
+  "theme",
+  "autoNight",
+  "wallpaper",
+  "textSize",
+  "messageCorners",
+  "nameColor",
+  "messageColor",
+  "chatListView",
+  "compactPlayer",
+] as const satisfies readonly (keyof ChatPrefs)[];
+
+const THEME_PRESETS: Array<{ label: string; theme: ChatPrefs["theme"]; wallpaper: ChatPrefs["wallpaper"]; messageColor: ChatPrefs["messageColor"] }> = [
+  { label: "Day", theme: "day", wallpaper: "default", messageColor: "teal" },
+  { label: "Night", theme: "dark", wallpaper: "default", messageColor: "teal" },
+  { label: "Aurora", theme: "dark", wallpaper: "aurora", messageColor: "purple" },
+  { label: "Mint", theme: "day", wallpaper: "mint", messageColor: "green" },
+];
+
+/** Theme presets first; individual wallpaper and appearance controls stay available. */
+function ThemesPage({ onAdvanced }: { onAdvanced: () => void }) {
+    const { prefs, setPrefs } = usePrefs();
+    const t = useT();
+    const [advanced, setAdvanced] = useState(false);
+    const night = shouldUseNight(prefs);
+    // "Why has my app gone strange" is answerable in one click now: the page that
+    // changes appearance is the page that can un-change its choices, without
+    // asking anybody which of nine switches they moved.
+    const resetAppearance = () => {
+      const patch: Partial<ChatPrefs> = {};
+      for (const key of APPEARANCE_KEYS) {
+        (patch as Record<string, unknown>)[key] = DEFAULT_CHAT_PREFS[key];
+      }
+      setPrefs(patch);
+      toast.success("Appearance reset");
+    };
+    return (
+      <div className="space-y-3">
+        <div className="grid grid-cols-2 gap-3" data-theme-presets="">
+          {THEME_PRESETS.map((preset) => {
+            const wallpaper = WALLPAPERS.find((item) => item.id === preset.wallpaper)!;
+            const selected = !prefs.autoNight && prefs.theme === preset.theme && prefs.wallpaper === preset.wallpaper && prefs.messageColor === preset.messageColor;
+            return (
+              <button key={preset.label} type="button" aria-pressed={selected}
+                onClick={() => setPrefs({ theme: preset.theme, autoNight: false, wallpaper: preset.wallpaper, messageColor: preset.messageColor })}
+                className={`overflow-hidden rounded-2xl border p-2 text-start ${selected ? "border-accent ring-2 ring-accent/40" : "border-line"}`}>
+                <span className="mb-2 block h-16 rounded-xl bg-canvas" style={{ backgroundImage: preset.theme === "dark" ? wallpaper.css : wallpaper.dayCss, backgroundSize: "cover" }} />
+                <span className="text-sm font-medium text-ink">{t(preset.label)}</span>
+              </button>
+            );
+          })}
+        </div>
+        <button type="button" aria-expanded={advanced} aria-controls="advanced-appearance" onClick={() => setAdvanced((value) => !value)}
+          className="rounded-lg px-2 py-1 text-sm font-semibold text-accent hover:bg-hover">{t("Advanced")}</button>
+        {advanced && <div id="advanced-appearance" className="space-y-3">
+        <div className="grid grid-cols-2 gap-3">
+          {WALLPAPERS.map((w) => (
+            <button
+              key={w.id}
+              onClick={() => setPrefs({ wallpaper: w.id })}
+              aria-pressed={prefs.wallpaper === w.id}
+              className={`overflow-hidden rounded-2xl border p-2 text-start ${prefs.wallpaper === w.id ? "border-accent ring-2 ring-accent/40" : "border-line"}`}
+            >
+              <div
+                className="mb-2 h-16 rounded-xl bg-canvas"
+                style={{
+                  backgroundImage: night ? w.css : w.dayCss,
+                  backgroundSize: w.id === "dots" ? "12px 12px" : "cover",
+                }}
+              />
+              <div className="text-sm font-medium text-ink">{w.label}</div>
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-line px-3 py-2.5">
+          <div className="min-w-0">
+            <p className="text-[13px] font-medium text-ink">
+              <Trans text="Reset appearance" />
+            </p>
+            <p className="text-[11px] text-fog">
+              <Trans text="Theme, wallpaper, text size, corners and bubble colours." />
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={resetAppearance}
+            className="shrink-0 rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-mist transition-colors hover:bg-hover-2 hover:text-ink"
+          >
+            <Trans text="Reset" />
+          </button>
+        </div>
+        <button type="button" onClick={onAdvanced} className="rounded-lg px-2 py-1 text-sm font-semibold text-accent hover:bg-hover">{t("More appearance settings")}</button>
+        </div>}
       </div>
-    </button>
-  );
-}
-
-/** One language option. The selected card shows the native name next to it. */
-function LanguageCard({
-  label,
-  selected,
-  onSelect,
-}: {
-  label: string;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      aria-label={`${label} language`}
-      onClick={onSelect}
-      className={`flex items-center justify-between rounded-2xl border px-3.5 py-3 transition-shadow ${
-        selected ? "border-accent ring-2 ring-accent/40" : "border-line hover:border-line-strong"
-      }`}
-    >
-      <span className="text-sm font-medium text-ink">{label}</span>
-      <span
-        aria-hidden
-        className={`flex h-4 w-4 items-center justify-center rounded-full border ${
-          selected ? "border-accent bg-accent text-white" : "border-line-strong text-transparent"
-        }`}
-      >
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
-          <path d="m5 12 5 5L20 7" />
-        </svg>
-      </span>
-    </button>
-  );
-}
-
-function ThemesPage() {
-  const { prefs, setPrefs } = usePrefs();
-  const night = shouldUseNight(prefs);
-  return (
-    <div className="grid grid-cols-2 gap-3">
-      {WALLPAPERS.map((w) => (
-        <button
-          key={w.id}
-          onClick={() => setPrefs({ wallpaper: w.id })}
-          aria-pressed={prefs.wallpaper === w.id}
-          className={`overflow-hidden rounded-2xl border p-2 text-start ${prefs.wallpaper === w.id ? "border-accent ring-2 ring-accent/40" : "border-line"}`}
-        >
-          <div
-            className="mb-2 h-16 rounded-xl bg-canvas"
-            style={{ backgroundImage: night ? w.css : w.dayCss, backgroundSize: w.id === "dots" ? "12px 12px" : "cover" }}
-          />
-          <div className="text-sm font-medium text-ink">{w.label}</div>
-        </button>
-      ))}
-    </div>
-  );
-}
+    );
+  }
 
 /**
  * The login email, and the flow that moves it.
@@ -1444,7 +1674,7 @@ function DevicesPage() {
 function NavRow({ label, hint, onClick }: { label: string; hint: string; onClick: () => void }) {
   const t = useT();
   return (
-    <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-4 py-3 text-start transition-all hover:bg-hover hover:shadow-sm">
+    <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-4 py-3 text-start transition-colors hover:bg-hover hover:shadow-sm">
       <span className="min-w-0 flex-1">
         <span className="block text-[15px] font-medium text-ink">{t(label)}</span>
         <span className="block text-xs text-fog">{t(hint)}</span>
@@ -1454,14 +1684,16 @@ function NavRow({ label, hint, onClick }: { label: string; hint: string; onClick
   );
 }
 
+/**
+ * Every labelled input in this file now comes from the shared kit (4.28). The
+ * local copy was a label that LOOKED associated — it wrapped the control, so
+ * the browser's implicit association happened to work — but it had its own type
+ * scale (`text-xs` against the kit's 12.5px), its own spacing, and no way to
+ * say "required" or carry a hint. One screen grew one field look; this is it.
+ */
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   const t = useT();
-  return (
-    <label className="block">
-      <span className="mb-1 block text-xs font-medium text-mist">{t(label)}</span>
-      {children}
-    </label>
-  );
+  return <FormField label={t(label)}>{children}</FormField>;
 }
 
 /**
@@ -1598,22 +1830,12 @@ function NotificationsPage() {
                 <Trans text={"Get alerts on this device even when MatChat is closed."} />
               </p>
             </div>
-            <button
-              onClick={() => togglePush(!subscribed)}
+            <Toggle
+              checked={subscribed}
               disabled={busy || !enabled}
-              role="switch"
-              aria-checked={subscribed}
-              aria-label={translateStaticLabel("Background notifications")}
-              className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-40 ${
-                subscribed ? "bg-accent" : "bg-pressed"
-              }`}
-            >
-              <span
-                className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
-                  subscribed ? "start-[22px]" : "start-0.5"
-                }`}
-              />
-            </button>
+              label={translateStaticLabel("Background notifications")}
+              onChange={(next) => togglePush(next)}
+            />
           </div>
         </>
       )}
@@ -1634,20 +1856,10 @@ function ToggleRow({
 }) {
   const t = useT();
   return (
-    <div className="flex items-center gap-3 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="text-[14px] font-medium text-ink">{t(title)}</div>
-        {description && <p className="mt-0.5 text-[13px] leading-snug text-mist">{t(description)}</p>}
-      </div>
-      <button
-        onClick={() => onChange(!checked)}
-        role="switch"
-        aria-checked={checked}
-        aria-label={t(title)}
-        className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-pressed"}`}
-      >
-        <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? "start-[22px]" : "start-0.5"}`} />
-      </button>
+    <div className="py-3">
+      <SettingRow title={t(title)} subtitle={description ? t(description) : undefined}>
+        <Toggle checked={checked} onChange={onChange} label={t(title)} />
+      </SettingRow>
     </div>
   );
 }
@@ -1665,16 +1877,15 @@ function SelectRow({
 }) {
   const t = useT();
   return (
-    <div>
-      <div className="mb-1 text-sm font-medium text-ink">{t(label)}</div>
-      <select className="mc-input" value={value} onChange={(e) => onChange(e.target.value)}>
+    <FormField label={t(label)}>
+      <FormSelect value={value} onChange={(e) => onChange(e.target.value)}>
         {options.map((o) => (
           <option key={o.id} value={o.id}>
             {t(o.label)}
           </option>
         ))}
-      </select>
-    </div>
+      </FormSelect>
+    </FormField>
   );
 }
 

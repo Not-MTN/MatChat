@@ -52,6 +52,9 @@ export function StoriesBar({
   const [viewerStoryIndex, setViewerStoryIndex] = useState(0);
   const [storyProgress, setStoryProgress] = useState(0);
   const [viewerPaused, setViewerPaused] = useState(false);
+  const [replyFocused, setReplyFocused] = useState(false);
+  const holdStarted = useRef<number | null>(null);
+  const suppressStoryTap = useRef(false);
   const [replyDraft, setReplyDraft] = useState("");
   const [sendingReply, setSendingReply] = useState(false);
 
@@ -104,6 +107,9 @@ export function StoriesBar({
       setViewerStoryIndex(0);
       setStoryProgress(0);
       setReplyDraft("");
+      setViewerPaused(false);
+      setReplyFocused(false);
+      holdStarted.current = null;
       const first = ring.stories[0]!;
       void markViewed(first.id);
       if (first.musicTrack) {
@@ -151,8 +157,9 @@ export function StoriesBar({
   }, [activeStory, stepStory]);
 
   useEffect(() => {
-    if (!activeStory || viewerPaused || replyDraft.trim().length > 0) return;
+    if (!activeStory || viewerPaused || replyFocused || replyDraft.trim().length > 0) return;
     const interval = window.setInterval(() => {
+      if (document.hidden) return;
       setStoryProgress((prev) => {
         const next = prev + 100 / (STORY_DURATION_MS / 100);
         if (next >= 100) {
@@ -163,7 +170,7 @@ export function StoriesBar({
       });
     }, 100);
     return () => window.clearInterval(interval);
-  }, [activeStory, viewerPaused, replyDraft, stepStory]);
+  }, [activeStory, viewerPaused, replyFocused, replyDraft, stepStory]);
 
   if (!currentUserId) return null;
 
@@ -292,7 +299,7 @@ export function StoriesBar({
               +
             </span>
           </span>
-          <span className="max-w-13 truncate text-[9.5px] font-semibold text-mist sm:max-w-14 sm:text-[10px]">
+          <span className="max-w-13 truncate text-[10px] font-semibold text-mist sm:max-w-14 sm:text-[10px]">
             {t("Your Story")}
           </span>
         </button>
@@ -308,14 +315,8 @@ export function StoriesBar({
               className="flex shrink-0 flex-col items-center gap-0.5 sm:gap-1"
               data-story-ring={ring.username}
             >
-              <span
-                className={`rounded-full p-[2px] transition sm:p-[2.5px] ${
-                  ring.hasUnseen
-                    ? "bg-gradient-to-tr from-amber-400 via-rose-500 to-fuchsia-600 shadow-sm"
-                    : "bg-line"
-                }`}
-              >
-                <span className="block rounded-full bg-panel p-[1.5px]">
+              <span className="mc-story-ring block transition" data-seen={ring.hasUnseen ? "false" : "true"}>
+                <span className="block">
                   <Avatar
                     label={label}
                     src={ring.image}
@@ -324,7 +325,7 @@ export function StoriesBar({
                   />
                 </span>
               </span>
-              <span className="max-w-13 truncate text-[9.5px] font-semibold text-ink sm:max-w-14 sm:text-[10px]">
+              <span className="max-w-13 truncate text-[10px] font-semibold text-ink sm:max-w-14 sm:text-[10px]">
                 {ring.userId === currentUserId ? t("My Story") : label}
               </span>
             </button>
@@ -351,7 +352,7 @@ export function StoriesBar({
                 type="button"
                 onClick={() => setComposerOpen(false)}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
-              >
+                aria-label={t("Close")}>
                 <CloseXIcon size={15} />
               </button>
             </div>
@@ -398,11 +399,10 @@ export function StoriesBar({
                 <img
                   src={mediaUrl}
                   alt=""
-                  className="max-h-48 rounded-2xl object-contain sm:max-h-56"
-                />
+                  className="max-h-48 rounded-2xl object-contain sm:max-h-56" loading="lazy" decoding="async" />
               )}
               {kind === "music" && pickedTrack && (
-                <div className="flex items-center gap-3 rounded-2xl bg-black/45 p-3 text-start backdrop-blur-md">
+                <div className="flex items-center gap-3 rounded-2xl bg-black/45 p-3 text-start backdrop-blur-sm">
                   <Artwork track={pickedTrack} size={50} />
                   <div className="min-w-0">
                     <div className="truncate text-sm font-bold text-white">
@@ -520,9 +520,6 @@ export function StoriesBar({
           size="md"
         >
           <div
-            onPointerDown={() => setViewerPaused(true)}
-            onPointerUp={() => setViewerPaused(false)}
-            onPointerCancel={() => setViewerPaused(false)}
             className="relative flex max-h-[86dvh] min-h-[390px] flex-col justify-between overflow-hidden rounded-2xl p-3.5 text-white select-none sm:min-h-[440px] sm:p-4"
             style={{
               background: activeStory.bgGradient || STORY_GRADIENTS[0],
@@ -651,7 +648,7 @@ export function StoriesBar({
                     type="button"
                     onClick={() => setViewerRingIndex(null)}
                     className="flex h-7 w-7 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/60"
-                  >
+                    aria-label={t("Close")}>
                     <CloseXIcon size={14} />
                   </button>
                 </div>
@@ -660,7 +657,21 @@ export function StoriesBar({
 
             {/* Edge-Tap Navigation Zones + Story Body */}
             <div
+              onPointerDown={(e) => {
+                if (!e.isPrimary) return;
+                holdStarted.current = Date.now();
+                suppressStoryTap.current = false;
+                setViewerPaused(true);
+              }}
+              onPointerUp={() => {
+                if (holdStarted.current !== null) suppressStoryTap.current = Date.now() - holdStarted.current >= 350;
+                holdStarted.current = null;
+                setViewerPaused(false);
+              }}
+              onPointerCancel={() => { holdStarted.current = null; suppressStoryTap.current = true; setViewerPaused(false); }}
+              onPointerLeave={() => { if (holdStarted.current !== null) { holdStarted.current = null; suppressStoryTap.current = true; setViewerPaused(false); } }}
               onClick={(e) => {
+                if (suppressStoryTap.current) { suppressStoryTap.current = false; return; }
                 const rect = e.currentTarget.getBoundingClientRect();
                 const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
                 if (ratio < 0.3) stepStory(-1);
@@ -673,11 +684,10 @@ export function StoriesBar({
                 <img
                   src={activeStory.mediaUrl}
                   alt=""
-                  className="max-h-56 rounded-2xl object-contain shadow-xl sm:max-h-64"
-                />
+                  className="max-h-56 rounded-2xl object-contain shadow-xl sm:max-h-64" loading="lazy" decoding="async" />
               )}
               {activeStory.musicTrack && (
-                <div className="flex max-w-full items-center gap-3 rounded-2xl bg-black/50 p-3 text-start backdrop-blur-md">
+                <div className="flex max-w-full items-center gap-3 rounded-2xl bg-black/50 p-3 text-start backdrop-blur-sm">
                   <Artwork track={activeStory.musicTrack} size={48} />
                   <div className="min-w-0">
                     <div className="truncate text-sm font-bold text-white">
@@ -707,7 +717,7 @@ export function StoriesBar({
                   ← {t("Prev")}
                 </button>
                 {activeStory.userId !== currentUserId && (
-                  <div className="flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 backdrop-blur-md">
+                  <div className="flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 backdrop-blur-sm">
                     {STORY_REACTIONS.map((em) => (
                       <button
                         key={em}
@@ -732,9 +742,11 @@ export function StoriesBar({
               </div>
 
               {activeStory.userId !== currentUserId && (
-                <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1.5 backdrop-blur-md">
+                <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1.5 backdrop-blur-sm">
                   <input
                     value={replyDraft}
+                    onFocus={() => setReplyFocused(true)}
+                    onBlur={() => setReplyFocused(false)}
                     onChange={(e) => setReplyDraft(e.target.value.slice(0, 240))}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && replyDraft.trim()) {

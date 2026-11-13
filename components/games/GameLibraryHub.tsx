@@ -4,6 +4,7 @@ import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ArrowBack } from "@/components/chat/icons";
 import { Modal } from "@/components/ui/Modal";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { useOverlayBack } from "@/components/use-back-navigation";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { userLabel, type ChatSummary } from "@/lib/chat-format";
@@ -28,6 +29,7 @@ import type { GameSummary } from "@/lib/games/client";
 import { useChats } from "@/lib/chat-queries";
 import { useQueryClient } from "@tanstack/react-query";
 import { GameBoardSurface } from "./GameBoardSurface";
+import { ChatArenaSheet } from "./ChatArenaSheet";
 import { GameCardSkeleton, GameSpinner, LivePulse, StatTile } from "./GameChrome";
 import { summaryOpponentName, summaryTurnName, summaryVersus } from "./game-ui";
 
@@ -59,6 +61,7 @@ export function GameLibraryHub({
   const topbarRef = useTopbarHeight();
   const [openGameId, setOpenGameId] = useState<string | null>(initialGameId);
   const [newGameKind, setNewGameKind] = useState<string | null>(null);
+  const [arenaOpen, setArenaOpen] = useState(false);
   const mine = useMyGames(true);
   const history = useGameHistory(true);
   const qc = useQueryClient();
@@ -137,7 +140,7 @@ export function GameLibraryHub({
             type="button"
             onClick={onBack}
             aria-label={translateStaticLabel("Back")}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5 text-white/70 transition-all hover:bg-white/10 hover:text-white active:scale-95"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5 text-white/70 transition-colors hover:bg-white/10 hover:text-white active:scale-95"
           >
             <ArrowBack />
           </button>
@@ -180,6 +183,9 @@ export function GameLibraryHub({
       </header>
 
       <div className="relative z-10 mx-auto min-h-0 w-full max-w-[1080px] flex-1 overflow-y-auto px-4 pb-8">
+            <button type="button" onClick={() => setArenaOpen(true)} className="mb-4 w-full rounded-xl border border-white/10 bg-white/5 p-4 text-start transition-colors hover:bg-white/10">
+              <span className="block font-bold">Chat tournaments & party games</span><span className="text-sm text-white/60">Choose a conversation to play together.</span>
+            </button>
         {/* Loading */}
         {mine.isPending ? (
           <div className="mt-2 space-y-3">
@@ -225,7 +231,7 @@ export function GameLibraryHub({
                       key={kind}
                       type="button"
                       onClick={() => setNewGameKind(kind)}
-                      className="card-sheen group relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-white/[0.06] to-white/[0.02] p-4 text-start transition-all hover:-translate-y-0.5 hover:border-white/20 hover:from-white/[0.1]"
+                      className="card-sheen group relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-white/[0.06] to-white/[0.02] p-4 text-start transition-colors hover:-translate-y-0.5 hover:border-white/20 hover:from-white/[0.1]"
                       style={{ ["--sheen-delay" as string]: `${kindIdx * 640}ms` }}
                     >
                       <div
@@ -250,17 +256,17 @@ export function GameLibraryHub({
                       <div className="mt-3 flex items-center gap-2">
                         {ks && ks.played > 0 ? (
                           <>
-                            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10.5px] font-bold text-white/80">
+                            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/80">
                               {ks.played} played
                             </span>
-                            <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10.5px] font-bold text-emerald-200">
+                            <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
                               {ks.wins}W
                             </span>
-                            <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10.5px] font-bold text-rose-200">
+                            <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-200">
                               {ks.losses}L
                             </span>
                             {ks.draws > 0 && (
-                              <span className="rounded-full bg-amber-300/15 px-2 py-0.5 text-[10.5px] font-bold text-amber-200">
+                              <span className="rounded-full bg-amber-300/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
                                 {ks.draws}D
                               </span>
                             )}
@@ -335,17 +341,24 @@ export function GameLibraryHub({
             waiting.length === 0 &&
             invites.length === 0 &&
             recent.length === 0 ? (
-              <div className="mt-8 flex flex-col items-center text-center">
-                <div className="float text-[48px]">🎱</div>
-                <p className="mt-2 text-[15px] font-bold text-white"><PersianText text={"No games yet"} /></p>
-                <p className="mt-1 max-w-[260px] text-[12.5px] text-white/60">
-                  <PersianText text={"Pick a game from the library above and challenge someone to the first match."} />
-                </p>
-              </div>
+              /*
+               * 4.22 — same component as every other empty screen, wearing the
+               * gamepad. A 48 px 🎱 was the loudest thing on a screen with
+               * nothing on it, and it was the only place in the app that used a
+               * giant emoji as an illustration.
+               */
+              <EmptyState
+                art="games"
+                className="mt-8 [&_p]:text-white [&_p:last-of-type]:text-white/60"
+                title="No games yet"
+                body="Pick a game from the library above and challenge someone to the first match."
+              />
             ) : null}
           </>
         )}
       </div>
+
+      <ChatArenaSheet open={arenaOpen} onClose={() => setArenaOpen(false)} />
 
       {/* New game modal */}
       <NewGameModal
@@ -451,7 +464,7 @@ function Row({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
     <button
       type="button"
       onClick={onOpen}
-      className="group flex w-full items-center gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2.5 text-start transition-all hover:-translate-y-0.5 hover:border-white/15 hover:bg-white/[0.07]"
+      className="group flex w-full items-center gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2.5 text-start transition-colors hover:-translate-y-0.5 hover:border-white/15 hover:bg-white/[0.07]"
     >
       <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/40 text-[22px] shadow-inner">
         {kindIcon(game.kind)}
@@ -478,7 +491,7 @@ function HotRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
     <button
       type="button"
       onClick={onOpen}
-      className="hot-sweep group relative flex w-full items-center gap-3 overflow-hidden rounded-xl border border-emerald-400/30 bg-gradient-to-r from-emerald-500/15 via-emerald-400/5 to-transparent px-3 py-3 text-start transition-all hover:-translate-y-0.5 hover:border-emerald-400/60"
+      className="hot-sweep group relative flex w-full items-center gap-3 overflow-hidden rounded-xl border border-emerald-400/30 bg-gradient-to-r from-emerald-500/15 via-emerald-400/5 to-transparent px-3 py-3 text-start transition-colors hover:-translate-y-0.5 hover:border-emerald-400/60"
     >
       <span
         aria-hidden
@@ -797,7 +810,7 @@ export function NewGameBody({
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-3 px-1 pb-1">
-        <span className="text-[28px]">{kindIcon(kind)}</span>
+        <span className="text-[24px]">{kindIcon(kind)}</span>
         <div className="min-w-0">
           <h2 className="text-[16px] font-bold text-ink"><PersianText text={"New"} /> {kindLabel(kind)} match</h2>
           <p className="truncate text-[12px] text-mist" data-testid="hub-new-sub">
@@ -829,7 +842,7 @@ export function NewGameBody({
                 <span className="block text-[13px] font-bold text-ink">
                   {BOT_MODE_LABEL[mode]}
                 </span>
-                <span className="mt-0.5 block text-[10.5px] leading-tight text-mist">
+                <span className="mt-0.5 block text-[10px] leading-tight text-mist">
                   {BOT_MODE_BLURB[mode]}
                 </span>
               </button>
@@ -843,7 +856,7 @@ export function NewGameBody({
           <p className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-mist">
             <span aria-hidden>⚙</span> <PersianText text={"Table settings"} />
             {configDirty && (
-              <span className="rounded-full bg-accent/15 px-1.5 py-px text-[9.5px] font-bold text-accent">
+              <span className="rounded-full bg-accent/15 px-1.5 py-px text-[10px] font-bold text-accent">
                 <PersianText text={"customized"} />
               </span>
             )}

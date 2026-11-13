@@ -15,7 +15,6 @@ import {
   PackEmblemIcon,
   PickerCategoryIcon,
   SearchEmptyGraphic,
-  SparklePrismIcon,
 } from "@/components/ui/AppIcons";
 
 export interface StickerPick {
@@ -48,7 +47,7 @@ const StickerTile = React.memo(function StickerTile({
       onClick={() => onPick(s)}
       title={s.label}
       aria-label={`Send ${s.label} sticker`}
-      className={`sticker-tile group relative flex aspect-square w-full items-center justify-center rounded-2xl p-2 transition-all duration-150 hover:scale-105 hover:bg-hover-2/70 active:scale-95 ${
+      className={`sticker-tile group relative flex aspect-square w-full items-center justify-center rounded-2xl p-2 transition-colors duration-150 hover:scale-105 hover:bg-hover-2/70 active:scale-95 ${
         loaded ? "" : "tile-loading"
       }`}
     >
@@ -80,7 +79,7 @@ function StickerGrid({ items, onPick }: { items: Sticker[]; onPick: (s: Sticker)
 
 function SectionTitle({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
-    <div className="sticky -top-1.5 z-[1] mb-1.5 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10.5px] font-bold uppercase tracking-wider text-fog backdrop-blur-md">
+    <div className="sticky -top-1.5 z-[1] mb-1.5 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10px] font-bold uppercase tracking-wider text-fog backdrop-blur-sm">
       <span>{children}</span>
       {action}
     </div>
@@ -222,7 +221,7 @@ export function StickerPanel({
                   title={t.name}
                   aria-label={t.name}
                   onClick={() => scrollTo(t.id)}
-                  className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+                  className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
                     isActive
                       ? "bg-accent/15 text-accent ring-1 ring-accent/35"
                       : "text-fog hover:bg-hover-2 hover:text-ink"
@@ -252,7 +251,7 @@ export function StickerPanel({
           <button
             type="button"
             onClick={() => setPackMakerOpen(true)}
-            className="mc-press shrink-0 rounded-xl bg-accent/15 px-2.5 py-1.5 text-[10.5px] font-bold text-accent transition hover:bg-accent/25"
+            className="mc-press shrink-0 rounded-xl bg-accent/15 px-2.5 py-1.5 text-[10px] font-bold text-accent transition hover:bg-accent/25"
           >
             + Studio
           </button>
@@ -304,16 +303,13 @@ export function StickerPanel({
                 className="mb-3 last:mb-0"
                 style={{ contentVisibility: "auto", containIntrinsicSize: "auto 290px" }}
               >
-                <SectionTitle
-                  action={
-                    p.badge ? (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-accent/12 px-1.5 py-0.5 text-[9px] font-bold text-accent">
-                        <SparklePrismIcon size={10} />
-                        <span>{p.badge}</span>
-                      </span>
-                    ) : undefined
-                  }
-                >
+                {/*
+                  No badge chip. The pack header used to carry an accent pill
+                  ("ANIMATED", "NITRO FREE") beside every title, which competed
+                  with the section name it was labelling and made a list of eight
+                  packs look like eight adverts. The pack name is the label.
+                */}
+                <SectionTitle>
                   {p.name}
                 </SectionTitle>
                 <StickerGrid items={p.stickers} onPick={pick} />
@@ -423,7 +419,7 @@ const GifTile = React.memo(function GifTile({
         draggable={false}
         onLoad={() => setLoaded(true)}
         onError={() => onBroken(g.id)}
-        className={`h-full w-full object-cover transition-all duration-200 group-hover:scale-103 ${
+        className={`h-full w-full object-cover transition-colors duration-200 group-hover:scale-103 ${
           loaded ? "opacity-100" : "opacity-0"
         }`}
       />

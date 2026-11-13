@@ -86,6 +86,15 @@ export const CAPABILITIES = [
   "staff.read",
   /** Grant and revoke staff roles. Owner only. */
   "platform.grant",
+  /**
+   * Flip a feature flag (backlog 5.13).
+   *
+   * Held by admins, not just owners. Turning a feature OFF is the emergency
+   * valve a flag exists for, and the whole reason it is DB-backed is that the
+   * person who notices at 3am can act. Granting roles stays owner-only for the
+   * opposite reason: it hands out power, where this only takes a feature away.
+   */
+  "flags.write",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -96,8 +105,8 @@ const MUSIC: readonly Capability[] = ["music.catalog", "music.playlists", "music
 export const ROLE_CAPS: Record<PlatformRole, ReadonlySet<Capability>> = {
   member: new Set<Capability>([]),
   curator: new Set<Capability>(MUSIC),
-  admin: new Set<Capability>([...MUSIC, "staff.read"]),
-  owner: new Set<Capability>([...MUSIC, "staff.read", "platform.grant"]),
+  admin: new Set<Capability>([...MUSIC, "staff.read", "flags.write"]),
+  owner: new Set<Capability>([...MUSIC, "staff.read", "flags.write", "platform.grant"]),
 };
 
 export function can(role: PlatformRole, capability: Capability): boolean {

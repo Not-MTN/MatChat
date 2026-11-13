@@ -3,6 +3,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
+import { Field, inputClass } from "@/components/ui/Field";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -66,7 +67,7 @@ function SubmitButton({ phase, label, busy }: { phase: Phase; label: string; bus
     <button
       type="submit"
       disabled={phase === "busy"}
-      className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-all hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
+      className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
     >
       {phase === "busy" ? busy : label}
     </button>
@@ -106,7 +107,10 @@ function useFlow() {
 }
 
 export function ForgotPasswordForm() {
+  const translateStaticLabel = usePersianText();
   const [email, setEmail] = useState("");
+  const [emailError, setEmailError] = useState("");
+  const emailErrorId = React.useId();
   const [method, setMethod] = useState<"email" | "telegram" | "bale">("email");
   const { phase, message, setPhase, setMessage, run } = useFlow();
 
@@ -132,35 +136,37 @@ export function ForgotPasswordForm() {
 
   return (
     <form method="post" onSubmit={onSubmit} className="mt-6 space-y-4" data-flow="forgot-password">
-      <FormMessage phase={phase} message={message} />
+      <div className="min-h-10"><FormMessage phase={phase} message={message} /></div>
 
-      <label className="block">
-        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Email"} /></span>
+      <Field label={translateStaticLabel("Email")}>
         <input
           type="email"
           name="email"
           value={email}
-          onChange={(e) => setEmail(e.target.value)}
+          onChange={(e) => { setEmail(e.target.value); setEmailError(""); }}
+          onInvalid={(e) => setEmailError(e.currentTarget.validationMessage)}
+          aria-invalid={!!emailError || undefined}
+          aria-describedby={emailErrorId}
           required
           autoComplete="email"
           autoFocus
-          className="mc-input"
+          className={inputClass}
           placeholder="you@example.com"
         />
-      </label>
+        <span id={emailErrorId} aria-live="polite" className="min-h-4 text-xs text-danger">{emailError}</span>
+      </Field>
 
-      <label className="block">
-        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Recovery method"} /></span>
+      <Field label={translateStaticLabel("Recovery method")}>
         <select
           value={method}
           onChange={(e) => setMethod(e.target.value as "email" | "telegram" | "bale")}
-          className="mc-input"
+          className={inputClass}
         >
           <option value="email">Email</option>
           <option value="telegram">Telegram bot</option>
           <option value="bale">Bale bot</option>
         </select>
-      </label>
+      </Field>
 
       <SubmitButton
         phase={phase}
@@ -187,6 +193,12 @@ export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
   const [token, setToken] = useState(initialToken);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [tokenError, setTokenError] = useState("");
+  const [passwordError, setPasswordError] = useState("");
+  const [confirmError, setConfirmError] = useState("");
+  const tokenHintId = React.useId();
+  const passwordHintId = React.useId();
+  const confirmHintId = React.useId();
   const { phase, message, setPhase, setMessage, run } = useFlow();
 
   const tooShort = password.length > 0 && password.length < PASSWORD_MIN_LENGTH;
@@ -225,56 +237,60 @@ export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
 
   return (
     <form method="post" onSubmit={onSubmit} className="mt-6 space-y-4" data-flow="reset-password">
-      <FormMessage phase={phase} message={message} />
+      <div className="min-h-10"><FormMessage phase={phase} message={message} /></div>
 
       {(!token || phase === "failed") && (
-        <label className="block">
-          <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Reset code"} /></span>
+        <Field label={translateStaticLabel("Reset code")}>
           <input
             type="text"
             value={token}
-            onChange={(e) => setToken(e.target.value.trim().slice(0, 64))}
+            onChange={(e) => { setToken(e.target.value.trim().slice(0, 64)); setTokenError(""); }}
+            onInvalid={(e) => setTokenError(e.currentTarget.validationMessage)}
+            aria-invalid={!!tokenError || undefined}
+            aria-describedby={tokenHintId}
             required
             autoComplete="one-time-code"
             autoCapitalize="none"
             spellCheck={false}
-            className="mc-input font-mono"
+            className={`${inputClass} font-mono`}
             placeholder="Paste the code from your email or recovery bot"
           />
-        </label>
+          <span id={tokenHintId} aria-live="polite" className="min-h-4 text-xs text-danger">{tokenError}</span>
+        </Field>
       )}
 
-      <label className="block">
-        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"New password"} /></span>
+      <Field label={translateStaticLabel("New password")}>
         <input
           type="password"
           value={password}
-          onChange={(e) => setPassword(e.target.value)}
+          onChange={(e) => { setPassword(e.target.value); setPasswordError(""); }}
+          onInvalid={(e) => setPasswordError(e.currentTarget.validationMessage)}
           required
           minLength={PASSWORD_MIN_LENGTH}
+          maxLength={PASSWORD_MAX_LENGTH}
+          aria-invalid={tooShort || !!passwordError || undefined}
+          aria-describedby={passwordHintId}
           autoComplete="new-password"
-          className="mc-input"
+          className={inputClass}
           placeholder={translateStaticLabel("At least 8 characters")}
         />
-      </label>
+        <span id={passwordHintId} aria-live="polite" className="min-h-4 text-xs text-danger">{tooShort ? `Use at least ${PASSWORD_MIN_LENGTH} characters.` : passwordError}</span>
+      </Field>
 
-      <label className="block">
-        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Repeat it"} /></span>
+      <Field label={translateStaticLabel("Repeat it")}>
         <input
           type="password"
           value={confirm}
-          onChange={(e) => setConfirm(e.target.value)}
+          onChange={(e) => { setConfirm(e.target.value); setConfirmError(""); }}
+          onInvalid={(e) => setConfirmError(e.currentTarget.validationMessage)}
+          aria-invalid={mismatch || !!confirmError || undefined}
+          aria-describedby={confirmHintId}
           required
           autoComplete="new-password"
-          className="mc-input"
+          className={inputClass}
         />
-      </label>
-
-      {(tooShort || mismatch) && (
-        <p className="text-[13px] text-danger">
-          {tooShort ? `Use at least ${PASSWORD_MIN_LENGTH} characters.` : localizedUi("Those two do not match yet.")}
-        </p>
-      )}
+        <span id={confirmHintId} aria-live="polite" className="min-h-4 text-xs text-danger">{mismatch ? localizedUi("Those two do not match yet.") : confirmError}</span>
+      </Field>
 
       <SubmitButton phase={phase} label="Change password" busy="Saving…" />
     </form>

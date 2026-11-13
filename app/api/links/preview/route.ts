@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser, unauthorized, readBody } from "@/lib/api";
 import { enforceLimit } from "@/lib/rate-limit";
+import { isFeatureEnabled } from "@/lib/feature-flags";
 import { getLinkPreview, type LinkPreview } from "@/lib/link-preview";
 
 /**
@@ -53,6 +54,14 @@ export async function POST(req: NextRequest) {
   // contains more than a handful of unseen links.
   const limited = await enforceLimit(db, "linkPreview", `user:${user.id}`);
   if (limited) return limited;
+
+  // 5.13 — a flag, not a deploy. Turning previews off has to stop the outbound
+  // fetch itself, not just hide the cards: the fetch is the part with a cost and
+  // a risk. An empty list is a truthful answer here (the client renders nothing
+  // for URLs it got no preview for), so this is a normal 200 and not an error.
+  if (!(await isFeatureEnabled(db, "chat.link-previews"))) {
+    return NextResponse.json({ previews: [] });
+  }
 
   const parsed = await readBody(req, bodySchema);
   if (!parsed.ok) return parsed.response;

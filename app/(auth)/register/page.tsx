@@ -8,6 +8,7 @@ import { describeAuthError, signUp } from "@/lib/auth-client";
 import { leaveAfterAuthChange } from "@/lib/auth-boundary";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
+import { inputClass } from "@/components/ui/Field";
 import { USERNAME_MAX, USERNAME_MIN, normalizeUsername, usernameProblem } from "@/lib/username-rules";
 
 /**
@@ -28,11 +29,15 @@ export default function RegisterPage() {
   const [bio, setBio] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [emailError, setEmailError] = useState("");
+  const [passwordError, setPasswordError] = useState("");
+  const [usernameError, setUsernameError] = useState("");
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setUsernameError("");
     setLoading(true);
 
     // The same rule the server applies (lib/signup-precheck.ts), asked here
@@ -41,7 +46,7 @@ export default function RegisterPage() {
     const handle = normalizeUsername(username);
     const problem = usernameProblem(handle);
     if (problem) {
-      setError(problem);
+      setUsernameError(problem);
       setLoading(false);
       return;
     }
@@ -86,11 +91,9 @@ export default function RegisterPage() {
 
       {/* method="post": a submit before hydration must not put the password in the URL — see the login page. */}
       <form method="post" onSubmit={handleSubmit} aria-busy={loading} className="mt-6 space-y-4">
-        {error && (
-          <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
-            {error}
-          </div>
-        )}
+        <div className="min-h-10" aria-live="polite">
+          {error && <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">{error}</div>}
+        </div>
 
         <AuthField label="Display name">
           {(id) => (
@@ -98,7 +101,7 @@ export default function RegisterPage() {
               id={id}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="mc-input"
+              className={inputClass}
               placeholder={translateStaticLabel("e.g. Ada Lovelace")}
             />
           )}
@@ -111,9 +114,11 @@ export default function RegisterPage() {
               <input
                 id={id}
                 value={username}
-                onChange={(e) =>
-                  setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase().slice(0, USERNAME_MAX))
-                }
+                onChange={(e) => {
+                  setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase().slice(0, USERNAME_MAX));
+                  setUsernameError("");
+                }}
+                onInvalid={(e) => setUsernameError(e.currentTarget.validationMessage)}
                 required
                 minLength={USERNAME_MIN}
                 maxLength={USERNAME_MAX}
@@ -121,11 +126,12 @@ export default function RegisterPage() {
                 autoCapitalize="none"
                 spellCheck={false}
                 aria-describedby={`${id}-hint`}
-                className="mc-input ps-7"
+                aria-invalid={!!usernameError || undefined}
+                className={`${inputClass} ps-7`}
                 placeholder="yourname"
               />
-              <p id={`${id}-hint`} className="mt-1 text-xs text-mist">
-                {USERNAME_MIN}–{USERNAME_MAX} <PersianText text={"characters: letters, numbers, dots or underscores."} />
+              <p id={`${id}-hint`} aria-live="polite" className={`mt-1 min-h-8 text-xs ${usernameError ? "text-danger" : "text-mist"}`}>
+                {usernameError || <>{USERNAME_MIN}–{USERNAME_MAX} <PersianText text={"characters: letters, numbers, dots or underscores."} /></>}
               </p>
             </div>
           )}
@@ -133,16 +139,22 @@ export default function RegisterPage() {
 
         <AuthField label="Email">
           {(id) => (
+            <>
             <input
               id={id}
               type="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => { setEmail(e.target.value); setEmailError(""); }}
+              onInvalid={(e) => setEmailError(e.currentTarget.validationMessage)}
+              aria-invalid={!!emailError || undefined}
+              aria-describedby={`${id}-error`}
               required
               autoComplete="email"
-              className="mc-input"
+              className={inputClass}
               placeholder="you@example.com"
             />
+            <p id={`${id}-error`} aria-live="polite" className="min-h-4 text-xs text-danger">{emailError}</p>
+            </>
           )}
         </AuthField>
 
@@ -153,7 +165,7 @@ export default function RegisterPage() {
               value={bio}
               onChange={(e) => setBio(e.target.value.slice(0, 200))}
               rows={2}
-              className="mc-textarea resize-none"
+              className={`${inputClass} resize-none`}
               placeholder={translateStaticLabel("A little about yourself…")}
             />
           )}
@@ -164,7 +176,9 @@ export default function RegisterPage() {
             <AuthPasswordInput
               id={id}
               value={password}
-              onChange={setPassword}
+              onChange={(value) => { setPassword(value); setPasswordError(""); }}
+              error={passwordError}
+              onInvalid={setPasswordError}
               autoComplete="new-password"
               placeholder="8+ characters"
               minLength={8}
@@ -175,7 +189,7 @@ export default function RegisterPage() {
         <button
           type="submit"
           disabled={loading}
-          className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-all hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
+          className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
         >
           {loading ? localizedUi("Creating account…") : localizedUi("Get Started")}
         </button>

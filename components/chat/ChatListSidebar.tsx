@@ -3,10 +3,12 @@ import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { Trans, useT } from "@/lib/i18n";
 import React, { useCallback, useMemo, useRef, useState } from "react";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import type { ChatSummary, ContactSummary } from "@/lib/chat-format";
 import { chatTitle, presenceLabel, userLabel } from "@/lib/chat-format";
 import type { MessageSearchFilters } from "@/lib/chat-queries";
 import {
+  chatKeys,
   useContacts,
   useCreateChat,
   useEnsureSavedChat,
@@ -17,8 +19,10 @@ import {
 import { MIN_SEARCH_QUERY, SAVED_CHAT_TYPE } from "@/lib/constants";
 import { StoriesBar } from "@/components/stories/StoriesBar";
 import { Avatar } from "@/components/ui/Avatar";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { DiscordUserBar } from "@/components/profile/DiscordUserBar";
 import { ChatList } from "@/components/chat/ChatList";
+import { useChatListKeys } from "@/components/use-list-keys";
 import { MessageHitRow } from "@/components/chat/MessageHitRow";
 import { IconButton } from "@/components/ui/IconButton";
 import { BookmarkIcon } from "@/components/chat/icons";
@@ -88,6 +92,9 @@ export function ChatListSidebar({
 }) {
   const localizedUi = useUiText();
   const t = useT();
+  const queryClient = useQueryClient();
+  const refreshingChats = useIsFetching({ queryKey: chatKeys.chats }) > 0;
+  const refreshChats = useCallback(() => { void queryClient.invalidateQueries({ queryKey: chatKeys.chats }); }, [queryClient]);
   const { data: me } = useMe();
   const { data: contacts } = useContacts();
   const createChat = useCreateChat();
@@ -123,7 +130,15 @@ export function ChatListSidebar({
     searchFrom.trim() || searchHas || searchAfter || searchBefore
   );
 
-  const q = query.trim().toLowerCase();
+  /*
+   * The box stays fully responsive (its own state is the value in the input),
+   * while the FILTER runs against a deferred copy: typing "paris" no longer
+   * re-filters and re-renders every row on each of five keystrokes, because
+   * React is allowed to drop an intermediate value when it is behind. This is
+   * the cheapest large win in a list that is re-rendered by every poll tick.
+   */
+  const deferredQuery = React.useDeferredValue(query);
+  const q = deferredQuery.trim().toLowerCase();
 
   // Saved Messages: a dedicated, always-available row above the list, so the
   // chat itself is excluded from the regular list (it never has to compete for
@@ -155,10 +170,11 @@ export function ChatListSidebar({
   const {
     height: archiveHeight,
     dragging: archiveDragging,
+    refreshReady,
     collapse: collapseArchive,
     expand: expandArchive,
     handlers: archiveHandlers,
-  } = useArchiveReveal(tab === "chats" && folder !== "archive", listRef);
+  } = useArchiveReveal(tab === "chats" && folder !== "archive", listRef, refreshChats);
   const enterArchive = useCallback(() => {
     setFolder("archive");
     collapseArchive();
@@ -310,6 +326,19 @@ export function ChatListSidebar({
     else onSelect(chatId);
   };
 
+  /*
+   * j / k / Enter over the conversations actually on screen — the filtered,
+   * archived, folded list, not the raw inbox. Disabled while the archive
+   * reveal or the message search owns the pane, and while the list is showing
+   * contacts: there, j/k has no selection to move.
+   */
+  useChatListKeys({
+    chatIds: filtered.map((c) => c.id),
+    activeId: activeId ?? null,
+    onSelect: openChat,
+    enabled: tab === "chats" && !searchingMessages,
+  });
+
   const startChat = (contact: ContactSummary) => {
     // If a DM already exists, jump straight to it instead of an extra API call.
     if (contact.chatId) {
@@ -383,7 +412,7 @@ export function ChatListSidebar({
 
       {/* Search */}
       <div className="px-3 pb-2 pt-0">
-        <label className="flex items-center gap-2.5 rounded-2xl bg-panel-2 px-3.5 py-2.5 transition-all focus-within:bg-panel-2/80 focus-within:ring-2 focus-within:ring-accent/40 focus-within:shadow-sm">
+        <label className="flex items-center gap-2.5 rounded-2xl bg-panel-2 px-3.5 py-2.5 transition-colors focus-within:bg-panel-2/80 focus-within:ring-2 focus-within:ring-accent/40 focus-within:shadow-sm">
           <SearchIcon className="h-[18px] w-[18px] shrink-0 text-fog transition-colors focus-within:text-accent" />
           <input
             value={query}
@@ -471,8 +500,11 @@ export function ChatListSidebar({
       <div
         ref={listRef}
         {...(tab === "chats" && folder !== "archive" ? archiveHandlers : {})}
-        className="min-h-0 flex-1 overflow-y-auto px-1 pb-2"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-1 pb-2"
       >
+        {(refreshReady || refreshingChats) && tab === "chats" && <div role="status" className="py-2 text-center text-xs text-mist" data-pull-refresh="">
+          {refreshReady ? t("Release to refresh") : t("Refreshing chats…")}
+        </div>}
         {/* Saved Messages: your personal space, pinned above everything. */}
         {tab === "chats" && folder === "inbox" && !q && (
           <button
@@ -721,38 +753,20 @@ function ChatListEmptyState({
   onNewChat: () => void;
   onFindPeople: () => void;
 }) {
+  /*
+   * 4.22 — this used to be its own drawing, its own glow, its own two buttons
+   * and its own spacing. It is the same component every other empty screen uses
+   * now, with the chat drawing and the two paths; what is left here is the
+   * wording, because this is the one state that has to teach the product.
+   */
   return (
-    <div className="flex flex-col items-center px-6 py-10 text-center">
-      <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-accent/15 to-accent/5 text-accent">
-        <ChatBubbleGlyph />
-      </span>
-      <p className="mt-4 text-[15px] font-semibold text-ink"><Trans text={"No chats yet"} /></p>
-      <p className="mt-1 max-w-[220px] text-[13px] leading-relaxed text-fog">
-        Start a conversation with the pencil, or save notes to yourself in
-        {" "}Saved Messages above.
-      </p>
-      <button
-        onClick={onNewChat}
-        className="mc-press mt-5 rounded-full bg-gradient-to-r from-accent to-accent-strong px-6 py-2.5 text-[13px] font-semibold text-white shadow-md hover:shadow-lg glow-accent"
-      >
-        <Trans text={"New chat"} />
-      </button>
-      <button
-        onClick={onFindPeople}
-        className="mt-2.5 rounded-full px-4 py-1.5 text-[13px] font-semibold text-accent transition-colors hover:bg-accent/10"
-      >
-        <Trans text={"Find people in Contacts"} />
-      </button>
-    </div>
-  );
-}
-
-/** A rounded chat bubble, for the empty state's badge. */
-function ChatBubbleGlyph() {
-  return (
-    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21 11.5a8.38 8.38 0 0 1-9 8.4 9 9 0 0 1-3.6-.7L3 21l1.8-5.1a8.5 8.5 0 0 1-.8-3.7 8.38 8.38 0 0 1 8.4-9 8.38 8.38 0 0 1 8.6 8.3Z" />
-    </svg>
+    <EmptyState
+      art="chats"
+      title="No chats yet"
+      body="Start a conversation with the pencil, or save notes to yourself in Saved Messages above."
+      action={{ label: "New chat", onClick: onNewChat }}
+      secondary={{ label: "Find people in Contacts", onClick: onFindPeople }}
+    />
   );
 }
 
@@ -878,7 +892,7 @@ function TabButton({
       onClick={onClick}
       aria-pressed={active}
       style={{ minHeight: CHIP_MIN_HEIGHT }}
-      className={`inline-flex items-center rounded-full px-3.5 text-xs font-semibold transition-all ${
+      className={`inline-flex items-center rounded-full px-3.5 text-xs font-semibold transition-colors ${
         active ? "bg-accent text-white shadow-sm" : "text-mist hover:text-ink hover:bg-hover"
       }`}
     >

@@ -43,6 +43,7 @@ import {
   EmojiStatusBadge,
   InteractiveBurst,
 } from "./CustomEmoji";
+import { AnimatedEmoji } from "./AnimatedEmoji";
 import {
   Check,
   CheckMini,
@@ -51,6 +52,7 @@ import {
   ForwardMini,
   MoreSmall,
   PinMini,
+  ReplyIcon,
   SmileMini,
   TimerIcon,
 } from "./icons";
@@ -80,6 +82,8 @@ export const MessageGroup = React.memo(function MessageGroup({
   onToggleReactionPicker,
   onToggleMoreMenu,
   onReact,
+  onShowReactors,
+  translations,
   onJumpToMessage,
   onRetryMessage,
   showActions,
@@ -117,6 +121,10 @@ export const MessageGroup = React.memo(function MessageGroup({
   onToggleReactionPicker: (messageId: string) => void;
   onToggleMoreMenu: (messageId: string) => void;
   onReact: (messageId: string, emoji: string, isSuper?: boolean) => void;
+  /** Long-press / right-click on a reaction pill: who reacted. */
+  onShowReactors?: (messageId: string) => void;
+  /** On-device translations for this thread, keyed by message id (7.14). */
+  translations?: Record<string, string>;
   onJumpToMessage: (messageId: string) => void;
   onRetryMessage: (messageId: string) => void;
   /**
@@ -213,7 +221,7 @@ export const MessageGroup = React.memo(function MessageGroup({
             {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
             <div
               data-message-id={m.id}
-              className={`message-enter w-full transition-all ${
+              className={`message-enter w-full transition-colors ${
                 isBurst ? "mt-2.5" : "mt-[3px]"
               } ${highlightedMessageId === m.id ? "rounded-2xl bg-accent/10 py-1 ring-1 ring-accent/40" : ""}`}
             >
@@ -272,6 +280,8 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onToggleReactionPicker={onToggleReactionPicker}
                 onToggleMoreMenu={onToggleMoreMenu}
                 onReact={onReact}
+                onShowReactors={onShowReactors}
+                translated={translations?.[m.id]}
                 onJumpToMessage={onJumpToMessage}
                 onRetry={onRetryMessage}
                 showActions={showActions}
@@ -291,6 +301,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onStartTimed={onStartTimed}
                 timedOpening={timedOpening}
                 onShowReadBy={group ? setReadByMessageId : undefined}
+                onReply={onStartReply ? () => onStartReply(m) : undefined}
               />
               </div>
               </SwipeReplyRow>
@@ -318,7 +329,14 @@ export function dayKey(iso: string): string {
   return new Date(iso).toDateString();
 }
 
-function dayLabel(iso: string, now = Date.now()): string {
+/**
+ * "Today" / "Yesterday" / a long date.
+ *
+ * Exported because the jump pill says which day it is jumping to, and two
+ * spellings of the same day in the same thread would be a bug you read rather
+ * than a bug you see.
+ */
+export function dayLabel(iso: string, now = Date.now()): string {
   const d = new Date(iso);
   const today = new Date(now);
   if (d.toDateString() === today.toDateString()) return "Today";
@@ -420,8 +438,11 @@ export const Bubble = React.memo(function Bubble({
   onToggleReactionPicker,
   onToggleMoreMenu,
   onReact,
+  onShowReactors,
+  translated,
   onJumpToMessage,
   onRetry,
+  onReply,
   showActions = true,
   seen,
   memberUsernames,
@@ -454,8 +475,14 @@ export const Bubble = React.memo(function Bubble({
   onToggleReactionPicker: (messageId: string) => void;
   onToggleMoreMenu: (messageId: string) => void;
   onReact: (messageId: string, emoji: string, isSuper?: boolean) => void;
+  /** Long-press / right-click on a reaction pill: who reacted. */
+  onShowReactors?: (messageId: string) => void;
+  /** A translated body shown instead of the original (7.14). */
+  translated?: string;
   onJumpToMessage: (messageId: string) => void;
   onRetry: (messageId: string) => void;
+  /** The pointer route to reply (4.23) — a button, beside react and ⋮. */
+  onReply?: () => void;
   /** False hides the hover action cluster; see MessageGroup's prop of the same name. */
   showActions?: boolean;
   /** This message has been read by everyone else in the chat. */
@@ -495,6 +522,26 @@ export const Bubble = React.memo(function Bubble({
     [mine, group, onShowReadBy, message.id]
   );
 
+  // Long-press on a reaction pill opens the roster of who reacted. The timer
+  // lives in a ref so pointerup/leave/cancel can clear it without juggling
+  // listeners on a synthetic event (whose currentTarget is nulled on dispatch).
+  const rosterHoldTimer = useRef<number | null>(null);
+  const cancelRosterHold = useCallback(() => {
+    if (rosterHoldTimer.current !== null) {
+      window.clearTimeout(rosterHoldTimer.current);
+      rosterHoldTimer.current = null;
+    }
+  }, []);
+  const startRosterHold = useCallback(() => {
+    if (!onShowReactors) return;
+    cancelRosterHold();
+    rosterHoldTimer.current = window.setTimeout(() => {
+      rosterHoldTimer.current = null;
+      onShowReactors(message.id);
+    }, 450);
+  }, [onShowReactors, message.id, cancelRosterHold]);
+  useEffect(() => cancelRosterHold, [cancelRosterHold]);
+
   const status: DeliveryStatus = message.pending
     ? "pending"
     : message.failed
@@ -524,8 +571,17 @@ export const Bubble = React.memo(function Bubble({
   // The action cluster sits on the inward-facing edge of the bubble so it never
   // runs off the side of the screen. (incoming bubble on the left → icons to the
   // right; outgoing bubble on the right → icons to the left)
+  /*
+   * 4.23 — three verbs, horizontal, one row.
+   *
+   * The cluster used to be a vertical stack of two round buttons pinned to the
+   * bottom of the bubble, which is a lot of empty column for two icons and, on a
+   * phone, sat under the thumb. Reply belongs here too: it is the most common
+   * thing anyone does to a message, and until now the only pointer route to it
+   * was a swipe or a double-click.
+   */
   const actions = showActions && !deleted && (
-    <div className="bubble-actions flex shrink-0 flex-col gap-0.5 self-end pb-0.5">
+    <div className="bubble-actions flex shrink-0 items-center gap-0.5 self-end pb-0.5">
       <BubbleAction
         label="React"
         active={reactActive}
@@ -535,6 +591,18 @@ export const Bubble = React.memo(function Bubble({
       >
         <SmileMini />
       </BubbleAction>
+      {onReply ? (
+        <button
+          type="button"
+          data-reply-trigger={message.id}
+          onClick={onReply}
+          aria-label="Reply"
+          title="Reply"
+          className="flex h-7 w-7 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink active:bg-pressed"
+        >
+          <ReplyIcon />
+        </button>
+      ) : null}
       <BubbleAction
         label="More actions"
         active={moreActive}
@@ -717,10 +785,32 @@ export const Bubble = React.memo(function Bubble({
       {message.replyTo && (
         <button
           onClick={() => onJumpToMessage(message.replyTo!.id)}
-          className="reply-quote mb-1.5 block w-full rounded-xl bg-black/10 px-2 py-1 text-start text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
+          className="reply-quote mb-1.5 flex w-full items-center gap-2 rounded-xl bg-black/10 px-2 py-1 text-start text-xs ring-1 ring-white/10 transition-colors hover:bg-black/20"
         >
-          <div className="font-semibold text-accent">{senderLabel(message.replyTo)}</div>
-          <div className="truncate opacity-80">{previewText(message.replyTo)}</div>
+          {/*
+            Replying to a photo used to say "Photo" — the reader had to jump to
+            the original to remember WHICH photo, which defeats the point of a
+            quote. The thumbnail is the same object the media bubble loads, at
+            34 px: no extra request beyond the one the browser already has for
+            the full-size image in most cases, and `loading="lazy"` when it does
+            not.
+          */}
+          {message.replyTo.thumbUrl && message.replyTo.thumbMime?.startsWith("image/") ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={message.replyTo.thumbUrl}
+              alt=""
+              width={34}
+              height={34}
+              loading="lazy"
+              decoding="async"
+              className="h-[34px] w-[34px] shrink-0 rounded-md object-cover"
+            />
+          ) : null}
+          <span className="min-w-0 flex-1">
+            <span className="block font-semibold text-accent">{senderLabel(message.replyTo)}</span>
+            <span className="block truncate opacity-80">{previewText(message.replyTo)}</span>
+          </span>
         </button>
       )}
       {musicOnly ? (
@@ -924,13 +1014,14 @@ export const Bubble = React.memo(function Bubble({
                 ? parseJumboMessage(effectiveContent)
                 : { isJumbo: false, items: [] };
             if (jumbo.isJumbo) {
-              const sizeClass =
-                jumbo.items.length === 1
-                  ? "text-5xl"
-                  : jumbo.items.length === 2
-                    ? "text-4xl"
-                    : "text-3xl";
-              const customPx = jumbo.items.length === 1 ? 54 : jumbo.items.length === 2 ? 42 : 34;
+              /*
+               * Jumbo size, in the language the rest of the app speaks (Tailwind's
+               * scale): 1 emoji ≈ 72 px, 2 ≈ 56, 3 ≈ 44. These are the sizes the
+               * animated Noto renders actually need — the previous 54/42/34 was
+               * chosen for a text glyph and made the animated art look like a
+               * sticker pasted inside a bubble.
+               */
+              const customPx = jumbo.items.length === 1 ? 72 : jumbo.items.length === 2 ? 56 : 44;
               return (
                 <div className="flex flex-col items-end gap-0.5 py-0.5">
                   <div className="flex items-center gap-1.5 leading-none">
@@ -940,7 +1031,6 @@ export const Bubble = React.memo(function Bubble({
                         token={item.kind === "custom" ? `:${item.value}:` : item.value}
                         isCustom={item.kind === "custom"}
                         shortcode={item.value}
-                        sizeClass={sizeClass}
                         customPx={customPx}
                       />
                     ))}
@@ -1017,14 +1107,34 @@ export const Bubble = React.memo(function Bubble({
                         : ""
                   }`}
                 >
-                  {deleted ? "" : effectiveContent ? (
-                    <MessageText
-                      text={effectiveContent}
-                      memberUsernames={memberUsernames}
-                      onMention={onMention}
-                      onHashtag={onHashtag}
-                    />
-                  ) : message.secretLocked ? (
+                  {deleted ? "" : (
+                    /*
+                     * 7.14 — a translated body replaces the text IN PLACE, with
+                     * the original one tap away (the menu item toggles). It is
+                     * marked so the reader is never in doubt: a small, quiet
+                     * chip above the words saying which language they are
+                     * reading, because an unlabelled replacement is a bubble
+                     * that lies about what the sender wrote.
+                     */
+                    (translated ?? effectiveContent) ? (
+                      <>
+                        {translated ? (
+                          <span
+                            data-translated
+                            className="mb-1 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide opacity-60"
+                          >
+                            <TranslateGlyph />
+                            <Trans text="Translated" />
+                          </span>
+                        ) : null}
+                        <MessageText
+                          text={translated ?? effectiveContent ?? ""}
+                          memberUsernames={memberUsernames}
+                          onMention={onMention}
+                          onHashtag={onHashtag}
+                        />
+                      </>
+                    ) : message.secretLocked ? (
                     <span
                       data-secret-locked
                       className="italic opacity-75"
@@ -1032,7 +1142,8 @@ export const Bubble = React.memo(function Bubble({
                     >
                       {SECRET_LOCKED_LABEL}
                     </span>
-                  ) : null}
+                    ) : null
+                  )}
                   <TimeRow
                     inline
                     mine={mine}
@@ -1062,6 +1173,20 @@ export const Bubble = React.memo(function Bubble({
               <button
                 key={r.emoji}
                 onClick={(e) => onReact(message.id, r.emoji, e.shiftKey)}
+                /*
+                 * The count is tappable-to-see-who only by long-press: a plain
+                 * tap already means "me too", which is the far more common
+                 * intent on this control. Context menu covers the keyboard and
+                 * desktop right-click path to the same roster.
+                 */
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  if (onShowReactors) onShowReactors(message.id);
+                }}
+                onPointerDown={startRosterHold}
+                onPointerUp={cancelRosterHold}
+                onPointerLeave={cancelRosterHold}
+                onPointerCancel={cancelRosterHold}
                 title={
                   r.isSuper
                     ? `Super Reaction ${r.emoji} (Shift+click for Super)`
@@ -1078,7 +1203,10 @@ export const Bubble = React.memo(function Bubble({
                 ) : (
                   <span className="emoji-text">{r.emoji}</span>
                 )}
-                <span className="pill-count">{r.count}</span>
+                {/* Remount on change: the hop is the arrival, not a state flag. */}
+                <span key={r.count} className="pill-count pill-count-bump">
+                  {r.count}
+                </span>
               </button>
             );
           })}
@@ -1155,13 +1283,11 @@ function JumboEmojiItem({
   token,
   isCustom,
   shortcode,
-  sizeClass,
   customPx,
 }: {
   token: string;
   isCustom: boolean;
   shortcode: string;
-  sizeClass: string;
   customPx: number;
 }) {
   const [packPreview, setPackPreview] = useState<CustomEmojiDef | null>(null);
@@ -1172,9 +1298,14 @@ function JumboEmojiItem({
         onInspectCustom={(def) => setPackPreview(def)}
       >
         {isCustom ? (
-          <CustomEmojiInline shortcode={shortcode} size={customPx} />
+          <CustomEmojiInline shortcode={shortcode} size={customPx} jumbo />
         ) : (
-          <span className={sizeClass}>{token}</span>
+          /*
+           * A jumbo unicode emoji renders as a real animation, not a text glyph.
+           * This is the change that makes an emoji-only message look like
+           * Telegram rather than like a very large letter.
+           */
+          <AnimatedEmoji emoji={token} size={customPx} jumbo />
         )}
       </InteractiveBurst>
       {packPreview && (
@@ -1768,7 +1899,15 @@ function TimedCountdown({
       }
     };
     tick();
-    const id = window.setInterval(tick, 250);
+    /*
+     * 1 Hz, not 4 Hz.
+     *
+     * This used to run every 250 ms to keep a countdown that is displayed in
+     * whole seconds — four renders and four Date.now() reads per second, per
+     * timed message on screen, to move a number once. One second is the only
+     * frequency at which the output can change.
+     */
+    const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
   }, [expiresAt, onExpired]);
 
@@ -1821,6 +1960,17 @@ function VideoMini() {
     <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect x="2" y="6" width="13" height="12" rx="2" />
       <path d="m15 11 7-4v10l-7-4" />
+    </svg>
+  );
+}
+
+/** 11 px translate mark for the "Translated" chip on a bubble. */
+function TranslateGlyph() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.5 5.5h8M7.5 3.8v1.7M10 5.5c0 3.2-2.4 6.1-5.8 7.3" />
+      <path d="M4.6 9.2c1.2 2 3.1 3.5 5.4 4.3" />
+      <path d="M13.2 20.2 17 10.6l3.8 9.6M14.5 17h5" />
     </svg>
   );
 }

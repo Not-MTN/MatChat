@@ -72,7 +72,7 @@ export function ComposerActions({
         <div
           role="menu"
           aria-label={translateStaticLabel("Send with effect")}
-          className="absolute bottom-12 end-0 z-50 w-56 rounded-2xl border border-line bg-panel/95 p-2 shadow-modal backdrop-blur-xl"
+          className="absolute bottom-12 end-0 z-50 w-56 rounded-2xl border border-line bg-panel/95 p-2 shadow-modal backdrop-blur-sm"
         >
           <div className="px-2 pb-1.5 pt-0.5 text-[10px] font-extrabold uppercase tracking-wider text-mist">
             {translateStaticLabel("Send with Effect")}
@@ -191,7 +191,7 @@ export function ComposerActions({
               : "Record a video message (hold to record, tap to switch to voice)"
           }
           title={translateStaticLabel("Hold to record · tap to switch voice/video")}
-          className={`mc-press flex h-9 w-9 shrink-0 touch-none select-none items-center justify-center rounded-full transition-all disabled:opacity-40 ${
+          className={`mc-press flex h-9 w-9 shrink-0 touch-none select-none items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
             recording
               ? cancelArmed
                 ? "scale-110 bg-danger text-white shadow-md"

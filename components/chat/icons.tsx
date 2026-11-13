@@ -445,3 +445,24 @@ export function ShieldAlertIcon({ size = 14 }: { size?: number }) {
     </svg>
   );
 }
+
+/** A chain link — "copy link to message". */
+export function LinkIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.6-2.6a4 4 0 0 0-5.7-5.7L11.6 6.7" />
+      <path d="M13.5 10.5a4 4 0 0 0-5.7 0l-2.6 2.6a4 4 0 0 0 5.7 5.7l1.5-1.5" />
+    </svg>
+  );
+}
+
+/** Translate: an "A" beside its other-script twin, the standard glyph for it. */
+export function TranslateIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.5 5.5h8M7.5 3.8v1.7M10 5.5c0 3.2-2.4 6.1-5.8 7.3" />
+      <path d="M4.6 9.2c1.2 2 3.1 3.5 5.4 4.3" />
+      <path d="M13.2 20.2 17 10.6l3.8 9.6M14.5 17h5" />
+    </svg>
+  );
+}

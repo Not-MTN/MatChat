@@ -140,7 +140,7 @@ export function Modal({
       <div
         ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
-        className={`modal-in relative m-auto w-full ${width} rounded-2xl border border-line/60 bg-panel/95 shadow-modal backdrop-blur-xl`}
+        className={`modal-in relative m-auto w-full ${width} rounded-2xl border border-line/60 bg-panel/95 shadow-modal backdrop-blur-sm`}
         role="dialog"
         aria-modal="true"
         aria-label={label}

@@ -18224,6 +18224,31 @@ async function main() {
     check(fs.existsSync(path.join(root, "components/ui/Sheet.tsx")), "…and a bottom sheet that traps focus");
   }
 
+  // ══ THE STYLESHEET MUST PARSE ═══════════════════════════════════════════════
+  section("70b. globals.css parses — the sheet a type checker never looks at");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const css = fs.readFileSync(path.join(path.resolve(__dirname, ".."), "app/globals.css"), "utf8");
+    /*
+     * This exists because a stray `}` shipped. Collapsing four ambient keyframes
+     * into one left an empty-Seat rule with two closing braces; `tsc` does not
+     * read CSS, `eslint` does not parse it, and the motion checks above only
+     * pattern-match `animation:` values — so nothing failed until the dev server
+     * refused the sheet and every page answered 500. PostCSS is already a
+     * dependency of the Tailwind pipeline; using it here turns "the app cannot
+     * boot" into a failed check.
+     */
+    const postcss = (await import("postcss")).default;
+    let problem: string | null = null;
+    try {
+      postcss.parse(css);
+    } catch (error) {
+      problem = (error as Error).message;
+    }
+    check(problem === null, "the stylesheet parses (an unbalanced brace is a blank app)", problem ?? "");
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

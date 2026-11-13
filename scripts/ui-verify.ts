@@ -10161,6 +10161,91 @@ async function main() {
     });
   }
 
+  // ══ DOUBLE-CLICK TO REPLY (the pointer half of 7.13) ═══════════════════════
+  /*
+   * A swipe answers "reply without a menu" on a phone. On a desktop the same
+   * promise needs a pointer gesture, and the one people already make on a
+   * message is a double-click. The boundaries are the interesting part: a
+   * double-click on a control inside the bubble belongs to the control, and
+   * neither may fire while multi-select is open.
+   */
+  section("Double-click a message to reply, with no menu in between");
+  {
+    const { SwipeReplyRow } = await import("../components/chat/SwipeReplyRow");
+    const srcForSwipeRow = readFileSync(
+      join(process.cwd(), "components/chat/SwipeReplyRow.tsx"),
+      "utf8"
+    );
+
+    let replies = 0;
+    let clicks = 0;
+    const onBubbleClick = () => { clicks++; };
+    const Probe = ({ enabled }: { enabled: boolean }) =>
+      el(
+        SwipeReplyRow,
+        { enabled, onReply: () => { replies++; } },
+        el(
+          "div",
+          { onClick: onBubbleClick },
+          el("span", null, "bubble text"),
+          el("button", { type: "button", onClick: onBubbleClick }, "react")
+        )
+      );
+
+    const mounted = await render(el(Probe, { enabled: true }));
+    const row = mounted.host.firstElementChild as HTMLElement;
+    const dbl = async (target: Element) => {
+      await act(async () => {
+        target.dispatchEvent(new dom.window.MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      });
+    };
+
+    await dbl(row.querySelector("span")!);
+    check(replies === 1, "double-clicking the message replies — no menu, no second tap", `replies=${replies}`);
+
+    await dbl(row.querySelector("button")!);
+    check(
+      replies === 1 && clicks === 0,
+      "…but a double-click on a control inside it belongs to that control",
+      `replies=${replies} clicks=${clicks}`
+    );
+
+    // The click that the second half of a double-click still produces.
+    const before = clicks;
+    await act(async () => {
+      row.querySelector("span")!.dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true, cancelable: true })
+      );
+    });
+    check(
+      clicks === before,
+      "the trailing click is swallowed — replying does not also open the bubble",
+      `clicks=${clicks}`
+    );
+    check(
+      srcForSwipeRow.includes("removeAllRanges()"),
+      "…and the word the browser selected on the way in is dropped, not left behind the reply bar"
+    );
+
+    const sel = await render(el(Probe, { enabled: false }));
+    await dbl((sel.host.firstElementChild as HTMLElement).querySelector("span")!);
+    check(
+      replies === 1,
+      "with multi-select open a double-click does not reply — a tap there means select",
+      `replies=${replies}`
+    );
+
+    check(
+      srcForSwipeRow.includes('"button, a, input, textarea, select, label, [role=\'button\']'),
+      "the controls that own their own double-click are named, not guessed at"
+    );
+
+    await act(async () => {
+      mounted.root.unmount();
+      sel.root.unmount();
+    });
+  }
+
   // ══ HOLD TO SELECT ══════════════════════════════════════════════════════════
   /*
    * Hold a message and it enters multi-select on that message — the same

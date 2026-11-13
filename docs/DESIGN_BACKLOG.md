@@ -289,7 +289,7 @@ Ranked by likely impact.
 | 7.10 | **DND / Focus mode** — one toggle and one icon; music/games focus mode hides the chat bar, `Esc` to exit | AI |
 | 7.11 | Snooze chat from long-press (1 h / tomorrow) | AI |
 | 7.12 | Copy link to message (`?chat=&m=` deep link the shell now jumps to) (**done**) | **done** |
-| 7.13 | Swipe/tap to reply with no menu at all | AI |
+| 7.13 | Swipe/tap to reply with no menu at all — `SwipeReplyRow` commits the reply the instant a leftward drag passes 56 px (vertical scroll and the iOS back-swipe are never claimed), a long hold selects, and a double-click is the pointer's version of the same gesture; the trailing click and the word the double-click selected are both dropped (**done**) | **done** |
 | 7.14 | "Translate message" tap — on-device `Translator` API in `lib/on-device-translate.ts` (no request ever leaves the browser), `useMessageTranslations`, a "Translated" chip on the bubble, toggle back to the original (**done**) | **done** |
 
 ---

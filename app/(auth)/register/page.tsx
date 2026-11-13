@@ -29,11 +29,13 @@ export default function RegisterPage() {
   const [bio, setBio] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [usernameError, setUsernameError] = useState("");
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setUsernameError("");
     setLoading(true);
 
     // The same rule the server applies (lib/signup-precheck.ts), asked here
@@ -42,7 +44,7 @@ export default function RegisterPage() {
     const handle = normalizeUsername(username);
     const problem = usernameProblem(handle);
     if (problem) {
-      setError(problem);
+      setUsernameError(problem);
       setLoading(false);
       return;
     }
@@ -110,9 +112,10 @@ export default function RegisterPage() {
               <input
                 id={id}
                 value={username}
-                onChange={(e) =>
-                  setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase().slice(0, USERNAME_MAX))
-                }
+                onChange={(e) => {
+                  setUsername(e.target.value.replace(/[^a-zA-Z0-9_.]/g, "").toLowerCase().slice(0, USERNAME_MAX));
+                  setUsernameError("");
+                }}
                 required
                 minLength={USERNAME_MIN}
                 maxLength={USERNAME_MAX}
@@ -120,11 +123,12 @@ export default function RegisterPage() {
                 autoCapitalize="none"
                 spellCheck={false}
                 aria-describedby={`${id}-hint`}
+                aria-invalid={!!usernameError || undefined}
                 className={`${inputClass} ps-7`}
                 placeholder="yourname"
               />
-              <p id={`${id}-hint`} className="mt-1 text-xs text-mist">
-                {USERNAME_MIN}–{USERNAME_MAX} <PersianText text={"characters: letters, numbers, dots or underscores."} />
+              <p id={`${id}-hint`} aria-live="polite" className={`mt-1 min-h-8 text-xs ${usernameError ? "text-danger" : "text-mist"}`}>
+                {usernameError || <>{USERNAME_MIN}–{USERNAME_MAX} <PersianText text={"characters: letters, numbers, dots or underscores."} /></>}
               </p>
             </div>
           )}

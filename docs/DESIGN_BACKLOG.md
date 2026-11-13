@@ -183,7 +183,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 ### Auth
 | # | Item | Status |
 |---|---|---|
-| 4.33 | Login/register and recovery forms share the field kit and reserve form-message space; responsive split layout shipped. Inline field-specific errors still need work | **partial** |
+| 4.33 | Login/register and recovery forms share the field kit and reserve form-message space; responsive split layout and inline username validation shipped. Broader field-specific error treatment still needs work | **partial** |
 
 ### Profile
 | # | Item | Status |

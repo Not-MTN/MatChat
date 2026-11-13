@@ -19007,6 +19007,7 @@ async function main() {
     check((recovery.match(/className="min-h-10"><FormMessage/g) ?? []).length === 2, "recovery forms reserve space for status messages");
     check(shell.includes("lg:grid-cols-[1fr_440px]"), "auth shell uses a responsive split layout");
     check(field.includes("<Field label={label} htmlFor={id}>") && field.includes("inputClass"), "auth controls use the shared field kit");
+    check(register.includes("aria-invalid={!!usernameError || undefined}") && register.includes('setUsernameError(problem)') && register.includes('min-h-8'), "username errors are associated inline with reserved help space");
     check(login.includes('className="min-h-10" aria-live="polite"') && register.includes('className="min-h-10" aria-live="polite"'), "login and registration reserve a live error region");
   }
 

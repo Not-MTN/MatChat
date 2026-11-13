@@ -6,6 +6,7 @@ import { usePrefs } from "@/components/providers";
 /** Only explicit interface strings use this dictionary; user content is never translated. */
 const FA: Record<string, string> = {
   ...EXTRA_FA,
+  "Status emoji": "ایموجی وضعیت", "Could not update status": "به‌روزرسانی وضعیت ناموفق بود",
   "Self-destruct timer": "زمان‌سنج خودتخریبی", "Send later": "ارسال در آینده",
   "Mood mixes": "مجموعه‌های حال‌وهوا", "songs": "آهنگ", "Chill": "آرام", "Late Night": "آخر شب", "Workout": "ورزش", "Focus": "تمرکز", "Hype": "پرانرژی", "Dreamy": "رویایی",
   "Vibe & tempo": "حال‌وهوا و ضرب‌آهنگ", "Browse songs with catalogued mood and tempo tags.": "آهنگ‌ها را بر پایه برچسب‌های ثبت‌شده حال‌وهوا و ضرب‌آهنگ مرور کنید.",

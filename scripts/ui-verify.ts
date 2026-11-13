@@ -17818,6 +17818,8 @@ async function main() {
       mainPill?.click();
       await flush();
     });
+    check(mainPill?.getAttribute("aria-expanded") === "true", "the self-card trigger announces its open state");
+    check(!!barView.host.querySelector('[role="dialog"]') && !!barView.host.querySelector("[data-discord-badges]"), "the self-card includes profile identity and badges");
     const dndBtn = [...barView.host.querySelectorAll("button")].find((b) =>
       b.textContent?.includes("Do Not Disturb")
     );

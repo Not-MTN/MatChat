@@ -134,7 +134,7 @@ export function MiniPlayerBar({
   }, [menuOpen]);
 
   if (state.canResume && !state.current) {
-    return <ResumeStrip inMusicSection={inMusicSection} />;
+    return <ResumeChip inMusicSection={inMusicSection} />;
   }
 
   if (!track || state.status === "idle") return null;
@@ -571,32 +571,62 @@ function MenuRow({
   );
 }
 
-function ResumeStrip({ inMusicSection = false }: { inMusicSection?: boolean }) {
+/**
+ * "Continue where you left off?" — as a CHIP, not a bar.
+ *
+ * A remembered position is not playback: nothing is playing, nothing is loading,
+ * and there is no scrubber to scrub. It used to occupy a full 48 px strip across
+ * the dock with two buttons, so a paused session looked like a session that was
+ * still running — and it pushed every real surface below it down by the height
+ * of an offer. The chip names the track and where it stopped, which is the whole
+ * decision ("that thing I was listening to"), and it sits at the end of the dock
+ * instead of becoming it.
+ */
+function ResumeChip({ inMusicSection = false }: { inMusicSection?: boolean }) {
   const state = usePlayerState();
+  const label = usePersianText();
   if (!state.canResume) return null;
   const skin = inMusicSection ? "music-root " : "";
+  const track = state.resumeTrack;
+  const at = state.resumeAtMs;
+  const mins = Math.floor(at / 60_000);
+  const secs = Math.floor((at % 60_000) / 1000);
+  const stamp = `${mins}:${secs.toString().padStart(2, "0")}`;
   return (
     <div
-      className={`${skin}pointer-events-auto relative z-30 flex h-12 items-center gap-2 border-t border-line/60 bg-panel px-3`}
+      className={`${skin}pointer-events-auto relative z-30 flex items-center gap-2 border-t border-line/50 bg-panel/95 px-2.5 py-1.5`}
       data-mini-player-resume=""
     >
-      <span className="min-w-0 flex-1 truncate text-[12.5px] text-mist">
-        <PersianText text="Continue where you left off?" />
-      </span>
-      <button
-        type="button"
-        onClick={() => dismissResume()}
-        className="shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold text-mist transition-colors hover:bg-hover-2 hover:text-ink"
-      >
-        <PersianText text="Dismiss" />
-      </button>
       <button
         type="button"
         onClick={() => void acceptResume()}
         onPointerDown={() => unlockAudio()}
-        className="shrink-0 rounded-full bg-accent px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-accent-strong"
+        className="group flex min-w-0 flex-1 items-center gap-2 rounded-full bg-hover-2/60 py-1 pe-2.5 ps-1 text-start transition-colors hover:bg-hover-2"
+        title={track ? `Resume ${track.title} at ${stamp}` : "Resume"}
       >
-        <PersianText text="Resume" />
+        {track?.artworkUrl ? (
+          <Artwork track={state.resumeTrack as never} size={22} className="rounded-full" />
+        ) : (
+          <span className="grid size-[22px] shrink-0 place-items-center rounded-full bg-accent/20 text-accent">
+            <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+              <path d="M8 5.5v13l11-6.5z" fill="currentColor" />
+            </svg>
+          </span>
+        )}
+        <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-ink">
+          <PersianText text={track?.title || "Continue where you left off"} />
+        </span>
+        <span className="shrink-0 text-[11px] tabular-nums text-fog">{stamp}</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => dismissResume()}
+        aria-label={label("Dismiss the resume offer")}
+        className="grid size-6 shrink-0 place-items-center rounded-full text-fog transition-colors hover:bg-hover-2 hover:text-ink"
+      >
+        <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+        </svg>
       </button>
     </div>
   );

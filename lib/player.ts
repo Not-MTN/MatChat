@@ -58,6 +58,10 @@ export type PlayerState = {
   source: PlayerSource;
   error: string | null;
   canResume: boolean;
+  /** What the resume offer points at — the chip names it instead of saying "a track". */
+  resumeTrack: Pick<MusicTrack, "trackId" | "title" | "artist" | "artworkUrl"> | null;
+  /** Where it stopped, so the chip can say how far in you were. */
+  resumeAtMs: number;
   shuffle: boolean;
   repeat: RepeatMode;
   quality: AudioQuality;
@@ -145,6 +149,8 @@ let coarseSnapshot: PlayerState = {
   source: null,
   error: null,
   canResume: false,
+  resumeTrack: null,
+  resumeAtMs: 0,
   shuffle: false,
   repeat: "off",
   quality: "auto",
@@ -166,6 +172,16 @@ function rebuildCoarse(): PlayerState {
     source,
     error,
     canResume: !!resumeOffer && !current,
+    resumeTrack:
+      resumeOffer && !current
+        ? {
+            trackId: resumeOffer.ref.trackId,
+            title: resumeOffer.ref.title ?? "Last track",
+            artist: resumeOffer.ref.artist ?? "",
+            artworkUrl: resumeOffer.ref.artworkUrl,
+          }
+        : null,
+    resumeAtMs: resumeOffer && !current ? (resumeOffer.positionMs ?? 0) : 0,
     shuffle,
     repeat,
     quality: currentQuality,
@@ -1500,6 +1516,8 @@ const SERVER_COARSE: PlayerState = {
   source: null,
   error: null,
   canResume: false,
+  resumeTrack: null,
+  resumeAtMs: 0,
   shuffle: false,
   repeat: "off",
   quality: "auto",

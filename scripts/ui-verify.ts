@@ -15976,6 +15976,39 @@ async function main() {
         `${versusLine(two)} · ${statusLine(two)}`
       );
 
+      /*
+       * 4.48 — one turn vocabulary. Each board used to phrase the badge itself
+       * and they disagreed ("Your turn / Sara" vs "Your turn / Sara's turn"),
+       * while Estates printed its own subtitle twice with both branches of the
+       * ternary identical. `turnBadge` is now the only place that sentence is
+       * written, so a bare player name can never again stand where a state
+       * belongs.
+       */
+      {
+        const badge = (await import("../components/games/game-ui")).turnBadge;
+        const name = (seat: number) => ["Ada", "Bo", "Dee", "Cy"][seat] ?? "?";
+        check(badge({ status: "active", turnSeat: 0, yourSeat: 0 }, name) === "Your turn", "the turn badge says \"Your turn\" for your own move");
+        check(badge({ status: "active", turnSeat: 2, yourSeat: 0 }, name) === "Dee's turn", "…and \"Dee's turn\" for somebody else's, never a bare name");
+        check(badge({ status: "active", turnSeat: null, yourSeat: 0 }, name) === "Waiting…", "…and \"Waiting…\" when the seat is really empty");
+        check(badge({ status: "finished", turnSeat: 1, yourSeat: 0 }, name) === "Game over", "…and it stops talking about turns once the game has ended");
+        check(badge({ status: "invited", turnSeat: null, yourSeat: 0 }, name) === "Not started", "…and does not claim a turn before the invite is accepted");
+
+        const fs = await import("node:fs");
+        const path = await import("node:path");
+        const root = path.resolve(__dirname, "..");
+        const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+        for (const board of ["EstatesBoard.tsx", "BackgammonBoard.tsx"]) {
+          check(
+            read(`components/games/${board}`).includes("turnBadge("),
+            `…and ${board} uses it instead of phrasing the badge again`
+          );
+        }
+        check(
+          !read("components/games/EstatesBoard.tsx").includes("{myTurn ? status : status}"),
+          "the shelf no longer prints its status line twice with identical branches"
+        );
+      }
+
       // A concession records the WINNER, and at four seats the winner is
       // usually not the person who walked out — "You resigned" would be a lie.
       const concededParty = table({
@@ -18510,6 +18543,49 @@ async function main() {
     check(
       gcss2.includes(".mc-super-pill::after") && gcss2.includes("@keyframes mcSuperShine"),
       "a super reaction shines once on arrival, then goes still"
+    );
+  }
+
+  // ══ 4.45 · THE RESUME CHIP, AND THE LINT THAT STOPS REGRESSIONS ════════════
+  section("63d. Resume chip and accessible-by-default lint");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    /*
+     * 4.45 — a remembered position is not playback. The old ResumeStrip was a
+     * full-width 48 px bar with two buttons, so a paused session looked like a
+     * running one and every surface below it moved down by the height of an
+     * offer. The chip names the track, says where it stopped, and can be
+     * dismissed with a 24 px hit target.
+     */
+    const bar = read("components/music/MiniPlayerBar.tsx");
+    check(!bar.includes("ResumeStrip"), "the resume offer is no longer a bar");
+    check(bar.includes("ResumeChip"), "…it is a chip");
+    check(
+      /data-mini-player-resume/.test(bar) && bar.includes("state.resumeAtMs"),
+      "…that names how far in you were, which is the whole memory"
+    );
+    check(
+      read("lib/player.ts").includes("resumeTrack:") &&
+        read("lib/player.ts").includes("resumeAtMs:"),
+      "…and the player publishes the target, so the chip is not guessing"
+    );
+
+    /*
+     * 8.4 — jsx-a11y is on, with the hard rules as errors and the "this div is
+     * interactive" rules pinned at a warning budget. Without the budget a new
+     * unlabelled div slips in silently; with it as an error the 61 existing
+     * pointer affordances would have to be rewritten in one commit.
+     */
+    const eslint = read("eslint.config.mjs");
+    check(eslint.includes('"jsx-a11y/alt-text": "error"'), "jsx-a11y is enabled");
+    check(eslint.includes('"jsx-a11y/aria-role": "error"'), "…with the rules that catch real bugs as errors");
+    check(
+      read("package.json").includes('"lint": "eslint --max-warnings 61"'),
+      "…and a warning budget, so the count can fall but never rise"
     );
   }
 

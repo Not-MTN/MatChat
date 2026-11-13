@@ -7,7 +7,7 @@
     "dev:demo": "NEXT_PUBLIC_MATCHAT_DEMO=1 MATCHAT_DEMO=1 next dev -H 0.0.0.0",
     "build": "next build && node scripts/check-build-output.mjs && node scripts/vercel-migrate.mjs && node scripts/vercel-setup-bots.mjs",
     "start": "next start",
-    "lint": "eslint",
+    "lint": "eslint --max-warnings 61",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run lint && npm run check:migrations && npm run verify:schema && npm run verify:limits && npm run verify && npm run verify:moderation && npm run verify:lyrics && npm run verify:ui && npm run verify:storage && npm run verify:blob-pools && npm run verify:auth && npm run verify:email-change && npm run audit:routes && npm run audit:security",
     "verify": "tsx scripts/verify.ts",

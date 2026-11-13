@@ -207,14 +207,14 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.42 | Listening-party room panel (logic exists in `ListeningBridge`) | AI |
 | 4.43 | Present "Made for you" / mood playlists as designed shelves, not lists | AI |
 | 4.44 | Sleep timer — one row in ⋯ with 15 / 30 / 60 min and "end of track", reading and writing the DSP state the full player uses. No countdown label: that needs a clock, and a clock in the player bar is a render every few seconds for one word | **done** |
-| 4.45 | Resume chip instead of a whole `ResumeStrip` bar | AI |
+| 4.45 | Resume chip instead of a whole `ResumeStrip` bar — `ResumeChip` names the track and where it stopped, with a 24 px dismiss (**done**) | **done** |
 | 4.46 | Crossfade / gapless / "continue where you left off" toast | AI |
 
 ### Games
 | # | Item | Status |
 |---|---|---|
 | 4.47 | One card system for the hub so it matches the quality of the boards | **done** |
-| 4.48 | Consistent "your turn / waiting" status language | AI |
+| 4.48 | Consistent "your turn / waiting" status language — one `turnBadge()` in `components/games/game-ui.ts`, used by Estates and Backgammon (**done**) | **done** |
 | 4.49 | Replay of a finished game as a scrubbable timeline (every move is stored) | AI |
 | 4.50 | Estates property cards + trade dialogs design pass before launch | AI |
 | 4.51 | Tournaments + party games get a **single card and a sheet** in the Games hub — the APIs exist (`/api/tournaments`, `/api/party-games`) and nothing in the UI reaches them | AI |
@@ -301,7 +301,7 @@ Ranked by likely impact.
 | 8.1 | **No Persian font is loaded** — `--font-sans` has no Arabic-script family; some text still uses `Georgia, serif`. Add Vazirmatn (or Noto Naskh) via `next/font` | **done** |
 | 8.2 | i18n is a flat English→Persian string map (single file, two languages, no plurals, no number/date formatting) → `Intl.*` per locale | AI |
 | 8.3 | Only 10 `focus-visible` usages; ~500 buttons without an accessible name; 11 `aria-live`; 15 `role="dialog"` | AI |
-| 8.4 | Add `jsx-a11y` lint rules so new code cannot regress | AI |
+| 8.4 | Add `jsx-a11y` lint rules so new code cannot regress — hard rules error, interaction rules on a pinned 61-warning budget (`eslint --max-warnings 61`) (**done**) | **done** |
 | 8.5 | Contrast audit for **day mode** (night tokens are pinned and documented; day is not) | AI |
 | 8.6 | Verify the "Text size" preference actually scales everything (hardcoded `text-[11px]` will not) | AI |
 | 8.7 | Is the Persian audience the priority (it would move 8.1 to the top of the queue)? | ? |

@@ -18844,6 +18844,87 @@ async function main() {
     );
   }
 
+  // ══ 4.7 · ONE COMPOSER STATUS STRIP ═════════════════════════════════════════
+  section("63v. The composer says one thing at a time, in one surface");
+  {
+    const { ComposerStatusStrip } = await import("../components/chat/ComposerStatusStrip");
+    const reply = { content: "the deploy is green", type: "text", attachments: [] };
+    const photo = (i: number) => ({
+      url: `/api/files/${i}.jpg`,
+      key: `${i}.jpg`,
+      type: "photo" as const,
+      filename: `${i}.jpg`,
+    });
+
+    const empty = await render(
+      el(ComposerStatusStrip, { editing: null, replyTo: null, attachments: [], onCancel: () => {}, onRemoveAttachment: () => {} })
+    );
+    check(empty.host.firstElementChild === null, "with nothing to say, the strip is not there at all");
+
+    const replying = await render(
+      el(ComposerStatusStrip, {
+        editing: null,
+        replyTo: reply,
+        attachments: [photo(1), photo(2), photo(3)],
+        onCancel: () => {},
+        onRemoveAttachment: () => {},
+      })
+    );
+    check(
+      replying.host.querySelectorAll("[data-composer-strip]").length === 1,
+      "a reply with three photos attached is ONE surface, not three stacked cards"
+    );
+    check(
+      (replying.host.textContent ?? "").includes("Replying") &&
+        (replying.host.textContent ?? "").includes("the deploy is green"),
+      "…which still says what you are replying to"
+    );
+    check(
+      (replying.host.textContent ?? "").includes("3 photos"),
+      "…and summarises the attachments as a count before making you scan them",
+      replying.host.textContent ?? ""
+    );
+
+    let cancels = 0;
+    let removed = -1;
+    const editing = await render(
+      el(ComposerStatusStrip, {
+        editing: { content: "typo here", type: "text", attachments: [] },
+        replyTo: reply,
+        attachments: [photo(1)],
+        onCancel: () => { cancels++; },
+        onRemoveAttachment: (i: number) => { removed = i; },
+      })
+    );
+    check(
+      (editing.host.textContent ?? "").includes("Editing message") &&
+        !(editing.host.textContent ?? "").includes("Replying"),
+      "editing wins over replying — you cannot be doing both, so it does not say both"
+    );
+    check(
+      (editing.host.textContent ?? "").includes("1 photo") &&
+        !(editing.host.textContent ?? "").includes("photos"),
+      "…and a single attachment is not pluralised"
+    );
+    await act(async () => {
+      (editing.host.querySelector('[aria-label="Cancel"]') as HTMLButtonElement | null)?.click();
+      (editing.host.querySelector('[aria-label="Remove attachment"]') as HTMLButtonElement | null)?.click();
+      await flush();
+    });
+    check(cancels === 1 && removed === 0, "…and both controls still do their one job", `cancel=${cancels} remove=${removed}`);
+
+    await act(async () => {
+      empty.root.unmount();
+      replying.root.unmount();
+      editing.root.unmount();
+    });
+
+    const win = readFileSync(join(process.cwd(), "components/chat/ChatWindow.tsx"), "utf8");
+    for (const gone of ["ComposerQuote", "DraftAttachmentChips"]) {
+      check(!win.includes(gone), `the old ${gone} block is gone, not merely unused`);
+    }
+  }
+
   // ══ 3.3 · THE TYPE RAMP ═════════════════════════════════════════════════════
   section("63u. Six type steps, and nothing in between");
   {

@@ -35,14 +35,13 @@ import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
 import { EditHistoryModal } from "@/components/chat/EditHistoryModal";
-import { DraftAttachmentChips } from "@/components/chat/DraftAttachmentChips";
 import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
 import { ThreadSkeleton } from "@/components/chat/ThreadSkeleton";
 import { JumpToLatest } from "@/components/chat/JumpToLatest";
 import { useThreadScroll } from "@/components/chat/use-thread-scroll";
 import { useThreadMarks } from "@/components/chat/use-thread-marks";
 import { haptics } from "@/lib/haptics";
-import { ComposerQuote } from "./ComposerQuote";
+import { ComposerStatusStrip } from "./ComposerStatusStrip";
 import { encodeMessageWithEffect, type MessageSendEffectId } from "@/lib/chat-themes";
 import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
@@ -1722,18 +1721,20 @@ export function ChatWindow({
           onSendNow={sendMessage.sendUndoNow}
         />
 
-        {replyTo || editing ? (
-          <ComposerQuote
-            label={t(editing ? "Editing message" : "Replying")}
-            message={editing ?? replyTo!}
-            onCancel={clearComposerMode}
-          />
-        ) : null}
-
-        {/* Uploaded-but-unsent attachments, staged and saved with the draft. */}
-        <DraftAttachmentChips
+        {/*
+          4.7 — the reply quote, the attachment chips and the edit state were
+          three separately-designed cards stacked above the input. One surface
+          now carries all three, and the chips are a count until there is
+          something to remove.
+        */}
+        <ComposerStatusStrip
+          editing={editing as never}
+          replyTo={replyTo as never}
           attachments={draftAttachments}
-          onRemove={(index) => setDraftAttachments((prev) => prev.filter((_, idx) => idx !== index))}
+          onCancel={clearComposerMode}
+          onRemoveAttachment={(index) =>
+            setDraftAttachments((prev) => prev.filter((_, idx) => idx !== index))
+          }
         />
 
         {/* Emoji picker (composer insert) */}

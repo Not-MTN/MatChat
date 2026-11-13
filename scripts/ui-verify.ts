@@ -18968,6 +18968,19 @@ async function main() {
     );
   }
 
+  section("63zi. Avatar and story-ring polish");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const avatar = fs.readFileSync(join(root, "components/ui/Avatar.tsx"), "utf8");
+    const stories = fs.readFileSync(join(root, "components/stories/StoriesBar.tsx"), "utf8");
+    const profile = fs.readFileSync(join(root, "components/profile/DiscordProfilePrimitives.tsx"), "utf8");
+    const header = fs.readFileSync(join(root, "components/chat/ChatHeader.tsx"), "utf8");
+    check(avatar.includes("PALETTES[hash(label)") && avatar.includes("motion-safe:animate-pulse"), "avatar initials are deterministic and online animation respects reduced motion");
+    check(stories.includes("mc-story-ring") && profile.includes("mc-story-ring"), "story and profile reuse the same ring style");
+    check(header.includes("lastSeenText"), "chat headers display human last-seen copy");
+  }
+
   section("63zh. Lyrics focus and queue reorder");
   {
     const fs = await import("node:fs");

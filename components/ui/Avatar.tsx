@@ -93,7 +93,7 @@ export function PresenceGlyph({
   }
   return (
     <span
-      className={`inline-block shrink-0 rounded-full bg-online ${className}`}
+      className={`inline-block shrink-0 rounded-full bg-online motion-safe:animate-pulse ${className}`}
       style={{ width: size, height: size }}
       aria-hidden
     />

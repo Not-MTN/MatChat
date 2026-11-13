@@ -1,6 +1,6 @@
 "use client";
 import { Trans, useT } from "@/lib/i18n";
-import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Sheet } from "@/components/ui/Sheet";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfileCard } from "@/components/profile/ProfileCardProvider";
@@ -13,6 +13,7 @@ import {
 } from "@/lib/chat-queries";
 import { chatTitle, userLabel } from "@/lib/chat-format";
 import { MIN_SEARCH_QUERY, SEARCH_DEBOUNCE_MS } from "@/lib/constants";
+import { countUsage } from "@/lib/usage-stats";
 
 /**
  * ⌘⇧F — search everything, from one box.
@@ -78,6 +79,20 @@ function SearchBody({
   const settled = useDebouncedValue(term.trim(), SEARCH_DEBOUNCE_MS);
   const messages = useSearchMessages(settled);
   const people = useSearchUsers(settled);
+
+  /*
+   * 5.10 — count a search once per settled term, not once per keystroke: the
+   * question the counter answers is "do people use search", and a debounced term
+   * is the closest thing to one search. Keyed on the string so re-rendering the
+   * same result set does not inflate it.
+   */
+  const countedTerm = useRef<string>("");
+  useEffect(() => {
+    if (!settled || settled.length < MIN_SEARCH_QUERY) return;
+    if (countedTerm.current === settled) return;
+    countedTerm.current = settled;
+    countUsage("search.run");
+  }, [settled]);
 
   /*
    * The chat filter runs against a deferred copy of the settled term: it is a

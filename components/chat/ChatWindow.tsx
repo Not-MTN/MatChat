@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { chatTitle, isTempId } from "@/lib/chat-format";
+import { countUsage } from "@/lib/usage-stats";
 import { useTypingIndicator, useActivitySignal, activityLabel } from "@/lib/use-typing";
 import {
   useDeleteMessage,
@@ -643,6 +644,7 @@ export function ChatWindow({
                 sendAttempt.current = null;
                 haptics.success();
                 sounds.send();
+                countUsage("message.sent");
                 requestAnimationFrame(stickToBottom);
               },
               onError: (err) => {
@@ -676,6 +678,9 @@ export function ChatWindow({
           // "It left" — buzz + tone, each on its own switch; neither can fail a send.
           haptics.success();
           sounds.send();
+          // 5.10 — a local tally, on the success path only, so a failed send is
+          // not counted as use. Nothing here leaves the device.
+          countUsage("message.sent");
           setDraft("");
           setReplyTo(null);
           setDraftAttachments([]);

@@ -242,8 +242,8 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 5.7 | Global search sheet — ⌘⇧F, tabs for Chats / Messages / People with counts, message hits open the thread *at* the hit (done, wave 4). **Files** is not a tab: there is no file-index endpoint, only message filters — it needs a query before it can be honest | **partial** |
 | 5.8 | ⌘K command palette — jump to a chat, a surface or a settings section (done, wave 4) | **done** |
 | 5.9 | Keyboard shortcuts — ⌘K, ⌘F, `j/k` + Enter over the visible list, Esc, Shift+F10, and a `?` sheet listing exactly what works (done, wave 4) | **done** |
-| 5.10 | **No in-app analytics of any kind** — nothing measurable today | AI |
-| 5.11 | Admin health dashboard: error rate, live stream connections, job lag, blob usage (a `blob-usage` script already exists) | AI |
+| 5.10 | **No in-app analytics of any kind** — a local, privacy-first tally (`lib/usage-stats.ts`): a closed vocabulary of event keys in one localStorage key, no ids and no request, shown and clearable in Settings. Server-side counts already live in `lib/log` counters | **done** |
+| 5.11 | Staff health section shows per-instance streams and operational failures, cleanup lag and blob usage; HTTP error rate remains unavailable until request/response counters are instrumented | **partial** |
 | 5.12 | Move the moderation queue out of Settings → Privacy → Password & sessions → Moderation into the staff panel, with a badge | AI |
 | 5.13 | Feature flags, DB-backed, with a staff toggle screen | **done** |
 | 5.14 | `?` help sheet — built as `ShortcutsSheet` (it lists keys, and says what deliberately has no key); the inline-copy consolidation is still open | **partial** |

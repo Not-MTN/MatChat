@@ -18949,6 +18949,55 @@ async function main() {
     );
   }
 
+  // ══ 5.10 + 5.11 · A COUNTER AND A DASHBOARD ═════════════════════════════════
+  section("63y. Counters that never leave the browser, and a health page staff can read");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+
+    // ── 5.10: the tally is local, closed-vocabulary, and clearable ──────────
+    const stats = read("lib/usage-stats.ts");
+    check(
+      !/fetch\(|navigator\.sendBeacon|XMLHttpRequest/.test(stats),
+      "the usage tally makes no request — it cannot phone home even by accident"
+    );
+    check(
+      stats.includes("USAGE_STORAGE_KEY") && stats.includes("localStorage"),
+      "…it lives in localStorage under one named key"
+    );
+    const usageRow = read("components/settings/UsageRow.tsx");
+    check(
+      usageRow.includes("clearUsage") && usageRow.includes("readUsage"),
+      "…and Settings shows it with a button that clears it"
+    );
+    const settings = read("components/settings/SettingsModal.tsx");
+    check(
+      settings.includes("<UsageRow />"),
+      "the row is actually mounted in Settings, next to cached media"
+    );
+
+    // ── 5.11: the ops section exists and tells the truth about its window ────
+    const ops = read("components/admin/OpsSection.tsx");
+    check(
+      ops.includes('data-ops-report') && ops.includes("streamConnections"),
+      "the staff panel renders a deployment health section with live stream counts"
+    );
+    check(
+      ops.includes("this instance only") || ops.includes("Counters since"),
+      "…and says that the counters are one instance's, not the deployment's"
+    );
+    check(
+      ops.includes("jobVerdict") && ops.includes("data-ops-store"),
+      "…with a job-lag verdict and a per-store blob line"
+    );
+    const panel = read("components/admin/StaffPanel.tsx");
+    check(
+      panel.includes("<OpsSection"),
+      "the health section is mounted in the staff panel"
+    );
+  }
+
   // ══ 4.7 · ONE COMPOSER STATUS STRIP ═════════════════════════════════════════
   section("63v. The composer says one thing at a time, in one surface");
   {

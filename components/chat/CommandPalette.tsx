@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useChats } from "@/lib/chat-queries";
 import { chatTitle } from "@/lib/chat-format";
 import { jump, isMod, isTypingTarget } from "@/components/use-jump";
+import { countUsage } from "@/lib/usage-stats";
 
 /**
  * ⌘K / Ctrl-K — one box that goes anywhere.
@@ -238,11 +239,17 @@ export function CommandPaletteHost() {
         return;
       }
       e.preventDefault();
+      // 5.10 — the palette is the one surface whose whole value is "did people
+      // find it", so opening it counts. The count is local and appendable; see
+      // lib/usage-stats.
+      if (!open) countUsage("palette.open");
       setOpen((v) => !v);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    // `open` is a dependency because the count above needs to know whether this
+    // press is opening or closing the palette.
+  }, [open]);
   return <CommandPalette open={open} onOpenChange={setOpen} />;
 }
 

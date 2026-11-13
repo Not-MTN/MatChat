@@ -8509,6 +8509,52 @@ async function main() {
       await db.delete(featureFlags).where(eqFn(featureFlags.key, "chat.link-previews"));
     }
 
+    // ── 5.10 usage tally + 5.11 ops report: pure maths, no browser needed ────
+    {
+      const U = await import("../lib/usage-stats");
+      check(
+        U.USAGE_EVENTS.length >= 8 && new Set(U.USAGE_EVENTS).size === U.USAGE_EVENTS.length,
+        "the usage vocabulary is a closed, duplicate-free set of event names"
+      );
+      check(
+        U.USAGE_EVENTS.every((e) => /^[a-z]+(\.[a-z]+)+$/.test(e)),
+        "every usage event is namespaced — no free text can ever be a key"
+      );
+      // The tally shape is the privacy claim: counts, first and last, nothing else.
+      const empty = U.readUsage(new Date("2026-01-01T00:00:00Z"));
+      check(
+        Object.keys(empty).sort().join(",") === "counts,firstAt,lastAt" &&
+          U.usageTotal(empty) === 0 &&
+          U.usageRows(empty).length === 0,
+        "an empty tally holds counts and two timestamps — no id of any kind"
+      );
+
+      const sample = { counts: { "message.sent": 3, "palette.open": 1 } as never, firstAt: "2026-01-01T00:00:00Z", lastAt: "2026-01-02T00:00:00Z" };
+      const rows = U.usageRows(sample as never);
+      check(
+        rows.length === 2 && rows[0].event === "message.sent" && rows[0].count === 3 && rows[0].label === "message sent",
+        "usage rows come back biggest-first and labelled from the key, not from user input"
+      );
+      check(U.usageTotal(sample as never) === 4, "the total is the sum of the counts");
+
+      const O = await import("../lib/ops-report");
+      // The lag verdict is what colours the tile AND what the text says, so it is
+      // asserted as one table rather than trusted to agree with itself.
+      check(
+        O.jobVerdict(60, false) === "ok" &&
+          O.jobVerdict(3 * 3600, false) === "warn" &&
+          O.jobVerdict(7 * 3600, false) === "bad" &&
+          O.jobVerdict(null, false) === "bad" &&
+          O.jobVerdict(null, true) === "ok",
+        "job lag reads ok / warn / bad / never, and a running job is never called stale"
+      );
+      check(
+        O.humanAge(null) === "never" && O.humanAge(45) === "45s ago" && O.humanAge(600) === "10m ago" && O.humanAge(7200) === "2h ago" && O.humanAge(200000) === "2d ago",
+        "every lag is rendered in the unit an operator would use out loud"
+      );
+
+    }
+
     // ── state independence: one flag must never clobber another ──────────────
     // Set up a chat that is pinned + muted + unread all at once.
     await createMessage(db, cA, pa.id, "unread one");

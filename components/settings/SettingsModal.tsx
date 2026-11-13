@@ -3,6 +3,7 @@ import { useT as useUiText } from "@/lib/i18n";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import { Trans, useT } from "@/lib/i18n";
 import { CachedMediaRow } from "./CachedMediaRow";
+import { UsageRow } from "./UsageRow";
 import React, { startTransition, useCallback, useEffect, useMemo, useState } from "react";
 import { parseQuietHours } from "@/lib/quiet-hours";
 import { PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH } from "@/lib/validation";
@@ -960,6 +961,12 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
               with no owner reads as a threat.
             */}
             <CachedMediaRow />
+            {/*
+              5.10 — what this browser has counted, and one button to forget it.
+              Next to "cached media" because both answer "what does this app
+              keep on my machine".
+            */}
+            <UsageRow />
             <ToggleRow
               title={translateStaticLabel("Simple mode")}
               description="Hide badges, folder chips and secondary labels. Fewer things on every screen."

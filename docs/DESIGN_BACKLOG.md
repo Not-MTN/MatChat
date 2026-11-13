@@ -205,7 +205,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.40 | Now-playing bar: artwork + title + scrubber in one line | AI |
 | 4.41 | Full player: giant artwork, lyric focus mode, queue drag-reorder | AI |
 | 4.42 | Listening-party panel shows the track, listeners, reactions and shared voting queue, with accessible controls and visible action failures | **done** |
-| 4.43 | Present "Made for you" / mood playlists as designed shelves, not lists | AI |
+| 4.43 | “Made for you” and mood-filtered tracks use horizontal card shelves; tempo/key/mood labels use catalogued metadata rather than invented values. Dedicated mood playlist shelves remain | **partial** |
 | 4.44 | Sleep timer — one row in ⋯ with 15 / 30 / 60 min and "end of track", reading and writing the DSP state the full player uses. No countdown label: that needs a clock, and a clock in the player bar is a render every few seconds for one word | **done** |
 | 4.45 | Resume chip instead of a whole `ResumeStrip` bar — `ResumeChip` names the track and where it stopped, with a 24 px dismiss (**done**) | **done** |
 | 4.46 | Crossfade / gapless / "continue where you left off" toast | AI |

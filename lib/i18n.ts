@@ -6,6 +6,7 @@ import { usePrefs } from "@/components/providers";
 /** Only explicit interface strings use this dictionary; user content is never translated. */
 const FA: Record<string, string> = {
   ...EXTRA_FA,
+  "Vibe & tempo": "حال‌وهوا و ضرب‌آهنگ", "Browse songs with catalogued mood and tempo tags.": "آهنگ‌ها را بر پایه برچسب‌های ثبت‌شده حال‌وهوا و ضرب‌آهنگ مرور کنید.",
   "Advanced": "پیشرفته", "More appearance settings": "تنظیمات ظاهری بیشتر", "Aurora": "شفق", "Mint": "نعنایی",
   "Listening Party": "دورهمی شنیداری", "Could not update the listening party": "به‌روزرسانی دورهمی شنیداری ناموفق بود", "No other listeners yet": "هنوز شنونده دیگری وجود ندارد", "Vote": "رأی",
   "Offline — new messages cannot be loaded": "آفلاین هستید — پیام‌های جدید بارگیری نمی‌شوند",

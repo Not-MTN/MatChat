@@ -18985,6 +18985,26 @@ async function main() {
     );
   }
 
+  section("63zo. Bounded offline message cache");
+  {
+    const { saveOfflineMessages, loadOfflineMessages, clearOfflineMessages, OFFLINE_CACHE_PREFIX, OFFLINE_MAX_AGE_MS } = await import("../lib/offline-messages");
+    const storage = dom.window.localStorage;
+    const makeRow = (n: number) => ({ id: `m${n}`, chatId: "offline-chat", content: `message ${n}`, timedSeconds: null, timedOpenedAt: null }) as import("../lib/chat-format").MessageRow;
+    const now = 1_800_000_000_000;
+    const rows = [...Array.from({ length: 60 }, (_, n) => makeRow(n)), { ...makeRow(61), timedSeconds: 30 }, { ...makeRow(62), id: "temp-pending", pending: true }];
+    check(saveOfflineMessages(storage, "offline-user-a", "offline-chat", rows, now), "recent messages are saved when storage is available");
+    const saved = loadOfflineMessages(storage, "offline-user-a", "offline-chat", now)!;
+    check(saved.length === 50 && saved[0].id === "m10" && saved[49].id === "m59", "only the last fifty non-timed delivered rows are retained");
+    check(loadOfflineMessages(storage, "offline-user-b", "offline-chat", now) === null, "offline snapshots are isolated by account");
+    check(loadOfflineMessages(storage, "offline-user-a", "offline-chat", now + OFFLINE_MAX_AGE_MS + 1) === null, "old snapshots expire");
+    for (let n = 0; n < 11; n++) saveOfflineMessages(storage, "offline-user-a", `chat-${n}`, [], now);
+    check(loadOfflineMessages(storage, "offline-user-a", "offline-chat", now) === null, "only the ten most recently cached chats remain");
+    clearOfflineMessages(storage);
+    check(!storage.getItem(OFFLINE_CACHE_PREFIX + "offline-user-a"), "sign-out can clear all local message snapshots");
+    const source = readFileSync(join(process.cwd(), "lib/chat-queries.ts"), "utf8");
+    check(source.includes("ordinaryChat && userId && !activeTopicId") && source.includes("hadOfflineSnapshot ? allCurrent.filter"), "only ordinary non-topic chats persist and a server refresh replaces stale snapshots");
+  }
+
   section("63zn. Media album touch navigation");
   {
     const fs = await import("node:fs");

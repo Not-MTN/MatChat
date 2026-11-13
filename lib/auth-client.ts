@@ -38,6 +38,9 @@ const signOut = async (...args: Parameters<typeof authClient.signOut>) => {
     // signs out (the login page), and avoids an import cycle.
     const { resetRealtimeCursor } = await import("@/lib/realtime-client");
     resetRealtimeCursor();
+    // Local message copies must not survive an explicit sign-out on a shared device.
+    const { clearOfflineMessages } = await import("@/lib/offline-messages");
+    try { clearOfflineMessages(window.localStorage); } catch { /* storage disabled */ }
     // Stop playback and clear Media Session so the next account on this device
     // does not inherit a lock-screen entry (or audio) from the previous one.
     const { stop: stopPlayer } = await import("@/lib/player");

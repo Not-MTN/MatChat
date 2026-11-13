@@ -57,11 +57,10 @@ export const FEATURES = {
     description: "Open ⌘K / Ctrl-K to jump anywhere.",
   },
   /**
-   * The read-only offline cache (backlog 5.2). Off by default while the storage
-   * shape settles: a stale cache is worse than no cache if it is wrong.
+   * Bounded read-only offline cache (backlog 5.2). Operators can disable it.
    */
   "offline.read-cache": {
-    default: false,
+    default: true,
     description: "Keep the last few messages of recently opened chats available offline.",
   },
 } as const;

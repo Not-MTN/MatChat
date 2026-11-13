@@ -9,6 +9,7 @@ import { EmailVerificationNotice } from "@/components/EmailVerificationNotice";
 import { ConnectionDot } from "@/components/ConnectionDot";
 import { REQUEST_PATH_HEADER } from "@/lib/auth-proxy";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
+import { isFeatureEnabled } from "@/lib/feature-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -87,7 +88,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   if (!session) redirect(await loginUrlForRejectedSession());
 
   return (
-    <CurrentUserProvider userId={session.user.id}>
+    <CurrentUserProvider userId={session.user.id} offlineCache={await isFeatureEnabled(db, "offline.read-cache")}>
       {/* The realtime stream and the account-change guard: signed-in only. */}
       <AppSessionBridge />
       <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-canvas text-ink">

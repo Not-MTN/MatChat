@@ -161,7 +161,7 @@ export function ChatWindow({
     error,
     loadOlder,
     hasMoreOlder,
-  } = useMessages(chatId);
+  } = useMessages(chatId, !!chat && chat.type !== "secret");
   const [loadingOlder, setLoadingOlder] = useState(false);
   /** Scroll position captured before older rows are prepended. */
   const pendingAnchor = useRef<{ height: number; top: number } | null>(null);

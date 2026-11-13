@@ -60,6 +60,8 @@ import {
   type SecretSearchEntry,
 } from "@/lib/secret-search-index";
 import { undoLabelFor, undoWindowMs, useUndoGate } from "@/lib/undo-send";
+import { useCurrentUserId, useOfflineCacheEnabled } from "@/lib/current-user";
+import { loadOfflineMessages, saveOfflineMessages } from "@/lib/offline-messages";
 
 /**
  * Client data layer — this is what makes conversations live.
@@ -596,7 +598,10 @@ export function useTrustSecretIdentity(chatId: string | null) {
  */
 const fullRefreshRequested = new Map<string, boolean>();
 
-export function useMessages(chatId: string | null) {
+export function useMessages(chatId: string | null, ordinaryChat = false) {
+  const userId = useCurrentUserId();
+  const offlineCache = useOfflineCacheEnabled();
+  const hydratedChat = useRef<string | null>(null);
   const queryClient = useQueryClient();
   const activeTopicId = useActiveChatTopic(chatId);
   const key = useMemo(
@@ -618,7 +623,8 @@ export function useMessages(chatId: string | null) {
     queryFn: async () => {
       if (!chatId) return [];
 
-      const existing = queryClient.getQueryData<MessageRow[]>(key) ?? [];
+      const hadOfflineSnapshot = hydratedChat.current === chatId;
+      const existing = hadOfflineSnapshot ? [] : queryClient.getQueryData<MessageRow[]>(key) ?? [];
       // Optimistic rows carry client-only ids (not uuids); using one as the
       // keyset cursor would make the API reject the poll with a 400.
       let last: MessageRow | undefined;
@@ -656,7 +662,14 @@ export function useMessages(chatId: string | null) {
       // Re-read the cache *after* the await: a poll that started before you
       // pressed send would otherwise merge back the optimistic row that the
       // mutation's onSuccess has already replaced, showing the message twice.
-      const current = queryClient.getQueryData<MessageRow[]>(key) ?? [];
+      const allCurrent = queryClient.getQueryData<MessageRow[]>(key) ?? [];
+      // A fresh server page replaces an offline snapshot, including deletions and
+      // revoked content; preserve only optimistic rows, never stale cached rows.
+      const current = hadOfflineSnapshot ? allCurrent.filter((m) => isTempId(m.id)) : allCurrent;
+      if (hadOfflineSnapshot) hydratedChat.current = null;
+      if (offlineCache && ordinaryChat && userId && !activeTopicId) {
+        try { saveOfflineMessages(window.localStorage, userId, chatId, needsFullRefresh ? fresh : mergeMessages(current, fresh)); } catch { /* storage unavailable */ }
+      }
 
       // Initial/full refreshes replace recent metadata; cursor polls merge in
       // new rows. Rows still in flight are kept either way.
@@ -676,6 +689,17 @@ export function useMessages(chatId: string | null) {
       return mergeMessages(current, fresh);
     },
   });
+
+  // Only hydrate while offline and only for a known ordinary conversation. A
+  // secret chat's decrypted React cache must never be persisted by this feature.
+  useEffect(() => {
+    if (!offlineCache || !ordinaryChat || !userId || !chatId || activeTopicId || navigator.onLine) return;
+    if (queryClient.getQueryData<MessageRow[]>(key) !== undefined) return;
+    try {
+      const rows = loadOfflineMessages(window.localStorage, userId, chatId);
+      if (rows) { hydratedChat.current = chatId; queryClient.setQueryData(key, rows); }
+    } catch { /* storage unavailable */ }
+  }, [offlineCache, ordinaryChat, userId, chatId, activeTopicId, queryClient, key]);
 
   // Coming back to the tab: catch up on anything that changed while away.
   const refetch = query.refetch;

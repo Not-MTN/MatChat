@@ -176,7 +176,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.27 | **Search inside settings** instead of more categories | AI |
 | 4.28 | One shared form kit (row / toggle / segmented / slider) — currently every section is bespoke | AI |
 | 4.29 | Collapse 8 pages to ~5 | AI |
-| 4.30 | **"Reset appearance"** single button | AI |
+| 4.30 | "Reset appearance" — one button on the Themes page, resetting to `DEFAULT_CHAT_PREFS` for the nine appearance keys (no second copy of the defaults) | **done** |
 | 4.31 | Storage screen: "cached media — 340 MB — Clear" | AI |
 | 4.32 | One **Simple mode** switch that hides badges and secondary header icons | AI |
 
@@ -335,6 +335,7 @@ Ranked by likely impact.
 | 3 | Real-time first: stream is the update path, poll demoted to a 20s/30s repair pass (fast intervals only while disconnected) |
 | 4 | Chat cold-open skeleton (`ThreadSkeleton`); emoji status picker de-advertised and animated
 | 4 | **Connection dot** (`ConnectionDot`): nothing while the stream delivers, one sentence after a 2.5 s grace period, and "offline" is never blamed on the server |
+| 4 | **Reset appearance** — one button on Themes, not nine switches to hunt |
 | 4 | **Menu drawer: six rows + "More"** — a native disclosure, so the extras keep working without React state |
 | 4 | **Jump to latest** (`JumpToLatest`): appears only when the reader is away from the bottom, and never steals the composer's focus |
 | 4 | **One story ring** (`.mc-story-ring`): the tray and the profile highlights had two different gradients for the same idea; seen vs unseen is now weight, not colour |

@@ -8626,7 +8626,14 @@ async function main() {
 
     // ── wiring: the entry points, and what must never be in the bundle ──────────
     {
-      const drawer = read("components/chat/MenuDrawer.tsx");
+      const settingsSrc = read("components/settings/SettingsModal.tsx");
+    check(settingsSrc.includes('"Reset appearance"'), "appearance has one reset, not nine switches to hunt");
+    check(
+      settingsSrc.includes("DEFAULT_CHAT_PREFS[key]"),
+      "…and it resets to the real defaults, not to a second copy of them"
+    );
+
+    const drawer = read("components/chat/MenuDrawer.tsx");
       check(drawer.includes('can(myRole, "staff.read")'), "the menu entry is drawn from a capability, not a role string");
       check(/onOpenStaff && maySeeStaff/.test(drawer), "…and a member sees no entry at all");
 

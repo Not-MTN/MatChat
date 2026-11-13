@@ -230,6 +230,7 @@ Everything an operator needs, in `docs/`:
 | [`ESTATES_PLAYABILITY_REVIEW.md`](docs/ESTATES_PLAYABILITY_REVIEW.md) | The Monopoly (Estates) playability pass: what was found and fixed across moves, races, dice, ownership, controls and context, and what still needs a deployed multi-device soak |
 | [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |
 | [`DESIGN_BACKLOG.md`](docs/DESIGN_BACKLOG.md) | The agreed design, UX and performance backlog: status of every item, the minimalism rules that govern them, the dropped list, and the wave order |
+| [`REACT_COMPILER_TRIAL.md`](docs/REACT_COMPILER_TRIAL.md) | Opt-in compiler build trial, results and limitations |
 | [`DEPENDENCIES.md`](docs/DEPENDENCIES.md) | Every dependency and why it is installed, what was removed, and the advisories accepted with reasons |
 | [`HARDENING_PLAN.md`](docs/HARDENING_PLAN.md) | The production-hardening plan, phase by phase, with what each phase verified |
 | [`HARDENING_REPORT.md`](docs/HARDENING_REPORT.md) | The finished hardening report: exact test results, every environment variable, what was and was not verified, and the honest score per subsystem |

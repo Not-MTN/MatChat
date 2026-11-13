@@ -35,12 +35,15 @@ deploy, plus the install time of a chat app pretending to be a component library
 | `jsqr` | Decodes a verification code from a screenshot, which is the only way to scan on a desktop browser — `BarcodeDetector` is not implemented there. Runs entirely on the device; the image is never uploaded. | `components/chat/SecretVerifyQr.tsx` |
 | `tsx` | **In `dependencies` on purpose.** The self-hosted cron path is `npm run jobs:cleanup`, which runs a `.ts` file; on an install without dev dependencies, `tsx` is what makes that possible. | `package.json` scripts |
 
-## Declared development dependencies (18)
+## Declared development dependencies (19)
 
 `typescript`, `eslint`, `eslint-config-next`, `tailwindcss`, `@tailwindcss/postcss`,
 `drizzle-kit`, `@electric-sql/pglite`, `jsdom`, `@playwright/test`, `@types/node`,
 `@types/react`, `@types/react-dom`, `@types/pg`, `@types/jsdom`, `@types/web-push`,
-`@types/qrcode`, `pngjs`, `@types/pngjs`.
+`@types/qrcode`, `pngjs`, `@types/pngjs`, `babel-plugin-react-compiler`.
+
+`babel-plugin-react-compiler` supports the opt-in Next.js build trial documented in
+[REACT_COMPILER_TRIAL.md](REACT_COMPILER_TRIAL.md); it is not enabled by default.
 
 `pngjs` is named explicitly even though `qrcode` already pulls it in: the UI suite
 decodes the verification code's PNG to prove the rendered image is actually

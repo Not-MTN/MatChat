@@ -18949,6 +18949,17 @@ async function main() {
     );
   }
 
+  section("63za. React Compiler stays an opt-in trial");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const config = fs.readFileSync(join(root, "next.config.ts"), "utf8");
+    const pkg = JSON.parse(fs.readFileSync(join(root, "package.json"), "utf8"));
+    check(config.includes('reactCompiler: process.env.MATCHAT_REACT_COMPILER === "1"'), "React Compiler is disabled unless explicitly enabled at build time");
+    check(!!pkg.devDependencies["babel-plugin-react-compiler"], "the trial declares its compiler dependency");
+    check(fs.existsSync(join(root, "docs/REACT_COMPILER_TRIAL.md")), "the trial records its results and limitations");
+  }
+
   section("63z. Moderation lives with staff");
   {
     const fs = await import("node:fs");

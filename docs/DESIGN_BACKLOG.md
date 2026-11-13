@@ -267,7 +267,7 @@ Ranked by likely impact.
 | 6.9 | Split `globals.css` by SUBJECT — the 2,545-line games chrome moved to `app/styles/games.css` (rationale and the reasons cascade layers were rejected in `docs/STYLESHEET.md`) (**done**) | **done** |
 | 6.10 | Lazy-load Settings / Edit Profile / Security / Contacts / Discover — five modals totalling 5,795 lines, now `dynamic({ ssr: false })` in `app/(app)/page.tsx` (**done**) | **done** |
 | 6.11 | `useDeferredValue` for every search field, `startTransition` for the two surface switches (picker tabs, settings rail) — and deliberately NOT on message rendering (**done**) | **done** |
-| 6.12 | Trial React Compiler (available in Next 16) | AI |
+| 6.12 | React Compiler trial: opt-in production build succeeds; results and limits documented in `docs/REACT_COMPILER_TRIAL.md`. Default remains off pending runtime profiling | **done** |
 | 6.13 | **Dev-only perf HUD** — `components/dev/PerfHud.tsx`, FPS + long tasks + in-flight requests, compiled out of production and gated behind `?perf=1` (**done**) | **done**
 | 6.14 | `/api/events` — is the stream actually live in production, or is polling intended? | ? |
 

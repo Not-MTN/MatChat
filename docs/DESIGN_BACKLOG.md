@@ -71,11 +71,11 @@ glow; wraps to two rows on narrow phones.
 | 1.4 | Progressive disclosure: shuffle / prev / next / volume appear on hover (desktop) or on tap-to-expand (mobile), expanding in place and never covering the composer | **done** |
 | 1.5 | Drop `backdrop-blur-2xl` and the blurred artwork layer; plain `bg-panel` + 2 px progress hairline | **done** |
 | 1.6 | Dismissal remembered for the session; the bar returns only on a new track or by tapping the chip | **done** |
-| 1.7 | Hide the bar on scroll-down in a chat, reveal on scroll-up | A |
+| 1.7 | Hide the bar on scroll-down in a chat, reveal on scroll-up | **done** |
 | 1.10 | Volume + skip + shuffle + share + queue + save moved into the ⋯ menu (from 11 controls in the strip) | **done** |
 | 1.11 | Touch devices show prev/next/shuffle permanently (no hover to reveal them); pointer devices on hover | **done** |
 | 1.12 | `Stop and close player` in ⋯ ends playback and clears the queue | **done** |
-| 1.8 | Optional **"tiny bar"** preference: artwork + play/pause + ✕, ~40 px | A |
+| 1.8 | Optional **"tiny bar"** preference: artwork + play/pause + ✕, 44 px (Settings → Other settings, and in the bar's own ⋯ menu) | **done** |
 | 1.9 | `stop()` already exists in `lib/player.ts` — reuse, do not add a second concept | D |
 
 ---
@@ -89,13 +89,13 @@ URL; the only real animation lives in the Stickers tab.
 
 | # | Item | Status |
 |---|---|---|
-| 2.1 | Real animated assets inline (`:shortcode:`), in reactions, in jumbo messages, in the picker — animated WebP with GIF fallback, 20 px inline / 72–112 px jumbo | AI |
+| 2.1 | Real animated assets inline (`:shortcode:`), in reactions, in jumbo messages, in the picker — animated WebP with GIF fallback, 20 px inline / 72–112 px jumbo | **done** |
 | 2.2 | Real **Telegram-style 3D packs** (Microsoft **Fluent Emoji**, MIT — closest legal match to the glossy premium look) | AI |
 | 2.3 | Custom packs become real Nitro packs: **upload** GIF/WebP/APNG instead of pasting a URL, sniff bytes, cap ~256 KB, resize to 128 px, through the existing storage pipeline | AI |
 | 2.4 | **"Save GIF as emoji"** — one tap in the GIF tab turns a GIF into a pickable animated emoji in your own pack (the single most Nitro-feeling feature) | AI |
-| 2.5 | Animated **emoji status** (currently fakes it with the same static SVG) | AI |
+| 2.5 | Animated **emoji status** (currently fakes it with the same static SVG) | **done** |
 | 2.6 | Fix duplicate glyphs (`nitro_boost` and `nitro_rocket` are both 🚀) | AI |
-| 2.7 | Remove the fake-brand badges ("NITRO FREE", "TG PREMIUM FREE") | AI |
+| 2.7 | Remove the fake-brand badges ("NITRO FREE", "TG PREMIUM FREE") | **done** |
 | 2.8 | Reduced-motion → still frame; pause off-screen animations | D |
 | 2.9 | Which assets: Noto (CC BY 4.0, already half-wired) vs Fluent (MIT, 3D) | ? |
 | 2.10 | WebP first (no new dependency) or Lottie (sharper at jumbo, +~60 KB JS + `.tgs` decompressor) | ? |
@@ -113,12 +113,12 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 
 | # | Item | Status |
 |---|---|---|
-| 3.1 | Build the missing primitives: `Button` (primary/secondary/ghost/danger × 3 sizes), `Field`, `Toggle`, `Segmented`, `Sheet`, `Skeleton` | AI |
-| 3.2 | Collapse radii to three tokens (currently `full` ×552, `xl` ×357, `lg` ×215, `2xl` ×193, `md` ×44, plus `[26px]`, `[32px]`, `[10px]`) | AI |
+| 3.1 | Build the missing primitives: `Button` (primary/secondary/ghost/danger × 3 sizes), `Field`, `Toggle`, `Segmented`, `Sheet`, `Skeleton` | **done** |
+| 3.2 | Collapse radii to three tokens (currently `full` ×552, `xl` ×357, `lg` ×215, `2xl` ×193, `md` ×44, plus `[26px]`, `[32px]`, `[10px]`) | **done** |
 | 3.3 | Replace the ad-hoc type scale with a real ramp | AI |
-| 3.4 | Load **Inter via `next/font`** (self-hosted, no external request) | AI |
-| 3.5 | Replace 130 raw `shadow-lg/xl/2xl` with the four existing `--mc-shadow-*` tokens | AI |
-| 3.6 | A visible focus ring on every interactive element | AI |
+| 3.4 | Load **Inter via `next/font`** (self-hosted, no external request) | **done** |
+| 3.5 | Replace 130 raw `shadow-lg/xl/2xl` with the four existing `--mc-shadow-*` tokens | **done** |
+| 3.6 | A visible focus ring on every interactive element | **done** |
 | 3.7 | `transition-all` → `transition-colors` / `transition-transform` (69 occurrences) | AI |
 | 3.8 | Design-token cleanup (touches many files) vs per-screen polish only | ? |
 
@@ -166,7 +166,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 ### Emoji / stickers / GIFs
 | # | Item | Status |
 |---|---|---|
-| 4.24 | Search-first single sheet, rail on the side, tinted pack covers, unified tile size, no badges | AI |
+| 4.24 | Search-first single sheet, rail on the side, tinted pack covers, unified tile size, no badges | partly — badges removed; search-first sheet still open |
 | 4.25 | `useDeferredValue` for picker and search typing | AI |
 
 ### Settings
@@ -233,7 +233,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 
 | # | Item | Status |
 |---|---|---|
-| 5.1 | **No `error.tsx`, `not-found.tsx` or `global-error.tsx` anywhere** — any throw is a blank white page. Design a crash screen, a 404 and a failed-search state | AI |
+| 5.1 | **No `error.tsx`, `not-found.tsx` or `global-error.tsx` anywhere** — any throw is a blank white page. Design a crash screen, a 404 and a failed-search state | **done** |
 | 5.2 | **No offline behaviour** — `public/sw.js` only receives push. Add a read-only shell (last N messages per chat), an offline bar, and queued sends replayed on reconnect | AI |
 | 5.3 | **No notification centre / Activity panel** — mentions, replies, reactions, joins | AI |
 | 5.4 | **No connection indicator** — a single dot that appears only when something is wrong | AI |
@@ -256,12 +256,12 @@ Ranked by likely impact.
 
 | # | Item | Status |
 |---|---|---|
-| 6.1 | **Polling is the default transport**: `MESSAGES_POLL_MS = 900`, `CHATS_POLL_MS = 2500`, `TYPING_POLL_MS = 1200`, typing pings every 2 s, presence every 25 s | ? |
+| 6.1 | **Polling was the default transport**: `MESSAGES_POLL_MS = 900`, `CHATS_POLL_MS = 2500` even with the stream connected. Inverted — the stream is the update path, the poll is a 20s/30s repair pass; fast intervals only while disconnected | **done** |
 | 6.2 | **Message list is not windowed** — `use-list-window` exists but only the chat list uses it | AI |
 | 6.3 | **Blur budget**: 103 `backdrop-blur-*` (26 × `-xl`, 19 × `-2xl`), several stacked; cap at two blurred layers on screen | AI |
-| 6.4 | **Images**: 52 raw `<img>`, only 17 lazy, `next/image` used 3 times, no `images` block in `next.config.ts` | AI |
+| 6.4 | **Images**: every `<img>` is now `loading="lazy"` + `decoding="async"` (37 added). `next/image`/remote resizing still open — see 6.5 | **done** (lazy) / open (optimizer) |
 | 6.5 | **Generated thumbnails + blurhash/dominant-colour placeholders at upload** (none today; biggest media-scroll win) | AI |
-| 6.6 | Kill the **250 ms interval** in `MessageList` (line 1771) that re-renders 4×/s for a countdown | AI |
+| 6.6 | Kill the **250 ms interval** in `MessageList` (line 1771) that re-renders 4×/s for a countdown | **done** |
 | 6.7 | **`framer-motion` is a full dependency used in one file** (`ChatList`) — use it properly or drop it | AI |
 | 6.8 | `content-visibility: auto` on message rows | AI |
 | 6.9 | Split `globals.css` (7,559 lines, 104 keyframes) into cascade layers and prune dead rules | AI |
@@ -298,7 +298,7 @@ Ranked by likely impact.
 
 | # | Item | Status |
 |---|---|---|
-| 8.1 | **No Persian font is loaded** — `--font-sans` has no Arabic-script family; some text still uses `Georgia, serif`. Add Vazirmatn (or Noto Naskh) via `next/font` | AI |
+| 8.1 | **No Persian font is loaded** — `--font-sans` has no Arabic-script family; some text still uses `Georgia, serif`. Add Vazirmatn (or Noto Naskh) via `next/font` | **done** |
 | 8.2 | i18n is a flat English→Persian string map (single file, two languages, no plurals, no number/date formatting) → `Intl.*` per locale | AI |
 | 8.3 | Only 10 `focus-visible` usages; ~500 buttons without an accessible name; 11 `aria-live`; 15 `role="dialog"` | AI |
 | 8.4 | Add `jsx-a11y` lint rules so new code cannot regress | AI |
@@ -320,6 +320,20 @@ Ranked by likely impact.
 | More than three coach marks | Becomes the clutter it was meant to prevent |
 
 ---
+
+## 9c. Wave log (what shipped, in order)
+
+| Wave | Shipped |
+|---|---|
+| 1 | Mini player: one 56 px row, visible close, everything else in ⋯, no blur, hides on scroll-down, opt-in 44 px compact mode |
+| 2 | Inter + Vazirmatn self-hosted; radius scale collapsed to sm/md/full; type ramp; four shadow tokens as utilities; one global focus ring; skeleton and sheet animations; themed day-mode scrollbars |
+| 2 | `Button` / `IconButton` / `Field` / `TextInput` / `Textarea` / `Select` / `Toggle` / `SettingRow` / `Segmented` / `Skeleton` / `EmptyState` / `Progress` / `Sheet` / `SheetHeader` |
+| 2 | `app/error.tsx`, `app/not-found.tsx`, `app/global-error.tsx` — the app had none of the three |
+| 3 | Real animated emoji: Noto animated WebP, Fluent 3D fallback, system glyph floor; in-view only; jumbo 72/56/44 px; animated emoji status; hand-drawn pack SVG and its six wobble classes retired |
+| 3 | Fake "NITRO FREE" / sticker badges deleted |
+| 3 | 37 images lazy + async-decode; timed-media countdown 4 Hz → 1 Hz; Estates ambient motion collapsed to one opacity breath (and a cascade-breaking brace fixed) |
+| 3 | Real-time first: stream is the update path, poll demoted to a 20s/30s repair pass (fast intervals only while disconnected) |
+| Gate | ui-verify now parses `globals.css`, bounds the estates motion scan to the estates block, and pins this wave (§60b, §70b) |
 
 ## 9b. Blockers fixed on the way
 

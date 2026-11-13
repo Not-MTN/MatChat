@@ -240,7 +240,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 5.5 | **No call screens**: ringing screen (avatar, accept/decline), in-call surface (tiles, active speaker, mute/camera/share/leave dock, quality dot), group video grid, screen-share presenter view, call-ended summary | AI |
 | 5.6 | **No onboarding** — first run drops you into an empty list. Photo → name → notifications, plus three one-time coach marks max | AI |
 | 5.7 | **No global search sheet** (Chats / Messages / People / Files tabs; the endpoint already supports the filters) | AI |
-| 5.8 | **No ⌘K command palette** — jump to chat, open settings, start call | AI |
+| 5.8 | ⌘K command palette — jump to a chat, a surface or a settings section (done, wave 4) | **done** |
 | 5.9 | **Almost no keyboard shortcuts** — only one in `ImageEditor` and Space/K in the player. Add ⌘K, ⌘F, `j/k`, `Esc`, and a `?` help sheet | AI |
 | 5.10 | **No in-app analytics of any kind** — nothing measurable today | AI |
 | 5.11 | Admin health dashboard: error rate, live stream connections, job lag, blob usage (a `blob-usage` script already exists) | AI |
@@ -334,6 +334,7 @@ Ranked by likely impact.
 | 3 | 37 images lazy + async-decode; timed-media countdown 4 Hz → 1 Hz; Estates ambient motion collapsed to one opacity breath (and a cascade-breaking brace fixed) |
 | 3 | Real-time first: stream is the update path, poll demoted to a 20s/30s repair pass (fast intervals only while disconnected) |
 | 4 | Chat cold-open skeleton (`ThreadSkeleton`); emoji status picker de-advertised and animated
+| 4 | **⌘K command palette** (`CommandPalette` + `components/use-jump.ts`): chats from the query cache, every surface, each settings section; arrows/Enter/Escape; ⌘F opens in-thread search. Settings opens on the section the palette named |
 | Gate | ui-verify now parses `globals.css`, bounds the estates motion scan to the estates block, and pins this wave (§60b, §70b) |
 | Fix | The 404 is reachable while signed out (`/_not-found` added to the proxy's public routes) |
 
@@ -366,7 +367,7 @@ forgotten; it is sequenced.
 | Item | Why it is not done yet |
 |---|---|
 | **6.5 thumbnails / blurhash** | Needs an image pipeline at upload (sharp is already bundled for the Next optimizer). Server-side work, not a component change — and it must not run in the request path of a 200 MB video upload. |
-| **6.3 blur budget**, 4.5 composer, 4.10 separators, 4.26 settings route, 4.34 profile everywhere, 5.5 call screens, 5.3 activity, 5.7 search, 5.8 ⌘K | Each is a screen-scale redesign. They are the next waves; doing them all in one commit is how a regression ships. |
+| **6.3 blur budget**, 4.5 composer, 4.10 separators, 4.26 settings route, 4.34 profile everywhere, 5.5 call screens, 5.3 activity, 5.7 search, 5.9 remaining shortcuts (`j/k`, `?` help sheet) | Each is a screen-scale redesign. They are the next waves; doing them all in one commit is how a regression ships. |
 | **5.2 offline cache** | Needs a service-worker caching strategy *and* a conflict story for queued sends. Its own project (the SW docblock says as much). |
 | **2.2 / 2.3 / 2.4 Fluent packs, upload-your-own, GIF→emoji** | The renderer and the URL contract are in place; the upload path needs a moderation decision for user-supplied art (5.11's report flow is the natural hook) and a size cap in `lib/constants.ts`. |
 | **5.10 analytics** | Self-hosted counters are a new table + a write path on hot routes. Cheap, but it is a schema decision, not a styling one. |

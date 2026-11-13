@@ -34,6 +34,28 @@ export function useChatSearchPanel() {
   const [open, setOpen] = useState(false);
   const toggle = useCallback(() => setOpen((v) => !v), []);
   const close = useCallback(() => setOpen(false), []);
+
+  /*
+   * Two ways in that are not a button: Ctrl/⌘F, and the command palette's
+   * "search" lever. Both live here because a search only means something
+   * inside a conversation — the hook is mounted with the thread, so the
+   * listener exists exactly while there is a thread to search.
+   */
+  useEffect(() => {
+    const openSearch = () => setOpen(true);
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "f") return;
+      e.preventDefault();
+      openSearch();
+    };
+    window.addEventListener("matchat:focus-search", openSearch);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("matchat:focus-search", openSearch);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
   return { open, toggle, close };
 }
 

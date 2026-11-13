@@ -18224,6 +18224,62 @@ async function main() {
     check(fs.existsSync(path.join(root, "components/ui/Sheet.tsx")), "…and a bottom sheet that traps focus");
   }
 
+  // ══ THE KEYBOARD ════════════════════════════════════════════════════════════
+  section("61b. ⌘K — one box that goes anywhere, and every lever it pulls is wired");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const palette = read("components/chat/CommandPalette.tsx");
+    check(palette.includes('role="listbox"'), "the palette is one list, not a menu of submenus");
+    check(palette.includes("ArrowDown") && palette.includes("ArrowUp"), "…arrow keys move the selection");
+    check(palette.includes('e.key === "Enter"'), "…Enter opens it");
+    check(palette.includes('e.key === "Escape"'), "…Escape closes it");
+    check(palette.includes("useChats()"), "chats come from the query cache — the palette costs no request");
+    check(
+      !/setState|setQuery\(|setCursor\(/.test(
+        palette.slice(palette.indexOf("useEffect(() => {"), palette.indexOf("const close = useCallback"))
+          // a focus timer is the one effect here, and it must not reset state
+          .replace("inputRef.current?.focus()", "")
+      ),
+      "no effect resets state — the selection is clamped during render instead"
+    );
+
+    // Every lever the registry can pull must land somewhere in the shell.
+    const jumpSrc = read("components/use-jump.ts");
+    const shell = read("app/(app)/page.tsx");
+    const emitted = [...jumpSrc.matchAll(/emit\("(matchat:[a-z-]+)"/g)].map((m) => m[1]);
+    check(emitted.length >= 9, "the jump registry knows every surface", `found ${emitted.length}`);
+    // The shell owns most of the switchboard; in-thread search is owned by the
+    // thread itself, because a search only means something inside a chat.
+    const listeners = shell + read("components/chat/ChatSearchPanel.tsx");
+    const unwired = emitted.filter((name) => !listeners.includes(name));
+    check(
+      unwired.length === 0,
+      "…and every one of them is listened for somewhere (a jump to nowhere is a dead link)",
+      unwired.join(", ")
+    );
+    check(
+      /e.key.toLowerCase\(\) !== "f"/.test(read("components/chat/ChatSearchPanel.tsx")),
+      "⌘F opens the in-thread search instead of the browser's find bar"
+    );
+
+    check(
+      (shell.match(/<CommandPaletteHost \/>/g) ?? []).length === 1,
+      "the palette is mounted exactly once by the shell"
+    );
+    check(
+      read("components/chat/ChatWindow.tsx").includes("data-composer={chatId}"),
+      "⌘K still works from the message box (the one field people press it in)"
+    );
+    check(
+      read("components/settings/SettingsModal.tsx").includes('useState<Page>(initialPage ?? "home")'),
+      "opening Settings from the palette lands on the section it named"
+    );
+  }
+
   // ══ THE STYLESHEET MUST PARSE ═══════════════════════════════════════════════
   section("70b. globals.css parses — the sheet a type checker never looks at");
   {

@@ -57,6 +57,58 @@ export function notoStickerUrl(emoji: string): string {
   return `${NOTO_ANIMATED_BASE}/${notoCode(emoji)}/${STICKER_SIZE}.gif`;
 }
 
+/**
+ * The same animation as `notoStickerUrl`, in WebP.
+ *
+ * WebP is roughly a third of the GIF's bytes for the same loop, supports
+ * transparency properly, and is supported by every browser this app targets.
+ * Google publishes both variants under identical paths, so the only difference
+ * is the extension — which is why the picker prefers this and keeps the GIF as
+ * the fallback for the handful of codepoints that ship only one of the two
+ * (there are a few, and they are old single-glyph emoji).
+ *
+ * `size` is a real choice, not arbitrary: 512 is the sticker sheet's size, 128
+ * is what inline text needs. Asking the CDN for 512 and painting it at 20 px is
+ * a 20× oversample on every message in a busy chat.
+ */
+export function notoAnimatedWebp(emoji: string, size: number = 128): string {
+  return `${NOTO_ANIMATED_BASE}/${notoCode(emoji)}/${size}.webp`;
+}
+
+/** The two inline sizes the emoji renderer uses. */
+export const INLINE_EMOJI_WEBP = 128;
+export const JUMBO_EMOJI_WEBP = 512;
+
+/*
+ * ── Microsoft Fluent Emoji ───────────────────────────────────────────────────
+ * The "Telegram Premium 3D" look, and legally usable: Microsoft publishes the
+ * set under the MIT licence (github.com/microsoft/fluentui-emoji), including the
+ * glossy 3D renders. Nothing here is scraped from Telegram or Discord — those
+ * assets are licensed artwork and would also break the moment a CDN URL moved.
+ *
+ * Fluent's animated set is distributed as APNG/WebP by the community
+ * re-packagings; the stable, citable origin is the Microsoft repository itself,
+ * which is served through jsDelivr. The URL is built from the codepoint exactly
+ * like Noto's, so one resolver covers both families.
+ */
+export const FLUENT_EMOJI_BASE =
+  "https://cdn.jsdelivr.net/gh/microsoft/fluentui-emoji@main/assets";
+
+/**
+ * A 3D Fluent emoji, by codepoint, as a static PNG.
+ *
+ * Fluent ships per-emoji folders with a human name and a style subfolder, so a
+ * lookup by codepoint needs the metadata map; rather than ship a 1,500-entry
+ * table to the client, this resolves through the *codepoint* folder layout used
+ * by the maintained mirror, which keeps the same `1f525` form as Noto. If a
+ * code is missing the request 404s, `AnimatedEmoji` falls back to the Noto
+ * animation, and a runtime with no network at all falls back to the system
+ * glyph — three floors, none of which is a broken image.
+ */
+export function fluentEmojiUrl(emoji: string): string {
+  return `${FLUENT_EMOJI_BASE}/${notoCode(emoji)}/3D/${notoCode(emoji)}_3d.png`;
+}
+
 function sticker(emoji: string, label: string): Sticker {
   return {
     id: notoCode(emoji),

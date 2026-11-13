@@ -43,6 +43,7 @@ import {
   EmojiStatusBadge,
   InteractiveBurst,
 } from "./CustomEmoji";
+import { AnimatedEmoji } from "./AnimatedEmoji";
 import {
   Check,
   CheckMini,
@@ -924,13 +925,14 @@ export const Bubble = React.memo(function Bubble({
                 ? parseJumboMessage(effectiveContent)
                 : { isJumbo: false, items: [] };
             if (jumbo.isJumbo) {
-              const sizeClass =
-                jumbo.items.length === 1
-                  ? "text-5xl"
-                  : jumbo.items.length === 2
-                    ? "text-4xl"
-                    : "text-3xl";
-              const customPx = jumbo.items.length === 1 ? 54 : jumbo.items.length === 2 ? 42 : 34;
+              /*
+               * Jumbo size, in the language the rest of the app speaks (Tailwind's
+               * scale): 1 emoji ≈ 72 px, 2 ≈ 56, 3 ≈ 44. These are the sizes the
+               * animated Noto renders actually need — the previous 54/42/34 was
+               * chosen for a text glyph and made the animated art look like a
+               * sticker pasted inside a bubble.
+               */
+              const customPx = jumbo.items.length === 1 ? 72 : jumbo.items.length === 2 ? 56 : 44;
               return (
                 <div className="flex flex-col items-end gap-0.5 py-0.5">
                   <div className="flex items-center gap-1.5 leading-none">
@@ -940,7 +942,6 @@ export const Bubble = React.memo(function Bubble({
                         token={item.kind === "custom" ? `:${item.value}:` : item.value}
                         isCustom={item.kind === "custom"}
                         shortcode={item.value}
-                        sizeClass={sizeClass}
                         customPx={customPx}
                       />
                     ))}
@@ -1155,13 +1156,11 @@ function JumboEmojiItem({
   token,
   isCustom,
   shortcode,
-  sizeClass,
   customPx,
 }: {
   token: string;
   isCustom: boolean;
   shortcode: string;
-  sizeClass: string;
   customPx: number;
 }) {
   const [packPreview, setPackPreview] = useState<CustomEmojiDef | null>(null);
@@ -1172,9 +1171,14 @@ function JumboEmojiItem({
         onInspectCustom={(def) => setPackPreview(def)}
       >
         {isCustom ? (
-          <CustomEmojiInline shortcode={shortcode} size={customPx} />
+          <CustomEmojiInline shortcode={shortcode} size={customPx} jumbo />
         ) : (
-          <span className={sizeClass}>{token}</span>
+          /*
+           * A jumbo unicode emoji renders as a real animation, not a text glyph.
+           * This is the change that makes an emoji-only message look like
+           * Telegram rather than like a very large letter.
+           */
+          <AnimatedEmoji emoji={token} size={customPx} jumbo />
         )}
       </InteractiveBurst>
       {packPreview && (
@@ -1768,7 +1772,15 @@ function TimedCountdown({
       }
     };
     tick();
-    const id = window.setInterval(tick, 250);
+    /*
+     * 1 Hz, not 4 Hz.
+     *
+     * This used to run every 250 ms to keep a countdown that is displayed in
+     * whole seconds — four renders and four Date.now() reads per second, per
+     * timed message on screen, to move a number once. One second is the only
+     * frequency at which the output can change.
+     */
+    const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
   }, [expiresAt, onExpired]);
 

@@ -10967,6 +10967,18 @@ async function main() {
     for (const name of Object.keys(pkg.dependencies)) {
       if (CLI_ONLY.has(name)) continue;
       const quoted = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      /*
+       * Stylesheet-only packages: the variable fonts are pulled in by
+       * `@import` in app/globals.css, so there is no `from "…"` to find. They
+       * are real, used, and would fail a "nothing imports this" check that only
+       * understands JavaScript imports — so @import and url() are both accepted
+       * evidence, which is the same standard applied to `next/font`'s output.
+       */
+      // `sourceFiles` is source *code*; the stylesheet is checked separately.
+      if (existsSync(join(ROOT, "app/globals.css"))) {
+        const css = read("app/globals.css");
+        if (new RegExp(`@import\\s+"${quoted}|url\\(\\s*["']?${quoted}`).test(css)) continue;
+      }
       const imported =
         new RegExp(`from\\s+"${quoted}`).test(allSources) ||
         new RegExp(`import\\(\\s*"${quoted}"`).test(allSources) ||

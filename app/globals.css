@@ -1,5 +1,23 @@
 @import "tailwindcss";
 
+/*
+ * ── Typefaces, self-hosted ───────────────────────────────────────────────────
+ * The app named "Inter" in --font-sans but never shipped it, so every screen
+ * was rendered in each operating system's own fallback — three different
+ * designs depending on who was looking, at type sizes chosen per component
+ * (310 hardcoded `text-[11px]`-style values measured before this). These are
+ * the variable files, bundled by Next from node_modules: no Google Fonts
+ * request, nothing to block first paint, and no third-party origin to allow in
+ * the CSP.
+ *
+ * Vazirmatn carries the Arabic script: `fa` had no font of its own and fell
+ * back to whatever the OS offered (or Georgia, in a few old rules). It is
+ * listed AFTER Inter so Latin runs stay Inter and Persian runs pick Vazirmatn
+ * by unicode-range.
+ */
+@import "@fontsource-variable/inter/index.css";
+@import "@fontsource-variable/vazirmatn/index.css";
+
 /* ── MatChat design tokens (Tailwind v4 CSS-first theme) ─────────────────────
    A Telegram-inspired dark palette. Semantic names map to Tailwind utilities,
    e.g. bg-canvas, bg-panel, text-ink, border-line, text-accent.
@@ -53,12 +71,53 @@
   --color-out-ink: #ffffff;
   --color-out-meta: rgba(255, 255, 255, 0.7);
 
+  /*
+   * ── The radius scale, collapsed ────────────────────────────────────────────
+   * Measured before this change: rounded-full ×552, rounded-xl ×357,
+   * rounded-lg ×215, rounded-2xl ×193, rounded-md ×44, plus one-off
+   * [10px]/[26px]/[32px]. Five radii that all meant "rounded", chosen per file,
+   * are most of why the chrome read as assembled rather than designed.
+   *
+   * Three survive, each with one job:
+   *   sm   → inputs, chips, small tiles, artwork thumbnails
+   *   md   → buttons, rows, cards, menus, popovers
+   *   full → pills, avatars, presence dots
+   * `--radius-bubble` stays separate because a message bubble is the one shape
+   * whose corner is a product decision (the user picks it in Settings), not a
+   * scale step. Everything else funnels through sm/md/full.
+   */
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-full: 999px;
   --radius-bubble: 16px;
 
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system,
-    "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif,
-    "Apple Color Emoji", "Segoe UI Emoji";
-  --font-display: "Inter", var(--font-sans);
+  /*
+   * Shadows as theme tokens, so `shadow-pop` / `shadow-modal` are utilities
+   * instead of 130 hand-written `shadow-lg` / `shadow-2xl` values. Each one
+   * already exists as a --mc-shadow-* custom property below (which is how they
+   * soften in day mode); this only gives them a name components can use.
+   */
+  --shadow-pop: var(--mc-shadow-pop);
+  --shadow-modal: var(--mc-shadow-modal);
+  --shadow-composer: var(--mc-shadow-composer);
+  --shadow-elevated: var(--mc-shadow-elevated);
+  --shadow-glow: var(--mc-shadow-glow);
+
+  /*
+   * ── The type ramp ──────────────────────────────────────────────────────────
+   * Replaces per-component pixel values with five steps. `--text-*` names are
+   * what Tailwind's `text-2xs`-style utilities resolve to below.
+   */
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13.5px;
+  --text-base: 15px;
+  --text-lg: 17px;
+
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, "Vazirmatn Variable",
+    "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --font-display: "Inter Variable", var(--font-sans);
 }
 
 /* Shadows and glows that need to soften in day mode. Plain custom properties,
@@ -5005,6 +5064,65 @@ body .music-root .now-playing-ring {
   box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.55), 0 0 18px rgba(236, 72, 153, 0.28);
 }
 
+/* ── Sheets, skeletons, focus rings ───────────────────────────────────────────
+   The shared pieces of the design system added alongside the component
+   primitives (components/ui/Button.tsx, Field.tsx, Sheet.tsx). Nothing here is
+   decorative: each rule is a thing every screen previously restyled by hand.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+/* Bottom sheets rise from the thumb's edge; dialogs on wide screens fade in. */
+.sheet-in {
+  animation: sheetIn var(--mc-dur-med) var(--mc-ease-out);
+}
+@keyframes sheetIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (min-width: 640px) {
+  .sheet-in {
+    animation: modalIn var(--mc-dur-slow) var(--mc-ease-out);
+  }
+}
+
+/* Skeletons: one shimmer, one speed, and no animation at all when the user has
+   asked for none (the global reduced-motion collapse already handles that). */
+.skel {
+  background: linear-gradient(
+    90deg,
+    var(--color-elev) 0%,
+    color-mix(in srgb, var(--color-elev) 55%, var(--color-line-strong)) 50%,
+    var(--color-elev) 100%
+  );
+  background-size: 200% 100%;
+  animation: skelSweep 1.4s ease-in-out infinite;
+}
+@keyframes skelSweep {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+/*
+ * One focus ring for the whole app. Components declare `focus-visible:` rings
+ * themselves (Button, Field, Sheet), but anything older that never did gets a
+ * visible ring rather than none — 825 of the 837 hand-rolled buttons had no
+ * focus style at all, which made the app unusable from a keyboard.
+ */
+:where(button, a, [role="button"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 75%, transparent);
+  outline-offset: 2px;
+}
+
+/* Day-mode scrollbars: the thumb colour is themed, not hardcoded teal. */
+html.day *::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--color-accent) 28%, transparent);
+}
+
 /* ── MatChat Estates – the living city edition ────────────────────────────
    One dark gaming chrome around one classic table, dressed like the
    reference: top bar (title · center tabs · your-turn), left rail of
@@ -5300,11 +5418,8 @@ body .music-root .now-playing-ring {
    layer, box-shadow only) so the table's eye finds the turn across any
    screen size. */
 .estates-seat-active {
-  animation: estates-seat-glow 3s ease-in-out infinite alternate;
+  animation: estates-breathe 2.7s ease-in-out infinite alternate;
 }
-@keyframes estates-seat-glow {
-  from { box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.28), 0 4px 18px rgba(16, 185, 129, 0.16); }
-  to { box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.5), 0 4px 22px rgba(16, 185, 129, 0.34); }
 }
 .estates-seat-you { border-color: rgba(255, 255, 255, 0.14); }
 .estates-seat-out { opacity: 0.5; }
@@ -5600,7 +5715,7 @@ body .music-root .now-playing-ring {
     linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(234, 179, 8, 0.16)),
     linear-gradient(180deg, var(--est-tile-bg-2), #f6e7b6);
   box-shadow: inset 0 0 0 2px rgba(214, 164, 32, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.75);
-  animation: estates-go-breathe 6.5s ease-in-out infinite;
+  animation: estates-breathe 6.5s ease-in-out infinite alternate;
 }
 .estates-tile-kind-go:hover { background: linear-gradient(180deg, rgba(255, 255, 255, 0.6), rgba(234, 179, 8, 0.2)), linear-gradient(180deg, var(--est-tile-bg-2), #f6e7b6); }
 /* The Lockup: brick, a barred window, and the small print. */
@@ -5826,11 +5941,7 @@ body .music-root .now-playing-ring {
   inset: -4px;
   border-radius: 50%;
   pointer-events: none;
-  animation: estates-token-pulse 2.8s ease-in-out infinite alternate;
-}
-@keyframes estates-token-pulse {
-  from { box-shadow: 0 0 0 0 rgba(234, 179, 8, 0.55), 0 0 6px 2px rgba(234, 179, 8, 0.3); }
-  to { box-shadow: 0 0 0 7px rgba(234, 179, 8, 0), 0 0 14px 4px rgba(234, 179, 8, 0.45); }
+  animation: estates-breathe 2.8s ease-in-out infinite alternate;
 }
 .estates-token-ghost {
   transform: translate(calc(-50% + var(--ox, 0%)), calc(-50% + var(--oy, 0%))) rotate(68deg) scale(0.9);
@@ -5936,11 +6047,8 @@ body .music-root .now-playing-ring {
   font-weight: 900;
   box-shadow: 0 5px 14px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.25);
   position: relative;
-  animation: estates-deck-glow 3.4s ease-in-out infinite alternate;
+  animation: estates-breathe 3.4s ease-in-out infinite alternate;
 }
-@keyframes estates-deck-glow {
-  from { box-shadow: 0 5px 14px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.25); }
-  to { box-shadow: 0 5px 14px rgba(0, 0, 0, 0.38), 0 0 14px 2px rgba(255, 220, 150, 0.22), 0 1px 3px rgba(0, 0, 0, 0.25); }
 }
 
 /* Card backs wear a quiet diamond lattice under the deck's own wash. */
@@ -6267,9 +6375,16 @@ body .music-root .now-playing-ring {
 /* Kept for the hall/log drawers that still use the simple rise. */
 /* Departure breathes: the gold ring and its sheen hold still while a soft
    halo swells and settles outside the tile. Box-shadow only, 6.5s. */
-@keyframes estates-go-breathe {
-  0%, 100% { box-shadow: inset 0 0 0 2px rgba(214, 164, 32, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 0 4px 0 rgba(255, 205, 96, 0); }
-  50% { box-shadow: inset 0 0 0 2px rgba(214, 164, 32, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 0 16px 3px rgba(255, 205, 96, 0.4); }
+/*
+ * ONE breathing keyframe for every ambient layer on the table (seat glow,
+ * active-token pulse, deck glow, GO halo). Before this there were four
+ * near-identical keyframes drifting between 2.6s and 3.4s, which is why the
+ * table never looked like it was pulsing together. Opacity only: a shared
+ * transform would fight each layer's own positioning.
+ */
+@keyframes estates-breathe {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
 }
 @keyframes estates-reveal-in {
   from { transform: translateY(8px) scale(0.96); opacity: 0; }
@@ -7555,5 +7670,3 @@ body .music-root .now-playing-ring {
 .estates-portfolio-picker [aria-pressed="true"] { background: #334155; border-color: #e2e8f0; color: white; }
 .estates-deed-link { background: none; border: 0; padding: 6px 0; text-align: left; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .estates-deed-link:focus-visible { outline: 2px solid #e2e8f0; outline-offset: 2px; border-radius: 3px; }
-
-

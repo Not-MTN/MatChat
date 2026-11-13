@@ -15,7 +15,6 @@ import {
   PackEmblemIcon,
   PickerCategoryIcon,
   SearchEmptyGraphic,
-  SparklePrismIcon,
 } from "@/components/ui/AppIcons";
 
 export interface StickerPick {
@@ -304,16 +303,13 @@ export function StickerPanel({
                 className="mb-3 last:mb-0"
                 style={{ contentVisibility: "auto", containIntrinsicSize: "auto 290px" }}
               >
-                <SectionTitle
-                  action={
-                    p.badge ? (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-accent/12 px-1.5 py-0.5 text-[9px] font-bold text-accent">
-                        <SparklePrismIcon size={10} />
-                        <span>{p.badge}</span>
-                      </span>
-                    ) : undefined
-                  }
-                >
+                {/*
+                  No badge chip. The pack header used to carry an accent pill
+                  ("ANIMATED", "NITRO FREE") beside every title, which competed
+                  with the section name it was labelling and made a list of eight
+                  packs look like eight adverts. The pack name is the label.
+                */}
+                <SectionTitle>
                   {p.name}
                 </SectionTitle>
                 <StickerGrid items={p.stickers} onPick={pick} />

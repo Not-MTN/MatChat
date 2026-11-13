@@ -28,3 +28,37 @@ export function useT() {
 
 /** Render an explicitly marked, static interface string. Never pass user text. */
 export function Trans({ text }: { text: string }) { return useT()(text); }
+
+/** Locale-aware formatting for explicit UI values, never for user-authored text. */
+export type UiLanguage = "en" | "fa";
+export function formatNumber(language: UiLanguage, value: number, options?: Intl.NumberFormatOptions): string {
+  return new Intl.NumberFormat(language, options).format(value);
+}
+export function formatDate(language: UiLanguage, value: Date | number, options?: Intl.DateTimeFormatOptions): string {
+  return new Intl.DateTimeFormat(language, options).format(value);
+}
+export function formatRelativeTime(language: UiLanguage, value: number, unit: Intl.RelativeTimeFormatUnit): string {
+  return new Intl.RelativeTimeFormat(language, { numeric: "auto" }).format(value, unit);
+}
+
+const PLURALS = {
+  openReports: {
+    en: { one: "{count} open report", other: "{count} open reports" },
+    fa: { one: "{count} گزارش باز", other: "{count} گزارش باز" },
+  },
+  messages: {
+    en: { one: "{count} message", other: "{count} messages" },
+    fa: { one: "{count} پیام", other: "{count} پیام" },
+  },
+} as const;
+export type PluralKey = keyof typeof PLURALS;
+export function translatePlural(language: UiLanguage, key: PluralKey, count: number): string {
+  const forms = PLURALS[key][language];
+  const category = new Intl.PluralRules(language).select(count);
+  const template = category === "one" ? forms.one : forms.other;
+  return template.replace("{count}", formatNumber(language, count));
+}
+export function usePlural() {
+  const { prefs } = usePrefs();
+  return useCallback((key: PluralKey, count: number) => translatePlural(prefs.language, key, count), [prefs.language]);
+}

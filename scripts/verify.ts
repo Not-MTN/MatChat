@@ -8509,6 +8509,16 @@ async function main() {
       await db.delete(featureFlags).where(eqFn(featureFlags.key, "chat.link-previews"));
     }
 
+    // Locale-sensitive plural forms and formatting remain explicit UI strings.
+    {
+      const I = await import("../lib/i18n");
+      check(I.translatePlural("en", "openReports", 1) === "1 open report" && I.translatePlural("en", "openReports", 2) === "2 open reports", "English singular and plural report counts differ");
+      check(I.translatePlural("fa", "messages", 2) === "۲ پیام", "Persian plural counts use Persian digits and wording");
+      check(I.formatNumber("fa", 1234) === new Intl.NumberFormat("fa").format(1234), "numbers use the selected locale");
+      check(I.formatDate("en", new Date("2026-01-02T00:00:00Z"), { timeZone: "UTC", year: "numeric" }) === "2026", "date formatting respects explicit locale and options");
+      check(I.formatRelativeTime("en", -1, "day") === "yesterday", "relative time uses locale-aware natural wording");
+    }
+
     // ── 5.10 usage tally + 5.11 ops report: pure maths, no browser needed ────
     {
       const U = await import("../lib/usage-stats");

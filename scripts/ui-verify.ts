@@ -18595,8 +18595,10 @@ async function main() {
 
     const dot = read("components/ConnectionDot.tsx");
     check(dot.includes("useRealtimeStatus()"), "the connection dot reads the live stream state");
-    check(dot.includes("if (!visible) return null"), "…and renders nothing at all while the stream delivers");
+    check(dot.includes("if (!visible && online) return null"), "…and renders nothing while online and the stream delivers");
     check(/2_500/.test(dot), "…only after a grace period, so a fast reconnect never flickers");
+    check(dot.includes("if (!visible && online) return null"), "offline status appears even before the realtime grace period");
+    check(!read("components/InstallPrompt.tsx").includes("works offline"), "the install prompt does not promise offline access before a cache exists");
     check(dot.includes("navigator.onLine"), "…and it separates \"offline\" (yours) from \"reconnecting\" (ours)");
     check(
       read("app/(app)/layout.tsx").includes("<ConnectionDot />"),

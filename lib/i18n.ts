@@ -6,6 +6,8 @@ import { usePrefs } from "@/components/providers";
 /** Only explicit interface strings use this dictionary; user content is never translated. */
 const FA: Record<string, string> = {
   ...EXTRA_FA,
+  "Offline — new messages cannot be loaded": "آفلاین هستید — پیام‌های جدید بارگیری نمی‌شوند",
+  "Add MatChat to your home screen for quick access.": "برای دسترسی سریع، مت‌چت را به صفحه اصلی اضافه کنید.",
   "Anywhere": "همه‌جا", "In the conversation list": "در فهرست گفت‌وگوها", "In a conversation": "در گفت‌وگو", "Not keys, on purpose": "میانبرهای تعمداً وجودندارنده",
   "Jump to a chat, a section or a setting": "رفتن به گفت‌وگو، بخش یا تنظیمات", "Search messages, chats and people": "جست‌وجوی پیام‌ها، گفت‌وگوها و افراد", "This list": "این فهرست", "Close whatever is open": "بستن پنجره باز", "Next conversation": "گفت‌وگوی بعدی", "Previous conversation": "گفت‌وگوی قبلی", "Open the selected one": "باز کردن مورد انتخاب‌شده", "Chat actions (same as long-press)": "عملیات گفت‌وگو (مانند لمس طولانی)", "Search this chat": "جست‌وجو در این گفت‌وگو", "Send if enabled · Shift+Enter for a new line": "ارسال در صورت فعال بودن · شیفت و اینتر برای خط جدید", "Close the search, picker or reply bar": "بستن جست‌وجو، انتخابگر یا نوار پاسخ", "Play / pause": "پخش / مکث", "No global “mute” — muting lives on the chat, not on a chord.": "میانبر بی‌صدای سراسری وجود ندارد؛ بی‌صدا کردن در خود گفت‌وگو است.", "No vim grammar (gg, counts, modes): a shortcut nobody can guess is not a shortcut.": "دستورهای ویم (gg، تعداد و حالت‌ها) پشتیبانی نمی‌شوند.",
   "Menu": "منو", "Main menu": "منوی اصلی", "My account": "حساب من", "Tap to view and edit your profile": "برای مشاهده و ویرایش نمایه ضربه بزنید",

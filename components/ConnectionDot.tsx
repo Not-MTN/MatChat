@@ -51,7 +51,7 @@ export function ConnectionDot() {
     return () => window.clearTimeout(timer);
   }, [live]);
 
-  if (!visible) return null;
+  if (!visible && online) return null;
 
   return (
     <div
@@ -65,7 +65,7 @@ export function ConnectionDot() {
         aria-hidden="true"
         className={`h-1.5 w-1.5 shrink-0 rounded-full ${online ? "bg-accent" : "bg-fog"}`}
       />
-      {online ? <span>{t("Reconnecting…")}</span> : <Trans text="Offline — showing what we have" />}
+      {online ? <span>{t("Reconnecting…")}</span> : <Trans text="Offline — new messages cannot be loaded" />}
     </div>
   );
 }

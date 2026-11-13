@@ -234,7 +234,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | # | Item | Status |
 |---|---|---|
 | 5.1 | **No `error.tsx`, `not-found.tsx` or `global-error.tsx` anywhere** — any throw is a blank white page. Design a crash screen, a 404 and a failed-search state | **done** |
-| 5.2 | **No offline behaviour** — `public/sw.js` only receives push. Add a read-only shell (last N messages per chat), an offline bar, and queued sends replayed on reconnect | AI |
+| 5.2 | Offline status appears immediately and the install prompt makes no offline promise. Still needed: read-only recent-message cache and queued sends replayed on reconnect | **partial** |
 | 5.3 | **No notification centre / Activity panel** — mentions, replies, reactions, joins | AI |
 | 5.4 | Connection indicator — one dot, only after a failed reconnect, and it distinguishes "you are offline" from "we are reconnecting" (done, wave 4) | **done** |
 | 5.5 | **Call screens** — the ringing toast became a full-screen answer sheet (large avatar with two rings, decline / accept / accept-with-video as 64 px targets, `Escape` declines); the in-call header gained a connection dot derived from the real peer statuses (green only when every peer is `connected`, red when one is `nat_blocked`); hanging up now leaves a `role="status"` summary — length, how many others, whether a screen was shared, how many connections never came through — instead of the panel vanishing. The video grid, presenter view and per-tile speaker framing came with Voice Lounge 2.0 (**done**) | **done** |

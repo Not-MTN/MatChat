@@ -2814,6 +2814,7 @@ export type MessageSearchHit = {
   senderName: string | null;
   senderUsername: string | null;
   isMine: boolean;
+  filename?: string | null;
 };
 
 /**
@@ -2896,6 +2897,17 @@ export function useSearchMessages(rawQuery: string, filters: MessageSearchFilter
     enabled: term.length >= MIN_SEARCH_QUERY || hasActiveFilter(effective),
     staleTime: 30_000,
     placeholderData: (previous) => previous,
+  });
+}
+
+/** Filename search is a separate, explicitly scoped server query. */
+export function useSearchFiles(rawQuery: string, enabled: boolean) {
+  const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);
+  return useQuery({
+    queryKey: ["search-files", term],
+    queryFn: () => getJson<MessageSearchHit[]>(`/api/search/messages?${new URLSearchParams({ q: term, filenames: "1" })}`),
+    enabled: enabled && term.length >= MIN_SEARCH_QUERY,
+    staleTime: 30_000,
   });
 }
 

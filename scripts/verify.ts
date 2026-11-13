@@ -2368,6 +2368,15 @@ async function main() {
       "a text term and a sender filter combine with AND"
     );
 
+    const fileMsg = await createMessage(db, chatFG, frida.id, null, { type: "document", attachments: [{ type: "document", url: "/api/files/attachments/document/spec.pdf", filename: "Project Spec.pdf", mimeType: "application/pdf" }] });
+    const fileHits = await searchMessages(db, frida.id, "spec", 10, { filenames: true });
+    check(fileHits.length === 1 && fileHits[0].id === fileMsg.id && fileHits[0].filename === "Project Spec.pdf", "file search matches attachment names even without a message caption");
+    check((await searchMessages(db, rival.id, "spec", 10, { filenames: true })).length === 0, "filename search preserves chat membership authorization");
+    await createMessage(db, chatFG, frida.id, null, { type: "photo", timedSeconds: 10, attachments: [{ type: "photo", url: "/api/files/timed.png", filename: "timed-private.png", mimeType: "image/png" }] });
+    check((await searchMessages(db, george.id, "timed-private", 10, { filenames: true })).length === 0, "filename search never exposes timed-media filenames");
+    check((await searchMessages(db, frida.id, "", 10, { has: "file" })).some((hit) => hit.id === fileMsg.id), "has:file includes document attachments");
+    check((await searchMessages(db, frida.id, "%_", 10, { filenames: true })).length === 0, "filename search treats SQL wildcards as literal characters");
+
     // The filters only ever narrow the membership join — a stranger still sees nothing.
     check(
       (await searchMessages(db, rival.id, "", 10, { has: "photo" })).length === 0,
@@ -3684,6 +3693,7 @@ async function main() {
       !(await searchMessages(db, bob.id, "plan.png")).some((h) => h.chatId === attachChat),
       "…and its filename never surfaces in search"
     );
+    check(!(await searchMessages(db, bob.id, "plan.png", 10, { filenames: true })).some((h) => h.chatId === attachChat), "filename-specific search excludes secret-chat attachments");
 
     // The route is where the refusal lives, so its shape is asserted in source.
     const sendSrc = readFileSync(join(process.cwd(), "app/api/messages/route.ts"), "utf8");

@@ -19005,6 +19005,37 @@ async function main() {
     check(source.includes("ordinaryChat && userId && !activeTopicId") && source.includes("hadOfflineSnapshot ? allCurrent.filter"), "only ordinary non-topic chats persist and a server refresh replaces stale snapshots");
   }
 
+  section("63zt. Filename-backed global search");
+  {
+    const { GlobalSearchSheet } = await import("../components/GlobalSearchSheet");
+    const oldFetch = g.fetch;
+    const requested: string[] = [];
+    g.fetch = (async (url: string, options?: RequestInit) => {
+      const path = String(url); requested.push(path);
+      const reply = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+      if (path === "/api/chats") return reply([]);
+      if (path.startsWith("/api/search/messages") && path.includes("filenames=1")) return reply([{ id: "file-message", chatId: "file-chat", filename: "spec.pdf", senderName: "Ana", content: "", chatName: "Team" }]);
+      if (path.startsWith("/api/search/messages") || path.startsWith("/api/users/search")) return reply([]);
+      return (oldFetch as typeof fetch)(url, options);
+    }) as unknown as typeof fetch;
+    let opened = "";
+    const view = await render(el(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) }, el(GlobalSearchSheet, { open: true, onClose: () => {}, onOpenChat: (chat: string, message?: string) => { opened = `${chat}/${message}`; } })));
+    const fileTab = [...view.host.querySelectorAll('[role="tab"]')].find((node) => node.textContent?.includes("Files"));
+    await act(async () => { fileTab?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); });
+    const input = view.host.querySelector("input")!;
+    await act(async () => { Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "spec"); input.dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 320)); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+    check(requested.some((path) => path.includes("filenames=1") && path.includes("q=spec")), "the Files tab sends a filename-specific query");
+    const result = [...view.host.querySelectorAll("button")].find((button) => button.textContent?.includes("spec.pdf"));
+    check(!!result, "matching filenames render as results", (view.host.textContent ?? "").slice(0, 300));
+    await act(async () => { result?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); await new Promise((resolve) => setTimeout(resolve, 10)); });
+    check(opened === "file-chat/file-message", "a file result opens its original message");
+    await act(async () => { view.root.unmount(); });
+    g.fetch = oldFetch;
+  }
+
   section("63zs. Resizable chat sidebar");
   {
     const { clampSidebarWidth, SidebarResizeHandle } = await import("../components/chat/SidebarResizeHandle");

@@ -9,6 +9,7 @@ import {
   useCreateChat,
   useDebouncedValue,
   useSearchMessages,
+  useSearchFiles,
   useSearchUsers,
 } from "@/lib/chat-queries";
 import { chatTitle, userLabel } from "@/lib/chat-format";
@@ -38,13 +39,14 @@ import { countUsage } from "@/lib/usage-stats";
  * expensive way to answer the cheapest question.
  */
 
-type Tab = "all" | "chats" | "messages" | "people";
+type Tab = "all" | "chats" | "messages" | "people" | "files";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "all", label: "All" },
   { id: "chats", label: "Chats" },
   { id: "messages", label: "Messages" },
   { id: "people", label: "People" },
+  { id: "files", label: "Files" },
 ];
 
 export function GlobalSearchSheet({
@@ -78,6 +80,7 @@ function SearchBody({
   // the in-memory chat filter must not lag a frame behind the rest of the list.
   const settled = useDebouncedValue(term.trim(), SEARCH_DEBOUNCE_MS);
   const messages = useSearchMessages(settled);
+  const files = useSearchFiles(settled, tab === "files");
   const people = useSearchUsers(settled);
 
   /*
@@ -110,8 +113,9 @@ function SearchBody({
 
   const messageHits = messages.data ?? [];
   const peopleHits = people.data ?? [];
+  const fileHits = files.data ?? [];
   const longEnough = settled.length >= MIN_SEARCH_QUERY;
-  const searching = longEnough && (messages.isFetching || people.isFetching);
+  const searching = longEnough && (tab === "files" ? files.isFetching : messages.isFetching || people.isFetching);
 
   const { openPopout } = useProfileCard();
   const openChat = (chatId: string, messageId?: string) => {
@@ -126,6 +130,7 @@ function SearchBody({
     chats: chatHits.length,
     messages: messageHits.length,
     people: peopleHits.length,
+    files: fileHits.length,
   };
 
   const show = (which: Exclude<Tab, "all">) => tab === "all" || tab === which;
@@ -154,7 +159,9 @@ function SearchBody({
           value={term}
           onChange={(e) => setTerm(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && chatHits[0]) openChat(chatHits[0].id);
+            if (e.key !== "Enter") return;
+            if (tab === "files" && fileHits[0]) openChat(fileHits[0].chatId, fileHits[0].id);
+            else if ((tab === "all" || tab === "chats") && chatHits[0]) openChat(chatHits[0].id);
           }}
           placeholder={t("Search messages, chats and people")}
           aria-label={t("Search messages, chats and people")}
@@ -201,7 +208,9 @@ function SearchBody({
           <p className="px-3 py-8 text-center text-[13px] text-fog">
             <Trans text={`Type at least ${MIN_SEARCH_QUERY} characters.`} />
           </p>
-        ) : counts.all === 0 && !searching ? (
+        ) : tab === "files" && files.isError ? (
+          <div role="alert" className="px-3 py-8 text-center text-[13px] text-danger"><p>Could not search files.</p><button type="button" className="min-h-11 font-semibold underline" onClick={() => void files.refetch()}>Try again</button></div>
+        ) : (tab === "files" ? counts.files === 0 : counts.all === 0) && !searching ? (
           <p className="px-3 py-8 text-center text-[13px] text-fog">
             <Trans text="Nothing found." />
           </p>
@@ -260,6 +269,12 @@ function SearchBody({
                     profileLabel="Open profile"
                   />
                 ))}
+              </Group>
+            ) : null}
+
+            {tab === "files" && fileHits.length > 0 ? (
+              <Group title="Files">
+                {fileHits.map((hit) => <ResultRow key={hit.id} onClick={() => openChat(hit.chatId, hit.id)} leading={<span aria-hidden="true" className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent/15">📄</span>} title={hit.filename ?? "File"} subtitle={hit.senderName ?? hit.senderUsername ?? "Someone"} meta={hit.chatName ?? undefined} />)}
               </Group>
             ) : null}
 

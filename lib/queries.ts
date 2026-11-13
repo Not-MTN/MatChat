@@ -2595,6 +2595,7 @@ export type MessageSearchHit = {
   senderName: string | null;
   senderUsername: string | null;
   isMine: boolean;
+  filename?: string | null;
 };
 
 /**
@@ -2616,6 +2617,8 @@ export type MessageSearchFilters = {
   from?: string;
   /** Attachment kind every hit must carry. */
   has?: "photo" | "video" | "voice" | "file" | "link";
+  /** Match attachment names instead of message content. */
+  filenames?: boolean;
   /** Only messages sent at or after this ISO timestamp (inclusive). */
   after?: string;
   /** Only messages sent at or before this ISO timestamp (inclusive). */
@@ -2633,7 +2636,7 @@ function hasAttachment(db: Db, kind: NonNullable<MessageSearchFilters["has"]>) {
     return sql`${messages.content} ~* 'https?://'`;
   }
   // A video bubble is stored as either "video" or "video_message".
-  const types = kind === "video" ? ["video", "video_message"] : [kind];
+  const types = kind === "video" ? ["video", "video_message"] : kind === "file" ? ["document", "file"] : [kind];
   return exists(
     db
       .select({ one: sql`1` })
@@ -2676,6 +2679,7 @@ export async function searchMessages(
   // case and answers nothing, the same convention as the too-short term below.
   const hasTerm = term.length >= MIN_SEARCH_QUERY;
   const hasFrom = from.length >= MIN_SEARCH_QUERY;
+  if (filters.filenames && !hasTerm) return [];
   if (!hasTerm && !hasFrom && !filters.has && !filters.after && !filters.before) return [];
 
   const capped = normalizeLimit(limit, DEFAULT_SEARCH_RESULTS, MAX_SEARCH_RESULTS);
@@ -2691,7 +2695,10 @@ export async function searchMessages(
     // In-chat search. Applied alongside the membership join, never instead of
     // it, so a chatId can only ever take rows away.
     filters.chatId ? eq(messages.chatId, filters.chatId) : undefined,
-    hasTerm ? ilike(messages.content, pattern) : undefined,
+    filters.filenames ? isNull(messages.timedSeconds) : undefined,
+    hasTerm ? (filters.filenames
+      ? exists(db.select({ one: sql`1` }).from(attachments).where(and(eq(attachments.messageId, messages.id), ilike(attachments.filename, pattern))))
+      : ilike(messages.content, pattern)) : undefined,
     hasFrom
       ? or(
           ilike(users.username, fromPattern),
@@ -2724,6 +2731,7 @@ export async function searchMessages(
       senderId: messages.senderId,
       senderName: users.name,
       senderUsername: users.username,
+      filename: filters.filenames ? sql<string | null>`(select ${attachments.filename} from ${attachments} where ${attachments.messageId} = ${messages.id} and ${attachments.filename} ilike ${pattern} order by ${attachments.id} limit 1)` : sql<string | null>`null`,
     })
     .from(messages)
     .innerJoin(
@@ -2783,6 +2791,7 @@ export async function searchMessages(
       // the match without the reveal interaction, so `||hidden||` must not show
       // through it the way the message bubble does.
       content: plainTextOf(r.content ?? ""),
+      filename: r.filename,
       createdAt: r.createdAt.toISOString(),
       senderId: r.senderId,
       senderName: r.senderName,

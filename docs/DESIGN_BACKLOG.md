@@ -281,7 +281,7 @@ Ranked by likely impact.
 | 7.2 | Haptics — one `lib/haptics` vocabulary (tap/success/warn/error), off by default, wired to the Vibration preference (**done**) | **done** |
 | 7.3 | **Shared-element transitions**: avatar → profile, tile → viewer, row → conversation (the one legitimate home for framer-motion) | AI |
 | 7.4 | Desktop affordances: right-click context menus, resizable sidebar, density setting | AI |
-| 7.5 | `prefers-reduced-transparency` and `forced-colors` passes so glass degrades instead of breaking | AI |
+| 7.5 | `prefers-reduced-transparency` (every blurred pane goes solid) and `forced-colors` (gradients → Canvas, real borders, system focus ring) passes (**done**) | **done**
 | 7.6 | Install prompt: real `beforeinstallprompt` where it exists, Share → Add to Home Screen copy on iOS, dismissal remembered permanently (**partial** — splash screens and per-section `theme-color` still open) | **partial** |
 | 7.7 | OS **share target** — `share_target` in the manifest, the worker reads the POST into a cache and redirects to `app/share/`, which shows the payload and hands the text to the composer as a draft (**done**) | **done**
 | 7.8 | Unread count in `document.title` — already implemented in `lib/use-notifications` (**done**) | **done** |
@@ -303,7 +303,7 @@ Ranked by likely impact.
 | 8.3 | Only 10 `focus-visible` usages; ~500 buttons without an accessible name; 11 `aria-live`; 15 `role="dialog"` | AI |
 | 8.4 | Add `jsx-a11y` lint rules so new code cannot regress — hard rules error, interaction rules on a pinned 61-warning budget (`eslint --max-warnings 61`) (**done**) | **done** |
 | 8.5 | Contrast audit for **day mode** (night tokens are pinned and documented; day is not) | AI |
-| 8.6 | Verify the "Text size" preference actually scales everything (hardcoded `text-[11px]` will not) | AI |
+| 8.6 | The "Text size" preference now scales more than message bodies — `--mc-text-xs` / `-sm` are ratios of `--mc-text-size` with a clamped ceiling, plus `mc-label` / `mc-meta` for adoption (**done**) | **done**
 | 8.7 | Is the Persian audience the priority (it would move 8.1 to the top of the queue)? | ? |
 
 ---

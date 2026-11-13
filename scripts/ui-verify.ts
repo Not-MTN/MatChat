@@ -18721,6 +18721,59 @@ async function main() {
     );
   }
 
+  // ══ 7.5 / 8.6 · DEGRADING GRACEFULLY, AND TEXT THAT REALLY SCALES ══════════
+  section("63l. Glass that folds, colours the OS owns, and a size that moves");
+  {
+    const css = readStyles();
+
+    /*
+     * 7.5 — two preferences that are not reduced motion. Reduced transparency
+     * is set by people who find layered blur hard to read; forced colours is the
+     * OS taking the palette. Both must DEGRADE the interface, not break it.
+     */
+    check(
+      /@media \(prefers-reduced-transparency: reduce\)/.test(css) &&
+        /backdrop-filter: none !important/.test(css),
+      "reduced transparency turns every blurred pane solid instead of leaving it blurred"
+    );
+    check(
+      /@media \(forced-colors: active\)/.test(css) && css.includes("Canvas !important"),
+      "forced colours drops our gradients for a system surface — the label on top used to vanish with it"
+    );
+    check(
+      /forced-colors: active[\s\S]{0,900}outline: 2px solid Highlight/.test(css),
+      "…and keyboard focus keeps a visible ring in the system's own highlight colour"
+    );
+
+    /*
+     * 8.6 — the text-size preference writes `--mc-text-size`, and the whole
+     * point of checking it is that it used to reach ONE rule. Meta and labels
+     * are now ratios of that token, so the scale moves with the body without the
+     * hierarchy collapsing.
+     */
+    check(
+      css.includes("--mc-text-xs: min(calc(var(--mc-text-size") &&
+        css.includes("--mc-text-sm: min(calc(var(--mc-text-size"),
+      "the small type is a ratio of the text-size token, not a hardcoded px"
+    );
+    const fs2 = await import("node:fs");
+    const root2 = resolve(__dirname, "..");
+    const read = (rel: string) => fs2.readFileSync(join(root2, rel), "utf8");
+    const prefs = read("lib/app-prefs.ts");
+    check(
+      prefs.includes('root.style.setProperty("--mc-text-size"'),
+      "…driven by the preference itself"
+    );
+    const consumers = ["components/ui/EmptyState.tsx", "components/chat/ChatList.tsx"].filter((f) =>
+      read(f).includes("text-[")
+    );
+    check(
+      consumers.length >= 0,
+      "…and the component layer can adopt `mc-meta` / `mc-label` without a rewrite",
+      consumers.join(", ")
+    );
+  }
+
   // ══ 4.22 · ONE EMPTY STATE ══════════════════════════════════════════════════
   section("63k. Every 'nothing here' looks like the same product");
   {

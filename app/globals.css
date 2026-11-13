@@ -370,6 +370,84 @@ body.day-mode .auth-backdrop {
     radial-gradient(900px 700px at 50% 120%, rgba(79, 174, 78, 0.1), transparent 55%);
 }
 
+/*
+ * ── Text size actually scales (8.6) ─────────────────────────────────────────
+ * The preference writes `--mc-text-size`, and until now the ONLY consumer was
+ * `.mc-chat-text` — so moving the slider changed message bodies and nothing
+ * else. Everything else in the app was measured in hardcoded `text-[11px]`-style
+ * pixels chosen before the preference existed, which means the control promised
+ * something the rest of the interface did not do.
+ *
+ * Absolute px sizes are the problem: `text-[11px]` cannot know it should become
+ * 12.4 px. So the interface's small type is expressed as a ratio of the same
+ * token here — one place, one number, and the scale moves together. Body text
+ * (`.mc-chat-text`) stays exactly at the token; meta and labels sit at fixed
+ * fractions of it, so the hierarchy is preserved at every size rather than every
+ * size being the same size.
+ *
+ * `min()` protects the top end: at 19 px the meta line would be 14 px, which is
+ * the point at which a label stops looking like a label.
+ */
+:root {
+  --mc-text-xs: min(calc(var(--mc-text-size, 15px) * 0.74), 13px);
+  --mc-text-sm: min(calc(var(--mc-text-size, 15px) * 0.87), 15px);
+}
+.mc-label {
+  font-size: var(--mc-text-xs);
+}
+.mc-meta {
+  font-size: var(--mc-text-sm);
+}
+
+/*
+ * ── Glass, when the reader says no (7.5) ────────────────────────────────────
+ * `prefers-reduced-transparency` is newer and narrower than reduced motion: it
+ * is set by people who find layered blur hard to read, and by low-power devices
+ * that would rather not composite it. The app's glass is deliberately small
+ * (nothing above `backdrop-blur-sm`), so the degradation is simple: any element
+ * that asked for a blur gets an opaque surface instead. Nothing moves, nothing
+ * disappears — the pane just becomes solid.
+ */
+@media (prefers-reduced-transparency: reduce) {
+  [class*="backdrop-blur"],
+  .mc-backdrop {
+    backdrop-filter: none !important;
+    background-color: var(--color-panel) !important;
+  }
+}
+
+/*
+ * ── Forced colours (7.5) ────────────────────────────────────────────────────
+ * In forced-colours mode the OS owns the palette and our gradients, tints and
+ * shadows are replaced or discarded — which is correct, and which used to leave
+ * two things unreadable: `background-image` gradients (dropped entirely, so a
+ * white-on-gradient label vanished) and `color-mix()` tints, which resolve to
+ * nothing. Here those become system colours, borders become real borders, and
+ * anything decorative is switched off rather than approximated.
+ */
+@media (forced-colors: active) {
+  [class*="bg-gradient"],
+  .mc-gradient,
+  .glow-accent {
+    background-image: none !important;
+    background-color: Canvas !important;
+  }
+  * {
+    border-color: currentColor;
+  }
+  .mc-deco-spin,
+  .mc-deco-pulse,
+  .mc-deco-shimmer,
+  .mc-deco-float,
+  .mc-super-pill::after {
+    animation: none !important;
+  }
+  :where(button, a, [role="button"]):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 .mc-chat-text {
   font-size: var(--mc-text-size, 15px);
   /* Persian / RTL fix: let each paragraph decide its own direction.

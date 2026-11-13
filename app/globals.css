@@ -5090,6 +5090,37 @@ body .music-root .now-playing-ring {
   }
 }
 
+/* ── The story ring — one ring language, everywhere ──────────────────────────
+   There were three: the tray's amber→rose→fuchsia, the profile card's
+   amber→fuchsia→indigo, and the composer's dashed accent ring. Three gradients
+   for one idea ("this person has something new") is how a design system turns
+   back into a pile of colours. So there is one ring, defined once, and unseen
+   vs seen is a difference in WEIGHT, not in hue — a grey line for what you have
+   already watched, because a viewed ring that still shouts is a ring that lies
+   about being new.
+
+   It is a painted border, not an animated layer: the ring sits still while the
+   avatar's own decoration may move, so a tray of ten stories does not become
+   ten competing animations. */
+.mc-story-ring {
+  --mc-ring-pad: 2px;
+  padding: var(--mc-ring-pad);
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #f0b429 0%, #e5484d 52%, #8b5cf6 100%);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+.mc-story-ring[data-seen="true"] {
+  background: var(--color-line-strong);
+  box-shadow: none;
+}
+/* The gap between ring and face: one hairline of surface, so the ring reads as
+   a ring rather than a tinted edge of the photo. */
+.mc-story-ring > * {
+  border-radius: 9999px;
+  background: var(--color-panel);
+  padding: 1.5px;
+}
+
 /* Skeletons: one shimmer, one speed, and no animation at all when the user has
    asked for none (the global reduced-motion collapse already handles that). */
 .skel {

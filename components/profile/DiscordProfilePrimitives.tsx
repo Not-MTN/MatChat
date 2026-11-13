@@ -526,7 +526,9 @@ export function ProfileExtendedShowcase({
                 onClick={() => setActiveHighlightIdx(idx)}
                 className="group flex shrink-0 flex-col items-center gap-1"
               >
-                <span className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-full bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-indigo-500 p-[2px] transition-transform group-hover:scale-105">
+                {/* The same ring the story tray uses — one ring language, not a
+                    second gradient that happens to sit beside it. */}
+                <span className="mc-story-ring flex h-12 w-12 items-center justify-center overflow-hidden transition-transform group-hover:scale-105">
                   <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-panel text-accent">
                     {h.mediaUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element

@@ -308,14 +308,8 @@ export function StoriesBar({
               className="flex shrink-0 flex-col items-center gap-0.5 sm:gap-1"
               data-story-ring={ring.username}
             >
-              <span
-                className={`rounded-full p-[2px] transition sm:p-[2.5px] ${
-                  ring.hasUnseen
-                    ? "bg-gradient-to-tr from-amber-400 via-rose-500 to-fuchsia-600 shadow-sm"
-                    : "bg-line"
-                }`}
-              >
-                <span className="block rounded-full bg-panel p-[1.5px]">
+              <span className="mc-story-ring block transition" data-seen={ring.hasUnseen ? "false" : "true"}>
+                <span className="block">
                   <Avatar
                     label={label}
                     src={ring.image}

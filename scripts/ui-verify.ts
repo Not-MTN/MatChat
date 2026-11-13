@@ -18336,6 +18336,21 @@ async function main() {
       check(read(file).includes(needle), `${file.split("/").pop()} loads as rows, not as a sentence`);
     }
 
+    const gcssRings = read("app/globals.css");
+    check(gcssRings.includes(".mc-story-ring"), "there is ONE story ring, defined once");
+    check(
+      gcssRings.includes('.mc-story-ring[data-seen="true"]'),
+      "…and \"already seen\" is a weight change, not a second gradient that shouts"
+    );
+    check(
+      read("components/stories/StoriesBar.tsx").includes('className="mc-story-ring'),
+      "the story tray uses that ring"
+    );
+    check(
+      !read("components/profile/DiscordProfilePrimitives.tsx").includes("from-amber-400 via-fuchsia-500"),
+      "…and the profile's highlight rings stopped using their own gradient"
+    );
+
     const dot = read("components/ConnectionDot.tsx");
     check(dot.includes("useRealtimeStatus()"), "the connection dot reads the live stream state");
     check(dot.includes("if (!visible) return null"), "…and renders nothing at all while the stream delivers");

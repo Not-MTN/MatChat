@@ -8509,6 +8509,15 @@ async function main() {
       await db.delete(featureFlags).where(eqFn(featureFlags.key, "chat.link-previews"));
     }
 
+    {
+      const { audioPeaks } = await import("../components/chat/media-loader");
+      const peaks = audioPeaks([new Float32Array([0, 0.5, -1, 0.25])], 2);
+      check(peaks.length === 2 && peaks[0] === 0.5 && peaks[1] === 1, "waveform peaks measure decoded samples rather than message IDs");
+      check(audioPeaks([new Float32Array([0, 0])], 2).every((n) => n === 0), "silent audio produces neutral waveform bars");
+      check(audioPeaks([new Float32Array([0]), new Float32Array([-1])], 1)[0] === 1, "waveform peaks include all channels");
+      check(audioPeaks([], 0).length === 0 && audioPeaks([], 257).length === 0, "invalid waveform sizes are rejected");
+    }
+
     // Locale-sensitive plural forms and formatting remain explicit UI strings.
     {
       const I = await import("../lib/i18n");

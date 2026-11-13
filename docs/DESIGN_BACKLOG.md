@@ -156,7 +156,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.15 | Media viewer: album filmstrip, swipe between album items, pinch-zoom with momentum, double-tap zoom, download | AI |
 | 4.16 | Video chrome already covers scrubber, timer, mute and PiP (`MediaViewer`, `MessageMedia`) (**done**) | **done** |
 | 4.17 | Reactions: a "who reacted" sheet (`ReactionRosterSheet` + `GET /api/messages/[id]/reactions`, long-press or right-click a pill), a one-hop count bump and a one-shot super-reaction shine on arrival, and custom pack emoji picked as reactions (**done**) | **done** |
-| 4.18 | Voice notes: real waveform, 1×/1.5×/2×, scrub with time tooltip | AI |
+| 4.18 | Voice notes: waveform decoded from downloaded audio, 1×/1.5×/2× playback and accessible scrubbing with a time tooltip | **done** |
 | 4.19 | Read-by panel exists (`ReadByPanel`) and the bubble footer reports it (**done**) | **done** |
 | 4.20 | One attachment card already renders icon, name, size and download (`MessageMedia`) (**done**) | **done** |
 | 4.21 | Upload progress ring with cancel, everywhere — `UploadRing` (a part-filled arc, not a spinner that only means 'wait') beside a named Cancel; `uploadFile` takes an `AbortSignal` that aborts the real PUT/XHR, and a cancelled upload toasts as a decision rather than as 'Upload failed' (**done**) | **done** |

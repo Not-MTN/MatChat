@@ -19,6 +19,7 @@ import {
 import { formatBytes, formatDuration } from "./uploads";
 import { MediaViewer } from "./MediaViewer";
 import {
+  audioPeaks,
   mayStreamFallback,
   progressBytesLabel,
   progressFraction,
@@ -1050,7 +1051,7 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
             <span className="absolute -inset-0.5 rounded-full border-2 border-transparent border-t-current opacity-70 animate-spin" />
           )}
         </button>
-        <div className="media-track relative flex h-7 min-w-0 flex-1 items-center overflow-hidden rounded-lg px-1">
+        <div className="media-track relative flex h-7 min-w-0 flex-1 items-center rounded-lg px-1">
           {!blobUrl && !error ? (
             <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-black/20">
               <div
@@ -1068,7 +1069,7 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
             </button>
           ) : (
             <VoiceWaveform
-              seed={a.id}
+              blobUrl={blobUrl ?? ""}
               active={isMine}
               mine={mine}
               duration={duration}
@@ -1112,13 +1113,13 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
 }
 
 function VoiceWaveform({
-  seed,
+  blobUrl,
   active,
   mine,
   duration,
   onScrub,
 }: {
-  seed: string;
+  blobUrl: string;
   active: boolean;
   mine: boolean;
   duration: number;
@@ -1127,42 +1128,57 @@ function VoiceWaveform({
   const { positionMs } = usePlayerPosition();
   const pos = active ? positionMs : 0;
   const pct = duration ? Math.min(100, (pos / duration) * 100) : 0;
-  const bars = 22;
+  const [decoded, setDecoded] = useState<{ url: string; peaks: number[] } | null>(null);
+  const [hover, setHover] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    void (async () => {
+      let context: AudioContext | undefined;
+      try {
+        // Only local, already-downloaded blobs are decoded. No extra server
+        // request and no persistent copy of voice or secret-chat audio.
+        if (!blobUrl.startsWith("blob:")) return;
+        const blob = await (await fetch(blobUrl, { signal: controller.signal })).blob();
+        if (blob.size > 20 * 1024 * 1024 || cancelled) return;
+        const bytes = await blob.arrayBuffer();
+        context = new AudioContext();
+        const audio = await context.decodeAudioData(bytes);
+        const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
+        if (!cancelled) setDecoded({ url: blobUrl, peaks: audioPeaks(channels) });
+      } catch {
+        // Unsupported codec or revoked URL: the neutral bars still allow seek.
+      } finally {
+        if (context) void context.close().catch(() => {});
+      }
+    })();
+    return () => { cancelled = true; controller.abort(); };
+  }, [blobUrl]);
+  const peaks = decoded?.url === blobUrl ? decoded.peaks : Array(22).fill(0);
+  const displayTime = (fraction: number) => formatDuration(Math.round(fraction * duration));
   return (
-    <div
-      className="flex h-6 w-full cursor-pointer items-center justify-between gap-[2px] touch-none select-none"
-      data-voice-waveform=""
-      onClick={(e) => {
-        if (!onScrub) return;
-        const rect = e.currentTarget.getBoundingClientRect();
-        if (rect.width <= 0) return;
-        const isRtl =
-          typeof document !== "undefined" &&
-          document.documentElement.dir === "rtl";
-        const raw = (e.clientX - rect.left) / rect.width;
-        onScrub(isRtl ? 1 - raw : raw);
-      }}
-    >
-      {Array.from({ length: bars }, (_, idx) => {
-        const ch = seed.charCodeAt(idx % Math.max(1, seed.length)) || 42;
-        const h = 24 + ((ch * (idx + 3) * 17) % 72);
-        const filled = (idx / bars) * 100 <= pct;
-        return (
-          <span
-            key={idx}
-            className={`w-[3px] rounded-full transition-colors ${
-              filled
-                ? mine
-                  ? "bg-white"
-                  : "bg-accent"
-                : mine
-                  ? "bg-white/35"
-                  : "bg-mist/35"
-            }`}
-            style={{ height: `${h}%` }}
-          />
-        );
-      })}
+    <div className="relative flex h-6 w-full items-center justify-between gap-[2px] select-none rounded focus-within:ring-2 focus-within:ring-accent" data-voice-waveform="">
+      {peaks.map((peak, idx) => (
+        <span key={idx} aria-hidden="true" className={`w-[3px] rounded-full transition-colors ${
+          (idx / peaks.length) * 100 <= pct
+            ? mine ? "bg-white" : "bg-accent"
+            : mine ? "bg-white/35" : "bg-mist/35"
+        }`} style={{ height: `${Math.max(12, peak * 100)}%` }} />
+      ))}
+      <input
+        type="range" min={0} max={1000} step={1} value={Math.round(pct * 10)}
+        aria-label="Seek voice message" aria-valuetext={displayTime(pct / 100)}
+        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+        onChange={(e) => onScrub?.(Number(e.target.value) / 1000)}
+        onPointerMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (!rect.width) return;
+          const raw = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+          setHover(document.documentElement.dir === "rtl" ? 1 - raw : raw);
+        }}
+        onPointerLeave={() => setHover(null)}
+      />
+      {hover !== null && duration > 0 && <span className="pointer-events-none absolute bottom-full start-1/2 z-10 -translate-x-1/2 rounded bg-pop px-1 text-[10px] text-ink shadow-pop">{displayTime(hover)}</span>}
     </div>
   );
 }

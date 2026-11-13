@@ -18965,6 +18965,16 @@ async function main() {
     );
   }
 
+  section("63zb. Voice waveform uses actual audio and accessible seeking");
+  {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/chat/MessageMedia.tsx"), "utf8");
+    check(src.includes("decodeAudioData(bytes)") && src.includes("audioPeaks(channels)"), "voice waveform is measured from decoded local audio");
+    check(src.includes('blobUrl.startsWith("blob:")') && src.includes("controller.abort()"), "decoding is local and cancelled on unmount");
+    check(src.includes('aria-label="Seek voice message"') && src.includes('type="range"'), "voice seeking is a keyboard-accessible range");
+    check(src.includes("displayTime(hover)"), "hovering the waveform shows the seek time");
+  }
+
   section("63za. React Compiler stays an opt-in trial");
   {
     const fs = await import("node:fs");

@@ -177,7 +177,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.28 | One shared form kit (row / toggle / segmented / slider) — currently every section is bespoke | AI |
 | 4.29 | Collapse 8 pages to ~5 | AI |
 | 4.30 | "Reset appearance" — one button on the Themes page, resetting to `DEFAULT_CHAT_PREFS` for the nine appearance keys (no second copy of the defaults) | **done** |
-| 4.31 | Storage screen: "cached media — 340 MB — Clear" | AI |
+| 4.31 | Storage screen: "cached media — 340 MB — Clear" | **done** — `CachedMediaRow` on the chat settings page: the figure comes from `navigator.storage.estimate()` (KB under a megabyte), a browser that does not report it says "This browser does not report storage use." instead of showing zero, and Clear deletes only Cache Storage keys this app created, then re-measures so the number moves if it moved | AI |
 | 4.32 | Simple mode — one switch that hides badges, folder chips and the third meta line (**done**) | **done** |
 
 ### Auth

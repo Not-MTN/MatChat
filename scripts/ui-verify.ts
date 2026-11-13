@@ -18721,6 +18721,36 @@ async function main() {
     );
   }
 
+  // ══ 4.31 · CACHED MEDIA ═════════════════════════════════════════════════════
+  section("63n. How much this browser is holding, and one button to let go");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const row = read("components/settings/CachedMediaRow.tsx");
+
+    check(
+      row.includes("navigator.storage.estimate()"),
+      "the cached-media figure is measured, not invented"
+    );
+    check(
+      row.includes("This browser does not report storage use."),
+      "…and a browser that cannot measure says so instead of showing 0 MB"
+    );
+    check(
+      /key\.startsWith\("matchat"\)/.test(row),
+      "Clear only deletes caches this app created — it cannot enumerate the HTTP cache, and does not claim to"
+    );
+    check(
+      row.includes("await read()"),
+      "…then re-measures, so the number moves in front of you if it moved at all"
+    );
+    check(
+      read("components/settings/SettingsModal.tsx").includes("<CachedMediaRow />"),
+      "…and it is actually on the chat settings page"
+    );
+  }
+
   // ══ 4.27 · SEARCH INSIDE SETTINGS ═══════════════════════════════════════════
   section("63m. Finding the switch you came for");
   {

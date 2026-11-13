@@ -21,6 +21,7 @@ import {
   type MusicTrack,
 } from "@/lib/player";
 import { useIsTrackSaved, useToggleSave } from "@/lib/music/client";
+import { usePrefs } from "@/components/providers";
 
 /**
  * The global player bar — now deliberately small.
@@ -80,6 +81,9 @@ export function MiniPlayerBar({
   const toggleSave = useToggleSave();
   const saved = !!savedQ.data?.saved;
   const [menuOpen, setMenuOpen] = useState(false);
+  /** The owner's "it should not take much space" setting: strip it to the bone. */
+  const { prefs, setPrefs } = usePrefs();
+  const tiny = prefs.compactPlayer;
   /**
    * Hover-revealed transport. Tracked in state rather than with `group-hover`
    * because the reveal has to be suppressed on touch: a device with no pointer
@@ -198,7 +202,11 @@ export function MiniPlayerBar({
         </span>
       </div>
 
-      <div className="group/bar flex h-14 items-center gap-1 px-1.5 pt-[2px] sm:gap-2 sm:px-3">
+      <div
+        className={`group/bar flex items-center gap-1 px-1.5 pt-[2px] sm:gap-2 sm:px-3 ${
+          tiny ? "h-11" : "h-14"
+        }`}
+      >
         {/* Left: artwork + meta. One tap opens the full player. */}
         <button
           type="button"
@@ -209,12 +217,12 @@ export function MiniPlayerBar({
         >
           <Artwork
             track={track}
-            size={40}
+            size={tiny ? 30 : 40}
             className={playing ? "now-playing-ring rounded-lg" : "rounded-lg"}
           />
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[13px] font-semibold tracking-tight text-ink">
+              <span className={`truncate font-semibold tracking-tight text-ink ${tiny ? "text-[12.5px]" : "text-[13px]"}`}>
                 {track.title}
               </span>
               {playing ? (
@@ -223,7 +231,7 @@ export function MiniPlayerBar({
                 </span>
               ) : null}
             </span>
-            <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-mist">
+            <span className={`mt-0.5 min-w-0 items-center gap-1.5 text-[11.5px] text-mist ${tiny ? "hidden" : "flex"}`}>
               <span className="truncate">{track.artist}</span>
               {state.error ? (
                 <span className="shrink-0 text-danger">· {localizedUi("can't play")}</span>
@@ -244,7 +252,7 @@ export function MiniPlayerBar({
         <div
           className={`hidden items-center gap-0.5 transition-opacity duration-150 focus-within:opacity-100 sm:flex [@media(hover:none)]:opacity-100 ${
             hovered || menuOpen ? "sm:opacity-100" : "sm:opacity-0"
-          }`}
+          } ${tiny ? "sm:!hidden" : ""}`}
         >
           <button
             type="button"
@@ -312,6 +320,14 @@ export function MiniPlayerBar({
               className="popover-in absolute bottom-[calc(100%+8px)] end-0 z-40 w-60 overflow-hidden rounded-xl border border-line bg-pop py-1 shadow-pop"
             >
               <MenuLabel>{track.title}</MenuLabel>
+              <MenuRow
+                onClick={() => setPrefs({ compactPlayer: !tiny })}
+                icon={<CompactGlyph />}
+                keepOpen
+                accent={tiny}
+              >
+                {tiny ? localizedUi("Show full player bar") : localizedUi("Compact player bar")}
+              </MenuRow>
               <MenuRow
                 onClick={() => {
                   void toggleSave(track, saved);
@@ -646,6 +662,13 @@ function MutedGlyph() {
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M11 5L6 9H2v6h4l5 4V5z" fill="currentColor" stroke="none" />
       <path d="M22 9l-6 6M16 9l6 6" />
+    </svg>
+  );
+}
+function CompactGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="9" width="18" height="6" rx="2" />
     </svg>
   );
 }

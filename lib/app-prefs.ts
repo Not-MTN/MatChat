@@ -101,6 +101,13 @@ export interface ChatPrefs {
   showAdult: boolean;
   sendWithEnter: boolean;
   /**
+   * "Compact player bar": the mini player shrinks to artwork + title +
+   * play/pause + close (44 px). The owner's request was that a minimised player
+   * should not take much space; this is the switch for people who want it to
+   * take almost none. Off by default — one row is already small.
+   */
+  compactPlayer: boolean;
+  /**
    * Seconds a composer send waits before it leaves the device, so "Undo" can
    * still mean something (0 = off). Local only, on purpose: the server never
    * holds a message, so this cannot make a send slower for anyone else, and a
@@ -152,6 +159,7 @@ export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   showAdult: false,
   sendWithEnter: true,
   undoSendWindow: 0,
+  compactPlayer: false,
   twoStep: false,
   autoDeleteMessages: false,
   passcodeLock: false,

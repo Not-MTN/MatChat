@@ -836,6 +836,12 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
         <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Other settings"} /></h3>
         <div className="overflow-hidden rounded-2xl border border-line bg-panel-2 px-4">
           <ToggleRow title={translateStaticLabel("Send with Enter")} description="Shift+Enter still inserts a new line." checked={prefs.sendWithEnter} onChange={(v) => setPrefs({ sendWithEnter: v })} />
+          <ToggleRow
+            title={translateStaticLabel("Compact player bar")}
+            description="Shrink the minimised music bar to artwork, title, play and close."
+            checked={prefs.compactPlayer}
+            onChange={(v) => setPrefs({ compactPlayer: v })}
+          />
           <div className="border-t border-line/60 py-3">
             <SelectRow
               label="Undo send window"

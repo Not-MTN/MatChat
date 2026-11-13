@@ -2,7 +2,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import { Trans, useT } from "@/lib/i18n";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { startTransition, useCallback, useEffect, useMemo, useState } from "react";
 import { parseQuietHours } from "@/lib/quiet-hours";
 import { PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH } from "@/lib/validation";
 import { toast } from "sonner";
@@ -93,6 +93,16 @@ function SettingsPanel({
   const t = useT();
   const { data: me } = useMe();
   const [page, setPage] = useState<Page>(initialPage ?? "home");
+  /**
+   * 6.11 — navigating between settings sections is the app's worst case for a
+   * blocking update: each page is a different 100–400 line component, several of
+   * them with their own queries. Marking the navigation as a transition keeps the
+   * rail responsive (the row you tapped highlights immediately) while the page
+   * that replaces it renders.
+   */
+  const navigate = useCallback((next: Page) => {
+    startTransition(() => setPage(next));
+  }, []);
 
   const activeDesktopTab: Page = page === "home" ? "chat" : page;
 
@@ -162,7 +172,7 @@ function SettingsPanel({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setPage(item.id)}
+                onClick={() => navigate(item.id)}
                 className={`flex w-full flex-col rounded-xl px-3 py-2 text-start transition ${
                   selected
                     ? "bg-accent/15 text-accent ring-1 ring-accent/30"
@@ -184,7 +194,7 @@ function SettingsPanel({
             {page !== "home" && (
               <button
                 onClick={() =>
-                  setPage(
+                  navigate(
                     page === "blocked" || page === "devices"
                       ? "privacy"
                       : page === "themes"
@@ -221,28 +231,28 @@ function SettingsPanel({
             <>
               <div className="md:hidden">
                 <HomePage
-                  onAccount={() => setPage("account")}
-                  onChat={() => setPage("chat")}
-                  onPrivacy={() => setPage("privacy")}
-                  onNotifications={() => setPage("notifications")}
+                  onAccount={() => navigate("account")}
+                  onChat={() => navigate("chat")}
+                  onPrivacy={() => navigate("privacy")}
+                  onNotifications={() => navigate("notifications")}
                   onOpenEditProfile={onOpenEditProfile}
                 />
               </div>
               <div className="hidden md:block">
-                <ChatSettingsPage onThemes={() => setPage("themes")} />
+                <ChatSettingsPage onThemes={() => navigate("themes")} />
               </div>
             </>
           )}
           {page === "account" && (
             <AccountPage onOpenEditProfile={onOpenEditProfile} onOpenSecurity={onOpenSecurity} />
           )}
-          {page === "chat" && <ChatSettingsPage onThemes={() => setPage("themes")} />}
+          {page === "chat" && <ChatSettingsPage onThemes={() => navigate("themes")} />}
           {page === "themes" && <ThemesPage />}
           {page === "privacy" && (
             <PrivacyPage
               onOpenSecurity={onOpenSecurity}
-              onBlocked={() => setPage("blocked")}
-              onDevices={() => setPage("devices")}
+              onBlocked={() => navigate("blocked")}
+              onDevices={() => navigate("devices")}
             />
           )}
           {page === "notifications" && <NotificationsPage />}

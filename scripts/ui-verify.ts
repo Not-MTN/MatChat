@@ -18721,6 +18721,52 @@ async function main() {
     );
   }
 
+  // ══ 6.11 / 6.13 · TRANSITIONS, AND THE HUD THAT SAYS WHY ═══════════════════
+  section("63j. Urgent taps first, and a way to see the frame budget");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+
+    /*
+     * 6.11 — the two switches that mount whole surfaces (the picker's tabs, the
+     * settings rail) are wrapped in `startTransition`, so the thing you tapped
+     * paints before the thing it opened renders. Not applied everywhere: a
+     * transition on a text field's value is a laggy input, so the checks name
+     * the two places that need it rather than counting call sites.
+     */
+    check(
+      /startTransition\(\(\) => \{[\s\S]{0,220}setTab\(next\)/.test(read("components/chat/EmojiPicker.tsx")),
+      "switching the picker to a whole new panel is a transition"
+    );
+    const settings = read("components/settings/SettingsModal.tsx");
+    check(
+      /startTransition\(\(\) => setPage\(next\)\)/.test(settings) && settings.includes("navigate(item.id)"),
+      "…and so is moving between settings sections, whose rail goes through one helper"
+    );
+    check(
+      !/startTransition/.test(read("components/chat/MessageList.tsx")),
+      "…but message rendering stays urgent, where a transition would be a laggy thread"
+    );
+
+    /*
+     * 6.13 — the HUD exists, and it cannot ship: dev-only compile gate, a
+     * second `?perf=1` gate, and nothing but text on screen.
+     */
+    const hud = read("components/dev/PerfHud.tsx");
+    check(hud.includes('process.env.NODE_ENV === "production"'), "the perf HUD is compiled out of production");
+    check(hud.includes('get("perf") === "1"'), "…and only appears with ?perf=1 in development");
+    check(
+      hud.includes("requestAnimationFrame") && hud.includes("longtask"),
+      "…measuring frames and long tasks, which are the two things React DevTools cannot see"
+    );
+    check(hud.includes("pointer-events-none"), "…and it cannot swallow a tap");
+    check(
+      read("app/(app)/page.tsx").includes("<PerfHud />"),
+      "…and something actually mounts it"
+    );
+  }
+
   // ══ 7.7 · THE OS CAN SHARE INTO MATCHAT ═════════════════════════════════════
   section("63i. Share to MatChat, without a POST that goes nowhere");
   {

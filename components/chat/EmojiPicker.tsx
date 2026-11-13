@@ -1,6 +1,13 @@
 "use client";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
-import React, { useCallback, useMemo, useRef, useState , useDeferredValue } from "react";
+import React, {
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { EMOJI_CATEGORIES, searchEmojis } from "@/lib/emoji-data";
 import { clearRecent, mergeQuickReactions, recordRecent, useRecent, type RecentKind } from "@/lib/recent-picks";
 import { GifPanel, StickerPanel, type GifPick, type StickerPick } from "./StickerGifPanels";
@@ -217,11 +224,20 @@ export function EmojiPickerPanel({
     setActive(firstSectionId);
   };
 
+  /**
+   * 6.11 — switching to Stickers or GIFs mounts a whole panel (and, for GIFs,
+   * starts a search). That work is not urgent: the tap that asked for it should
+   * paint first, so the tab highlight appears immediately and the panel arrives
+   * in a transition. The same `startTransition` covers the scroll-to-top reset,
+   * which is only meaningful once the new panel exists.
+   */
   const switchTab = (next: PickerTab) => {
     if (next === tab) return;
-    setTab(next);
-    setQuery("");
-    setActive(firstSectionId);
+    startTransition(() => {
+      setTab(next);
+      setQuery("");
+      setActive(firstSectionId);
+    });
   };
 
   const offsetInBody = useCallback((body: HTMLElement, el: HTMLElement) => {

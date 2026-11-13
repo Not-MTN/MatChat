@@ -56,6 +56,7 @@ import { CommandPaletteHost } from "@/components/chat/CommandPalette";
 import { ShortcutsHost } from "@/components/ShortcutsSheet";
 import { GlobalSearchHost } from "@/components/GlobalSearchSheet";
 import { InstallPrompt } from "@/components/InstallPrompt";
+import { PerfHud } from "@/components/dev/PerfHud";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
 import { ProfileCardProvider } from "@/components/profile/ProfileCardProvider";
 import {
@@ -661,6 +662,8 @@ export default function ChatApp() {
       <ShortcutsHost />
       {/* One line, once, and never while the app is still being met. */}
       <InstallPrompt />
+      {/* 6.13 — dev-only, and only with ?perf=1. Renders nothing otherwise. */}
+      <PerfHud />
       <GlobalSearchHost
         onOpenChat={(chatId, messageId) => {
           setMusicOpen(false);

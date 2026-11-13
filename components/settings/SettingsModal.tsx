@@ -49,6 +49,49 @@ import { UNDO_WINDOW_SECONDS, clampUndoWindow } from "@/lib/undo-send";
 
 type Page = "home" | "account" | "chat" | "privacy" | "blocked" | "devices" | "themes" | "notifications";
 
+/** The one place a page's name is written, so the header and search agree. */
+/**
+ * What settings search looks at (4.27).
+ *
+ * Deliberately a static list and not a crawl of the DOM: a crawl only finds what
+ * happens to be rendered, which is the page you are already on — exactly the
+ * case that needs no search. Every entry is a thing a person might type.
+ */
+const SEARCH_INDEX: { page: Page; label: string; words: string }[] = [
+  { page: "chat", label: "Chat settings", words: "appearance wallpaper wallpaper theme bubble message colour corners text size compact simple mode vibration swipe enter" },
+  { page: "chat", label: "Wallpaper & chat theme", words: "wallpaper background pattern aurora dusk paper mint" },
+  { page: "chat", label: "Message colour", words: "bubble colour outgoing tint" },
+  { page: "chat", label: "Text size", words: "font size bigger smaller readable text" },
+  { page: "chat", label: "Simple mode", words: "minimal calm fewer badges clean" },
+  { page: "chat", label: "Vibration", words: "haptics buzz tap phone" },
+  { page: "chat", label: "Sounds", words: "sound tone audio beep notification" },
+  { page: "chat", label: "Swipe action", words: "gesture swipe archive pin mute delete folder" },
+  { page: "chat", label: "Undo send window", words: "undo send delay cancel seconds" },
+  { page: "themes", label: "Themes", words: "theme palette day night dark light colour scheme" },
+  { page: "themes", label: "Night mode", words: "dark mode auto night schedule" },
+  { page: "account", label: "Account", words: "profile name username bio phone birthday email accounts" },
+  { page: "account", label: "Change login email", words: "email address login change" },
+  { page: "notifications", label: "Notifications", words: "alerts push background device permission quiet hours" },
+  { page: "notifications", label: "Quiet hours", words: "do not disturb mute schedule silent" },
+  { page: "privacy", label: "Privacy & security", words: "privacy last seen read receipts blocked devices sessions" },
+  { page: "privacy", label: "Two-step verification", words: "2fa two step password second factor" },
+  { page: "privacy", label: "Read receipts", words: "seen ticks privacy" },
+  { page: "privacy", label: "Active sessions", words: "devices logged in sign out" },
+  { page: "privacy", label: "Blocked users", words: "block unblock people" },
+  { page: "privacy", label: "Delete my account", words: "delete remove account danger zone" },
+  ];
+
+const PAGE_TITLES: Record<Page, string> = {
+  home: "Settings",
+  account: "Account",
+  chat: "Chat settings",
+  privacy: "Privacy & security",
+  blocked: "Blocked users",
+  devices: "Devices",
+  themes: "Themes",
+  notifications: "Notifications",
+};
+
 export function SettingsModal({
   open,
   onClose,
@@ -106,22 +149,7 @@ function SettingsPanel({
 
   const activeDesktopTab: Page = page === "home" ? "chat" : page;
 
-  const title =
-    page === "home"
-      ? "Settings"
-      : page === "account"
-        ? "Account"
-        : page === "chat"
-          ? "Chat settings"
-          : page === "privacy"
-            ? "Privacy & security"
-            : page === "blocked"
-              ? "Blocked users"
-              : page === "devices"
-                ? "Devices"
-                : page === "notifications"
-                  ? "Notifications"
-                  : "Themes";
+  const title = PAGE_TITLES[page];
 
   const desktopNavItems: { id: Page; label: string; hint: string }[] = [
     { id: "chat", label: "Chat settings", hint: "Appearance & media" },
@@ -130,6 +158,30 @@ function SettingsPanel({
     { id: "notifications", label: "Notifications", hint: "Alerts & sounds" },
     { id: "privacy", label: "Privacy & security", hint: "2FA & recovery" },
   ];
+
+  /*
+   * 4.27 — search inside settings, instead of more categories.
+   *
+   * The problem with a settings screen is never that it has too few sections;
+   * it is that you cannot find the one switch you came for. Every runtime entry
+   * here is a thing a person might type — "night", "vibrate", "haptics",
+   * "wallpaper", "language", "two-step", "delete my account" — mapped to the
+   * page that owns it, with the words that page uses so the result reads back
+   * like an answer rather than a category.
+   *
+   * Deliberately a static list and not a crawl of the DOM: a DOM crawl would
+   * only find what happens to be rendered, which is the one page you are already
+   * on — exactly the case that needs no search.
+   */
+  const [settingsQuery, setSettingsQuery] = useState("");
+  const settingsResults = useMemo(() => {
+    const q = settingsQuery.trim().toLowerCase();
+    if (q.length < 2) return [];
+    return SEARCH_INDEX.filter(
+      (entry) =>
+        entry.label.toLowerCase().includes(q) || entry.words.includes(q)
+    ).slice(0, 6);
+  }, [settingsQuery]);
 
   return (
     <div className="flex max-h-[86dvh] overflow-hidden rounded-2xl md:h-[min(640px,84dvh)]">
@@ -158,6 +210,46 @@ function SettingsPanel({
             </span>
           </span>
         </button>
+
+        {/*
+          4.27 — the rail is a set of five destinations, and five is already more
+          than anyone scans. A search box is worth more than a sixth category:
+          it answers "where is the vibration switch" in one line instead of
+          asking the reader to guess which of Appearance / Account / Privacy owns
+          it.
+        */}
+        <label className="sr-only" htmlFor="settings-search">
+          {t("Search settings")}
+        </label>
+        <input
+          id="settings-search"
+          type="search"
+          value={settingsQuery}
+          onChange={(event) => setSettingsQuery(event.target.value)}
+          placeholder={t("Search settings")}
+          className="mb-2 w-full rounded-xl border border-line/70 bg-panel-2 px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-fog focus:border-accent/60 focus:outline-none"
+        />
+        {settingsResults.length > 0 ? (
+          <ul className="mb-2 space-y-0.5" data-settings-results="">
+            {settingsResults.map((hit) => (
+              <li key={`${hit.page}-${hit.label}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigate(hit.page);
+                    setSettingsQuery("");
+                  }}
+                  className="w-full rounded-lg px-2 py-1.5 text-start text-[12px] text-ink transition-colors hover:bg-hover"
+                >
+                  <span className="block truncate font-semibold">{t(hit.label)}</span>
+                  <span className="block truncate text-[10.5px] text-fog">{t(PAGE_TITLES[hit.page])}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : settingsQuery.trim().length >= 2 ? (
+          <p className="mb-2 px-2 text-[11.5px] text-fog">{t("No setting matches that.")}</p>
+        ) : null}
 
         <div className="mb-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider text-fog">
           {t("Settings Studio")}

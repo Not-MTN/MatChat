@@ -18721,6 +18721,45 @@ async function main() {
     );
   }
 
+  // ══ 4.27 · SEARCH INSIDE SETTINGS ═══════════════════════════════════════════
+  section("63m. Finding the switch you came for");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const settings = fs.readFileSync(join(root, "components/settings/SettingsModal.tsx"), "utf8");
+
+    /*
+     * The problem with settings is never too few categories — it is that you
+     * cannot find the one switch you came for, and a sixth category does not fix
+     * that. What is checked is that the search exists, that its index is a STATIC
+     * list (a DOM crawl only finds the page you are already on), and that every
+     * entry points at a page that exists.
+     */
+    check(settings.includes("settingsQuery") && settings.includes("Search settings"), "settings has its own search field");
+    check(
+      settings.includes("const SEARCH_INDEX:") && settings.includes("words: string"),
+      "…backed by a static index rather than a crawl of what happens to be rendered"
+    );
+    check(
+      /settingsQuery\.trim\(\)\.length >= 2/.test(settings),
+      "…which stays quiet until the query is worth answering"
+    );
+    const pageType = /type Page = ([^;]+);/.exec(settings)?.[1] ?? "";
+    const pages = [...pageType.matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+    const indexed = [...settings.matchAll(/\{ page: "([a-z]+)"/g)].map((m) => m[1]);
+    const unknown = indexed.filter((p) => !pages.includes(p));
+    check(unknown.length === 0, "every search hit points at a page that exists", unknown.join(", "));
+    check(
+      indexed.length >= 15,
+      "…and the index covers more than the five rail rows, which is the whole point",
+      String(indexed.length)
+    );
+    check(
+      settings.includes("No setting matches that."),
+      "…and an empty result is answered, not silently ignored"
+    );
+  }
+
   // ══ 7.5 / 8.6 · DEGRADING GRACEFULLY, AND TEXT THAT REALLY SCALES ══════════
   section("63l. Glass that folds, colours the OS owns, and a size that moves");
   {

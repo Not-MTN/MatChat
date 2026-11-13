@@ -883,6 +883,25 @@ body.day-mode .media-ring {
   }
 }
 
+/*
+ * Depth for the premium packs.
+ *
+ * The "Telegram Premium 3D" family is that soft, rounded, dimly-lit render, and
+ * a flat 20 px emoji dropped into a bubble reads as a sticker someone scaled
+ * down. A contact shadow and a hair of saturation give the same picture the
+ * weight the family is named for — cheap, and it costs no extra request. Kept
+ * off in forced-colours mode, where a shadow means nothing and a tint can erase
+ * the glyph entirely.
+ */
+.mc-emoji-depth[data-emoji-depth="fluent"] > img {
+  filter: saturate(1.08) drop-shadow(0 1.5px 1.5px rgba(0, 0, 0, 0.35));
+}
+@media (forced-colors: active) {
+  .mc-emoji-depth[data-emoji-depth="fluent"] > img {
+    filter: none;
+  }
+}
+
 /* Reaction pill on a message bubble */
 .reaction-pill {
   display: inline-flex;
@@ -5059,12 +5078,15 @@ body .music-root .now-playing-ring {
 .mc-deco-shimmer { animation: mcDecoShimmer 2.8s ease-in-out infinite; }
 .mc-deco-float { animation: mcDecoFloat 3s ease-in-out infinite; }
 
-.mc-emoji-float { animation: mcDecoFloat 2.4s ease-in-out infinite; }
-.mc-emoji-pulse { animation: mcDecoPulse 2s ease-in-out infinite; }
-.mc-emoji-spin { animation: mcDecoSpin 5.5s linear infinite; }
-.mc-emoji-sparkle { animation: mcEmojiSparkle 2.2s ease-in-out infinite; }
-.mc-emoji-shake { animation: mcEmojiShake 1.8s ease-in-out infinite; }
-.mc-emoji-glow { animation: mcDecoShimmer 2.2s ease-in-out infinite; }
+/*
+ * The per-emoji wobble classes (`.mc-emoji-spin / -sparkle / -shake / -glow`)
+ * and their keyframes are GONE, not merely unused. They were the old "premium"
+ * look: a CSS transform looping on top of an animated WebP, so 🔥 and 🚀 wobbled
+ * identically and neither gesture meant anything. Nothing references them any
+ * more (the renderer shows the real animation), and dead keyframes are 100 lines
+ * of a file that is already the largest in the repo. `mcEmojiShake` and
+ * `mcEmojiSparkle` below stay: the entrance-effect overlay still uses them.
+ */
 
 .mc-super-pill {
   background: linear-gradient(135deg, rgba(251, 191, 36, 0.22), rgba(236, 72, 153, 0.22), rgba(139, 92, 246, 0.22)) !important;
@@ -5089,12 +5111,6 @@ body .music-root .now-playing-ring {
   .mc-deco-pulse,
   .mc-deco-shimmer,
   .mc-deco-float,
-  .mc-emoji-float,
-  .mc-emoji-pulse,
-  .mc-emoji-spin,
-  .mc-emoji-sparkle,
-  .mc-emoji-shake,
-  .mc-emoji-glow,
   .mc-super-pill,
   .mc-burst-particle,
   .mc-fx-fall,

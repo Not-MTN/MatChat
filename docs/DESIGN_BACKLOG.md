@@ -94,9 +94,9 @@ URL; the only real animation lives in the Stickers tab.
 | 2.3 | Custom packs become real Nitro packs: **upload** GIF/WebP/APNG instead of pasting a URL, sniff bytes, cap ~256 KB, resize to 128 px, through the existing storage pipeline | AI |
 | 2.4 | **"Save GIF as emoji"** — one tap in the GIF tab turns a GIF into a pickable animated emoji in your own pack (the single most Nitro-feeling feature) | AI |
 | 2.5 | Animated **emoji status** (currently fakes it with the same static SVG) | **done** |
-| 2.6 | Fix duplicate glyphs (`nitro_boost` and `nitro_rocket` are both 🚀) | AI |
+| 2.6 | Fix duplicate glyphs (`nitro_boost` and `nitro_rocket` were both 🚀) — now 🚀 and 🛸, and a gate check refuses any repeated glyph across the builtin packs (**done**) | **done** |
 | 2.7 | Remove the fake-brand badges ("NITRO FREE", "TG PREMIUM FREE") | **done** |
-| 2.8 | Reduced-motion → still frame; pause off-screen animations | D |
+| 2.8 | Reduced-motion → still glyph (`usePrefersReducedMotion`, so the still is chosen instead of asking an `<img>` to stop), off-screen emoji still gated by `IntersectionObserver` (**done**) | **done** |
 | 2.9 | Which assets: Noto (CC BY 4.0, already half-wired) vs Fluent (MIT, 3D) | ? |
 | 2.10 | WebP first (no new dependency) or Lottie (sharper at jumbo, +~60 KB JS + `.tgs` decompressor) | ? |
 | 2.11 | Meme emoji (Pepe, CatJam, parrot) must be **user-uploaded** — bundling them is copyright infringement | D |

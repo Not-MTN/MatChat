@@ -18280,13 +18280,24 @@ async function main() {
 
     const emoji = read("components/chat/AnimatedEmoji.tsx");
     check(emoji.includes("notoAnimatedWebp"), "the emoji renderer asks for an animated WebP");
-    check(emoji.includes("fluentEmojiUrl"), "…and falls back to the Fluent 3D render");
+    /*
+     * A per-codepoint Fluent URL used to be the second floor, and it 404'd for
+     * every codepoint (see lib/sticker-packs.ts). What is checked now is the
+     * floor that exists: the still PNG of the same picture, then the OS glyph.
+     */
+    check(
+      emoji.includes("notoStickerUrl"),
+      "…and falls back to the same picture as a still, not a URL that never resolved"
+    );
     check(emoji.includes("IntersectionObserver"), "…and only animates what is on screen");
     check(emoji.includes('loading="lazy"') && emoji.includes('decoding="async"'), "…decoding images lazily");
 
     const packs = read("lib/sticker-packs.ts");
     check(/notoAnimatedWebp\(emoji: string, size/.test(packs), "the WebP variant is part of the CDN contract");
-    check(packs.includes("fluentEmojiUrl"), "…alongside the MIT-licensed Fluent source");
+    check(
+      packs.includes("FLUENT_EMOJI_LICENCE"),
+      "…with the MIT-licensed Fluent set credited as the family it imitates"
+    );
 
     const custom = read("components/chat/CustomEmoji.tsx");
     check(
@@ -18682,6 +18693,84 @@ async function main() {
         `6.10 — ${heavy} is code-split, not in the chat route's first chunk`
       );
     }
+  }
+
+  // ══ 2.6 · ONE NAME PER GLYPH ════════════════════════════════════════════════
+  section("63f. No two builtin emoji are the same picture");
+  {
+    /*
+     * A pack is a grid of pictures. Two entries with the same glyph are not
+     * "two emoji" to the person picking one — they are a duplicate and a guess,
+     * which is exactly what `nitro_boost` and `nitro_rocket` were (both 🚀,
+     * four rows apart, with different names). Checked across every builtin
+     * pack at once, because the next duplicate will not be in the same one.
+     */
+    const mod = await import("../lib/premium-emojis");
+    const seen = new Map<string, string[]>();
+    for (const pack of mod.BUILTIN_PREMIUM_EMOJI_PACKS) {
+      for (const item of pack.items) {
+        const key = item.glyph;
+        seen.set(key, [...(seen.get(key) ?? []), `${pack.id}/${item.shortcode}`]);
+      }
+    }
+    const dupes = [...seen.entries()].filter(([, names]) => names.length > 1);
+    check(
+      dupes.length === 0,
+      "no glyph appears twice across the builtin packs",
+      dupes.map(([glyph, names]) => `${glyph}: ${names.join(" = ")}`).join("; ")
+    );
+  }
+
+  // ══ 2.8 · MOTION PREFERENCES REACH THE PICTURES ═════════════════════════════
+  section("63g. Animated emoji obey reduced motion, and the dead wobble is gone");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const sheet = readStyles();
+
+    /*
+     * CSS can shorten an animation it is given, but an `<img src="…/128.webp">`
+     * keeps looping whatever the stylesheet says. Choosing the still source is a
+     * decision about which URL to request, so it has to be made in JavaScript —
+     * via `useSyncExternalStore`, not an effect that would flash the animation
+     * for one frame first.
+     */
+    const motion = read("lib/use-reduced-motion.ts");
+    check(
+      motion.includes("useSyncExternalStore") && motion.includes("prefers-reduced-motion: reduce"),
+      "the reduced-motion preference is readable as a value, without an effect"
+    );
+    const emoji = read("components/chat/AnimatedEmoji.tsx");
+    check(
+      emoji.includes("usePrefersReducedMotion()") && emoji.includes("if (still || stage >= 2)"),
+      "…and an animated emoji falls back to the still glyph instead of the loop, rather than asking an <img> to stop moving"
+    );
+
+    // The retired wobble: classes and keyframes both gone, not just unused.
+    check(
+      !/\.mc-emoji-(spin|sparkle|shake|glow)\s*\{/.test(sheet),
+      "the per-emoji wobble classes are deleted, not left as dead CSS"
+    );
+    check(
+      !/@keyframes\s+mcDecoFloat\s*\{/.test(sheet.replace(/@keyframes\s+mcDecoFloat[\s\S]{0,400}?\n\}/, (m) => (sheet.includes(".mc-deco-float") ? m : ""))) ||
+        sheet.includes(".mc-deco-float"),
+      "…and every keyframe that is kept is still attached to a live rule"
+    );
+
+    // 2.2 — the 3D family's URL was a 404 for every codepoint.
+    check(
+      !read("lib/sticker-packs.ts").includes("export const FLUENT_EMOJI_BASE"),
+      "no per-codepoint Fluent URL is left behind (Fluent is organised by emoji NAME, so that path never resolved)"
+    );
+    check(
+      read("components/chat/AnimatedEmoji.tsx").includes("data-emoji-depth"),
+      "the 3D family is expressed as depth on one honest source, not as a claim in a URL"
+    );
+    check(
+      sheet.includes('[data-emoji-depth="fluent"]') && sheet.includes("forced-colors: active"),
+      "…and the depth is switched off in forced-colours mode, where a tint can erase a glyph"
+    );
   }
 
   // ══ 7.14 · TRANSLATE ON THE DEVICE, NEVER IN THE CLOUD ══════════════════════

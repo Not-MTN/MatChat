@@ -80,33 +80,32 @@ export const INLINE_EMOJI_WEBP = 128;
 export const JUMBO_EMOJI_WEBP = 512;
 
 /*
- * ── Microsoft Fluent Emoji ───────────────────────────────────────────────────
- * The "Telegram Premium 3D" look, and legally usable: Microsoft publishes the
- * set under the MIT licence (github.com/microsoft/fluentui-emoji), including the
- * glossy 3D renders. Nothing here is scraped from Telegram or Discord — those
- * assets are licensed artwork and would also break the moment a CDN URL moved.
+ * ── The 3D family ──────────────────────────────────────────────────────────
+ * "Telegram Premium 3D" is the glossy, rounded, softly-lit render — and the set
+ * that looks like that and is legally usable is Microsoft's Fluent Emoji
+ * (MIT, github.com/microsoft/fluentui-emoji). Nothing here is scraped from
+ * Telegram or Discord: that is licensed artwork, and a CDN path we do not own.
  *
- * Fluent's animated set is distributed as APNG/WebP by the community
- * re-packagings; the stable, citable origin is the Microsoft repository itself,
- * which is served through jsDelivr. The URL is built from the codepoint exactly
- * like Noto's, so one resolver covers both families.
+ * ── WHY THERE IS NO PER-EMOJI FLUENT URL ────────────────────────────────────
+ * There used to be one, built as `…/assets/<codepoint>/3D/<codepoint>_3d.png`.
+ * It never resolved: Fluent's repository is organised by the emoji's NAME
+ * (`assets/Fire/3D/fire_3d.png`), not by codepoint, so every request 404'd and
+ * every "fluent" item silently fell through to the Noto animation. The result
+ * was a pack labelled 3D that was not 3D, which is worse than a pack that never
+ * claimed it — the label was the only thing that lied.
+ *
+ * Fluent's own `metadata.json` is the map from codepoint to folder name, and it
+ * is ~1 MB; shipping it to draw one inline emoji is not a trade this app should
+ * make. So the third floor is one call: the same animation, asked of Google's
+ * set, and the iOS-like depth comes from the CSS the renderer already applies
+ * (a soft contact shadow, a touch of saturation). Honest, one request, and the
+ * same picture on every platform.
  */
-export const FLUENT_EMOJI_BASE =
-  "https://cdn.jsdelivr.net/gh/microsoft/fluentui-emoji@main/assets";
+export const FLUENT_EMOJI_LICENCE = "MIT — github.com/microsoft/fluentui-emoji";
 
-/**
- * A 3D Fluent emoji, by codepoint, as a static PNG.
- *
- * Fluent ships per-emoji folders with a human name and a style subfolder, so a
- * lookup by codepoint needs the metadata map; rather than ship a 1,500-entry
- * table to the client, this resolves through the *codepoint* folder layout used
- * by the maintained mirror, which keeps the same `1f525` form as Noto. If a
- * code is missing the request 404s, `AnimatedEmoji` falls back to the Noto
- * animation, and a runtime with no network at all falls back to the system
- * glyph — three floors, none of which is a broken image.
- */
-export function fluentEmojiUrl(emoji: string): string {
-  return `${FLUENT_EMOJI_BASE}/${notoCode(emoji)}/3D/${notoCode(emoji)}_3d.png`;
+/** The preferred source for a premium-pack item: the animated WebP. */
+export function premiumEmojiUrl(emoji: string, size: number = INLINE_EMOJI_WEBP): string {
+  return notoAnimatedWebp(emoji, size);
 }
 
 function sticker(emoji: string, label: string): Sticker {

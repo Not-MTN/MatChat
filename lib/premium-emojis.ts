@@ -121,7 +121,10 @@ export const BUILTIN_PREMIUM_EMOJI_PACKS: readonly CustomEmojiPackDef[] = [
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_mindblown", "🤯", "Mind Blown", "shake"),
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_sparkles", "✨", "Hyper Sparkles", "sparkle"),
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_heart_fire", "❤️‍🔥", "Blazing Heart", "glow"),
-      builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_rocket", "🚀", "Boost Rocket", "float"),
+      // 2.6 — this used to be a second 🚀, four rows under `nitro_boost`, so
+      // the grid showed the same glyph twice with two names and "pick the
+      // rocket" was a coin toss. A booster is an aura, not another launch.
+      builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_rocket", "🛸", "Boost Aura", "glow"),
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_bolt", "⚡", "Volt Zap", "glow"),
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_skull", "💀", "Animated Skull", "shake"),
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_eyes", "👀", "Side Eyes", "float"),

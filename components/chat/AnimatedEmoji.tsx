@@ -1,6 +1,7 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
-import { fluentEmojiUrl, notoAnimatedWebp, JUMBO_EMOJI_WEBP } from "@/lib/sticker-packs";
+import { notoAnimatedWebp, notoStickerUrl, JUMBO_EMOJI_WEBP } from "@/lib/sticker-packs";
+import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
 /**
  * A real animated emoji.
@@ -80,13 +81,26 @@ export function AnimatedEmoji({
     return () => io.disconnect();
   }, []);
 
-  const sources =
-    variant === "fluent"
-      ? [fluentEmojiUrl(emoji), notoAnimatedWebp(emoji, src)]
-      : [notoAnimatedWebp(emoji, src), fluentEmojiUrl(emoji)];
+  /*
+   * Three floors, and every one of them exists: the animated WebP, the GIF at
+   * the same path (a handful of old single-glyph codepoints ship only one), and
+   * the system glyph the OS already has. `variant` no longer changes the SOURCE
+   * — there is one honest 3D-ish family and a per-codepoint Fluent URL that
+   * silently 404'd was removed — it changes the CSS depth applied below.
+   */
+  // Reduced motion: ask for the still frame instead of the animation.
+  const still = usePrefersReducedMotion();
+  const sources = [notoAnimatedWebp(emoji, src), notoStickerUrl(emoji)];
 
-  // Stage 2 = every network option failed: draw the glyph the OS already has.
-  if (stage >= 2) {
+  /*
+   * Reduced motion, or every network option failed: draw the glyph the OS
+   * already has. For the preference this is the RIGHT still — not a guess at a
+   * PNG path the CDN may not publish (it publishes 512.gif, 512.webp and a
+   * Lottie file; a second-size still is not part of the contract), and not an
+   * animated WebP asked to please stop moving, which nothing can do to an <img>.
+   * The glyph is a real still, needs no request, and costs nothing.
+   */
+  if (still || stage >= 2) {
     return (
       <span
         ref={ref}
@@ -104,7 +118,8 @@ export function AnimatedEmoji({
   return (
     <span
       ref={ref}
-      className={`inline-flex select-none items-center justify-center align-text-bottom ${className}`}
+      data-emoji-depth={variant}
+      className={`mc-emoji-depth inline-flex select-none items-center justify-center align-text-bottom ${className}`}
       style={{ width: size, height: size }}
     >
       {visible ? (

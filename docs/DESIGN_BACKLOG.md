@@ -27,7 +27,7 @@ is no "later" bucket; the waves in §11 are order, not deferral.
 | **?** | **Needs a decision from the owner** before work starts. |
 | **✕** | **Dropped** — deliberately removed, usually as clutter. Kept here so it is not re-proposed. |
 
-Nothing here has been coded. The only change in the repo so far is this document.
+Status in each row describes the current implementation; historical descriptions and wave logs are context, not a substitute for the row status.
 
 ---
 
@@ -97,8 +97,8 @@ URL; the only real animation lives in the Stickers tab.
 | 2.6 | Fix duplicate glyphs (`nitro_boost` and `nitro_rocket` were both 🚀) — now 🚀 and 🛸, and a gate check refuses any repeated glyph across the builtin packs (**done**) | **done** |
 | 2.7 | Remove the fake-brand badges ("NITRO FREE", "TG PREMIUM FREE") | **done** |
 | 2.8 | Reduced-motion → still glyph (`usePrefersReducedMotion`, so the still is chosen instead of asking an `<img>` to stop), off-screen emoji still gated by `IntersectionObserver` (**done**) | **done** |
-| 2.9 | Which assets: Noto (CC BY 4.0, already half-wired) vs Fluent (MIT, 3D) | ? |
-| 2.10 | WebP first (no new dependency) or Lottie (sharper at jumbo, +~60 KB JS + `.tgs` decompressor) | ? |
+| 2.9 | Noto for reactions and Fluent 3D for packs; Fluent assets remain to be integrated (2.2) | **decided** |
+| 2.10 | Animated WebP, without Lottie or a `.tgs` decompressor | **decided** |
 | 2.11 | Meme emoji (Pepe, CatJam, parrot) must be **user-uploaded** — bundling them is copyright infringement | D |
 
 ---
@@ -120,7 +120,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 3.5 | Replace 130 raw `shadow-lg/xl/2xl` with the four existing `--mc-shadow-*` tokens | **done** |
 | 3.6 | A visible focus ring on every interactive element | **done** |
 | 3.7 | `transition-all` → `transition-colors`/`transition-transform` — 0 left in components/app/lib (**done**) | **done** |
-| 3.8 | Design-token cleanup (touches many files) vs per-screen polish only | ? |
+| 3.8 | Full cross-file design-token cleanup: core radius, type, shadow and focus work shipped; remaining surface migration/audit is open | **partial** |
 
 ---
 
@@ -183,7 +183,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 ### Auth
 | # | Item | Status |
 |---|---|---|
-| 4.33 | Login/register share the field kit and focus ring, reserve form-error space and use a responsive split layout; recovery forms still need consolidation | **partial** |
+| 4.33 | Login/register and recovery forms share the field kit and reserve form-message space; responsive split layout shipped. Inline field-specific errors still need work | **partial** |
 
 ### Profile
 | # | Item | Status |
@@ -269,7 +269,7 @@ Ranked by likely impact.
 | 6.11 | `useDeferredValue` for every search field, `startTransition` for the two surface switches (picker tabs, settings rail) — and deliberately NOT on message rendering (**done**) | **done** |
 | 6.12 | React Compiler trial: opt-in production build succeeds; results and limits documented in `docs/REACT_COMPILER_TRIAL.md`. Default remains off pending runtime profiling | **done** |
 | 6.13 | **Dev-only perf HUD** — `components/dev/PerfHud.tsx`, FPS + long tasks + in-flight requests, compiled out of production and gated behind `?perf=1` (**done**) | **done**
-| 6.14 | `/api/events` — is the stream actually live in production, or is polling intended? | ? |
+| 6.14 | `/api/events` is the intended real-time transport, with polling as repair/fallback; deployed streaming still needs verification | **partial** |
 
 ---
 
@@ -304,7 +304,7 @@ Ranked by likely impact.
 | 8.4 | Add `jsx-a11y` lint rules so new code cannot regress — hard rules error, interaction rules on a pinned 61-warning budget (`eslint --max-warnings 61`) (**done**) | **done** |
 | 8.5 | Day-mode core text, accent, status and danger tokens now have automated AA contrast checks on common surfaces; remaining custom colours and images need a screen-level audit | **partial** |
 | 8.6 | The "Text size" preference now scales more than message bodies — `--mc-text-xs` / `-sm` are ratios of `--mc-text-size` with a clamped ceiling, plus `mc-label` / `mc-meta` for adoption (**done**) | **done**
-| 8.7 | Is the Persian audience the priority (it would move 8.1 to the top of the queue)? | ? |
+| 8.7 | English first, Persian second; Persian copy review remains (8.2) | **decided** |
 
 ---
 
@@ -329,7 +329,7 @@ Ranked by likely impact.
 | 2 | Inter + Vazirmatn self-hosted; radius scale collapsed to sm/md/full; type ramp; four shadow tokens as utilities; one global focus ring; skeleton and sheet animations; themed day-mode scrollbars |
 | 2 | `Button` / `IconButton` / `Field` / `TextInput` / `Textarea` / `Select` / `Toggle` / `SettingRow` / `Segmented` / `Skeleton` / `EmptyState` / `Progress` / `Sheet` / `SheetHeader` |
 | 2 | `app/error.tsx`, `app/not-found.tsx`, `app/global-error.tsx` — the app had none of the three |
-| 3 | Real animated emoji: Noto animated WebP, Fluent 3D fallback, system glyph floor; in-view only; jumbo 72/56/44 px; animated emoji status; hand-drawn pack SVG and its six wobble classes retired |
+| 3 | Real animated emoji: Noto animated WebP/GIF and system glyph fallback (Fluent 3D assets remain open); in-view only; jumbo 72/56/44 px; animated emoji status; hand-drawn pack SVG and its six wobble classes retired |
 | 3 | Fake "NITRO FREE" / sticker badges deleted |
 | 3 | 37 images lazy + async-decode; timed-media countdown 4 Hz → 1 Hz; Estates ambient motion collapsed to one opacity breath (and a cascade-breaking brace fixed) |
 | 3 | Real-time first: stream is the update path, poll demoted to a 20s/30s repair pass (fast intervals only while disconnected) |
@@ -367,27 +367,14 @@ blocks work. Two things are **verification**, not decisions:
 
 ---
 
-## 10b. What "finish them all" still needs (read this first)
+## 10b. Remaining work
 
-Waves 1-3 are shipped and green. The remaining items are **not** a matter of more
-hours in this session — three of them need infrastructure or a browser that this
-sandbox does not have, and two need a decision from you. Nothing below is
-forgotten; it is sequenced.
-
-| Item | Why it is not done yet |
-|---|---|
-| **6.5 thumbnails / blurhash** | Needs an image pipeline at upload (sharp is already bundled for the Next optimizer). Server-side work, not a component change — and it must not run in the request path of a 200 MB video upload. |
-| **6.3 blur budget**, 4.5 composer, 4.10 separators, 4.26 settings route, 4.34 profile everywhere, 5.5 call screens, 5.3 activity, a Files tab for search | Each is a screen-scale redesign. They are the next waves; doing them all in one commit is how a regression ships. |
-| **5.2 offline cache** | Needs a service-worker caching strategy *and* a conflict story for queued sends. Its own project (the SW docblock says as much). |
-| **2.2 / 2.3 / 2.4 Fluent packs, upload-your-own, GIF→emoji** | The renderer and the URL contract are in place; the upload path needs a moderation decision for user-supplied art (5.11's report flow is the natural hook) and a size cap in `lib/constants.ts`. |
-| **5.10 analytics** | Self-hosted counters are a new table + a write path on hot routes. Cheap, but it is a schema decision, not a styling one. |
-| **8.3 a11y sweep** | ~500 unnamed buttons. Mechanical but file-by-file; `jsx-a11y` lint should land first so the number stops growing. |
-| **Persian copy pass (8.2)** | Needs a native review of the dictionary, not a translation pass from me. |
-
-**What I could not verify:** no browser binary exists in this sandbox, so every
-claim about *how it looks* is a code-level claim plus a passing gate — not a
-screenshot. The two things worth a human eye first: the ✕ on the player bar, and
-a jumbo emoji message (which now animates and is the largest visible change).
+The individual rows above are the source of truth. Earlier wave notes and original
+findings are historical; all remaining rows are in scope and prior decisions are
+settled. In particular, offline cache/queued sends, Fluent packs, media pipeline,
+settings route, accessibility audit and the other partial/open rows still need
+implementation or verification. Deployed stream behavior and visual appearance
+need validation in a real deployment/browser, not an assumption from static checks.
 
 ## 11. Suggested order (waves)
 
@@ -401,4 +388,4 @@ a jumbo emoji message (which now animates and is the largest visible change).
 | **5** | 5.3 activity, 5.7 search, 5.8 ⌘K, 4.26 settings route | completeness |
 | **6** | 6.1 event-stream transport, 5.2 offline cache | architecture, own project |
 
-Wave 1 is the only one that should start before the open questions are answered.
+All original questions have been answered; the waves are ordering, not deferral.

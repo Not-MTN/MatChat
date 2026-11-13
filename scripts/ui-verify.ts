@@ -18976,6 +18976,9 @@ async function main() {
     const field = fs.readFileSync(join(root, "components/auth/AuthField.tsx"), "utf8");
     const login = fs.readFileSync(join(root, "app/(auth)/login/page.tsx"), "utf8");
     const register = fs.readFileSync(join(root, "app/(auth)/register/page.tsx"), "utf8");
+    const recovery = fs.readFileSync(join(root, "components/auth/RecoveryForms.tsx"), "utf8");
+    check((recovery.match(/<Field label=/g) ?? []).length === 5 && !recovery.includes("mc-input"), "recovery inputs use the shared field kit and implicit labels");
+    check((recovery.match(/className="min-h-10"><FormMessage/g) ?? []).length === 2, "recovery forms reserve space for status messages");
     check(shell.includes("lg:grid-cols-[1fr_440px]"), "auth shell uses a responsive split layout");
     check(field.includes("<Field label={label} htmlFor={id}>") && field.includes("inputClass"), "auth controls use the shared field kit");
     check(login.includes('className="min-h-10" aria-live="polite"') && register.includes('className="min-h-10" aria-live="polite"'), "login and registration reserve a live error region");

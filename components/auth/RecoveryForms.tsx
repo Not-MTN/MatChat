@@ -3,6 +3,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
+import { Field, inputClass } from "@/components/ui/Field";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -106,6 +107,7 @@ function useFlow() {
 }
 
 export function ForgotPasswordForm() {
+  const translateStaticLabel = usePersianText();
   const [email, setEmail] = useState("");
   const [method, setMethod] = useState<"email" | "telegram" | "bale">("email");
   const { phase, message, setPhase, setMessage, run } = useFlow();
@@ -132,10 +134,9 @@ export function ForgotPasswordForm() {
 
   return (
     <form method="post" onSubmit={onSubmit} className="mt-6 space-y-4" data-flow="forgot-password">
-      <FormMessage phase={phase} message={message} />
+      <div className="min-h-10"><FormMessage phase={phase} message={message} /></div>
 
-      <label className="block">
-        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Email"} /></span>
+      <Field label={translateStaticLabel("Email")}>
         <input
           type="email"
           name="email"
@@ -144,23 +145,22 @@ export function ForgotPasswordForm() {
           required
           autoComplete="email"
           autoFocus
-          className="mc-input"
+          className={inputClass}
           placeholder="you@example.com"
         />
-      </label>
+      </Field>
 
-      <label className="block">
-        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Recovery method"} /></span>
+      <Field label={translateStaticLabel("Recovery method")}>
         <select
           value={method}
           onChange={(e) => setMethod(e.target.value as "email" | "telegram" | "bale")}
-          className="mc-input"
+          className={inputClass}
         >
           <option value="email">Email</option>
           <option value="telegram">Telegram bot</option>
           <option value="bale">Bale bot</option>
         </select>
-      </label>
+      </Field>
 
       <SubmitButton
         phase={phase}
@@ -225,11 +225,10 @@ export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
 
   return (
     <form method="post" onSubmit={onSubmit} className="mt-6 space-y-4" data-flow="reset-password">
-      <FormMessage phase={phase} message={message} />
+      <div className="min-h-10"><FormMessage phase={phase} message={message} /></div>
 
       {(!token || phase === "failed") && (
-        <label className="block">
-          <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Reset code"} /></span>
+        <Field label={translateStaticLabel("Reset code")}>
           <input
             type="text"
             value={token}
@@ -238,14 +237,13 @@ export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
             autoComplete="one-time-code"
             autoCapitalize="none"
             spellCheck={false}
-            className="mc-input font-mono"
+            className={`${inputClass} font-mono`}
             placeholder="Paste the code from your email or recovery bot"
           />
-        </label>
+        </Field>
       )}
 
-      <label className="block">
-        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"New password"} /></span>
+      <Field label={translateStaticLabel("New password")}>
         <input
           type="password"
           value={password}
@@ -253,22 +251,21 @@ export function ResetPasswordForm({ initialToken }: { initialToken: string }) {
           required
           minLength={PASSWORD_MIN_LENGTH}
           autoComplete="new-password"
-          className="mc-input"
+          className={inputClass}
           placeholder={translateStaticLabel("At least 8 characters")}
         />
-      </label>
+      </Field>
 
-      <label className="block">
-        <span className="mb-1.5 block text-[13px] font-medium text-mist"><PersianText text={"Repeat it"} /></span>
+      <Field label={translateStaticLabel("Repeat it")}>
         <input
           type="password"
           value={confirm}
           onChange={(e) => setConfirm(e.target.value)}
           required
           autoComplete="new-password"
-          className="mc-input"
+          className={inputClass}
         />
-      </label>
+      </Field>
 
       {(tooShort || mismatch) && (
         <p className="text-[13px] text-danger">

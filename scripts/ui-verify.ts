@@ -8414,7 +8414,10 @@ async function main() {
       "…under whichever surface's bar is showing, and under the notch above it"
     );
     check(
-      /<div\s+className="pointer-events-none fixed inset-x-0 top-0/.test(bridge),
+      // The offset wrapper may now carry a transition class (it slides out of
+      // the way on scroll-down), so the anchor is the wrapper's own identity,
+      // not the exact class string.
+      /fixed inset-x-0 top-0[^"]*"\s+data-mini-player-dock|data-mini-player-dock/.test(bridge),
       "…and the height it publishes is the bar's own, not the bar plus that offset"
     );
 

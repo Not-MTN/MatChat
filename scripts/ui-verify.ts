@@ -18836,6 +18836,200 @@ async function main() {
     );
   }
 
+  // ══ 5.5 · CALL SCREENS ══════════════════════════════════════════════════════
+  /*
+   * What used to exist: a toast in the corner when someone rang, and — when you
+   * hung up — a panel that simply vanished. The ringing screen is now a screen,
+   * the call surface says how the connection actually is, and a finished call
+   * leaves one line behind instead of nothing.
+   *
+   * A real call cannot be placed in a test environment (no microphone, no
+   * RTCPeerConnection), so the state machine is exercised directly: the module
+   * store is the same one the app reads, `leaveGroupVoiceRoom` is the same call
+   * both End buttons make.
+   */
+  section("63p. A call you can answer, and one you can see the end of");
+  {
+    const { IncomingCallBanner } = await import("../components/groups/GroupVoiceLounge");
+    const rtc = await import("../lib/voice-room-rtc");
+
+    // ── the ringing screen ──────────────────────────────────────────────────
+    const inc = await render(
+      el(IncomingCallBanner, { currentUserId: "u-callee", onAcceptOpenChat: () => {} })
+    );
+    check(
+      inc.host.querySelector("[data-incoming-call]") === null,
+      "nothing rings when nothing is ringing"
+    );
+
+    rtc.__setVoiceStateForTest({
+      incomingCall: {
+        chatId: "c1",
+        callerId: "u-caller",
+        callerName: "Nadia",
+        callerImage: null,
+        withVideo: true,
+        receivedAt: Date.now(),
+      },
+    });
+    await act(async () => {
+      await flush();
+    });
+    const ringHost = inc.host.querySelector("[data-incoming-call]");
+    check(
+      ringHost?.getAttribute("role") === "dialog" && ringHost?.getAttribute("aria-modal") === "true",
+      "a ringing call takes the screen and says it is modal, rather than sliding into a corner"
+    );
+    const buttons = [...inc.host.querySelectorAll("button")];
+    const byLabel = (name: string) => buttons.find((b) => b.getAttribute("aria-label") === name);
+    check(
+      !!byLabel("Decline call") && !!byLabel("Accept audio") && !!byLabel("Accept with video"),
+      "three decisions, each named: decline, answer by voice, answer with video"
+    );
+    check(
+      (inc.host.textContent ?? "").includes("Nadia") && (inc.host.textContent ?? "").includes("Video"),
+      "the caller's name and the kind of call are the largest things on it"
+    );
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await flush();
+    });
+    check(
+      inc.host.querySelector("[data-incoming-call]") === null,
+      "Escape declines — the one notification in the app you can refuse without aiming"
+    );
+
+    await act(async () => {
+      inc.root.unmount();
+      inc.host.remove();
+    });
+
+    // ── the call surface says how the connection is ─────────────────────────
+    rtc.__setVoiceStateForTest({
+      activeChatId: "c1",
+      status: "connected",
+      connectedAt: Date.now() - 65_000,
+      participants: [
+        { userId: "u-me", username: "me", name: "Me", displayName: null, image: null, avatarDecoration: null, muted: false, deafened: false, screenSharing: false, djMode: false, joinedAt: "" },
+        { userId: "u-them", username: "them", name: "Them", displayName: null, image: null, avatarDecoration: null, muted: false, deafened: false, screenSharing: false, djMode: false, joinedAt: "" },
+      ],
+      peerStatuses: { "u-them": "connected" } as Record<string, "connected">,
+    });
+    const { GroupVoiceLounge } = await import("../components/groups/GroupVoiceLounge");
+    // The statically imported pair, not a second copy from a dynamic import:
+    // two module instances mean two contexts, and the provider would find none.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const live = await render(
+      el(
+        QueryClientProvider,
+        { client },
+        el(GroupVoiceLounge, { chatId: "c1", groupName: "Nadia", isDirect: true, currentUserId: "u-me", expanded: true, onClosePanel: () => {} })
+      )
+    );
+    const good = live.host.querySelector("[data-call-quality]");
+    check(
+      good?.getAttribute("data-call-quality") === "good" && !!good?.getAttribute("aria-label"),
+      "with every peer connected the dot is green and says so in words"
+    );
+
+    rtc.__setVoiceStateForTest({
+      peerStatuses: { "u-them": "nat_blocked" } as Record<string, "nat_blocked">,
+    });
+    await act(async () => {
+      await flush();
+    });
+    const bad = live.host.querySelector("[data-call-quality]");
+    check(
+      bad?.getAttribute("data-call-quality") === "bad",
+      "…and when someone's NAT punched through to nothing it turns red — a green dot beside silence is a lie"
+    );
+
+    // ── hanging up leaves a fact behind ─────────────────────────────────────
+    // `selfUserId` is set by joining, which a test cannot do; the roster is
+    // narrowed to the person on the other end so the count means what it says.
+    rtc.__setVoiceStateForTest({
+      participants: [
+        { userId: "u-them", username: "them", name: "Them", displayName: null, image: null, avatarDecoration: null, muted: false, deafened: false, screenSharing: false, djMode: false, joinedAt: "" },
+      ],
+    });
+    await act(async () => {
+      await rtc.leaveGroupVoiceRoom();
+      await flush();
+    });
+    await act(async () => {
+      live.root.unmount();
+      live.host.remove();
+    });
+
+    /*
+     * The summary is read through the panel that draws it, not through the
+     * store: `useVoiceRoomState` is a hook and this is not a component.
+     */
+    const after = await render(
+      el(
+        QueryClientProvider,
+        { client },
+        el(GroupVoiceLounge, { chatId: "c1", groupName: "Nadia", isDirect: true, currentUserId: "u-me", expanded: true, onClosePanel: () => {} })
+      )
+    );
+    const ended = after.host.querySelector("[data-call-summary]") as HTMLElement | null;
+    const endedText = ended?.textContent ?? "";
+    check(
+      !!ended && endedText.includes("Call ended") && endedText.includes("1 other person"),
+      "hanging up leaves one line behind: how long, with how many people",
+      endedText
+    );
+    check(
+      endedText.includes("1 connection never came through"),
+      "…including the part nobody wants to say out loud"
+    );
+    check(
+      (after.host.querySelector("[data-call-summary]") as HTMLElement)?.getAttribute("role") === "status",
+      "…and it is announced, because the call went silent without warning"
+    );
+
+    await act(async () => {
+      ([...after.host.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Dismiss") as HTMLButtonElement | undefined)?.click();
+      await flush();
+    });
+    check(
+      after.host.querySelector("[data-call-summary]") === null,
+      "dismissing puts the panel back to normal"
+    );
+    await act(async () => {
+      after.root.unmount();
+      after.host.remove();
+    });
+
+    // ── the first call in a session has nothing to summarize ────────────────
+    rtc.__resetVoiceStateForTest();
+    await act(async () => {
+      await rtc.leaveGroupVoiceRoom();
+      await flush();
+    });
+    const quiet = await render(
+      el(
+        QueryClientProvider,
+        { client },
+        el(GroupVoiceLounge, { chatId: "c1", groupName: "Nadia", isDirect: true, currentUserId: "u-me", expanded: true, onClosePanel: () => {} })
+      )
+    );
+    check(
+      quiet.host.querySelector("[data-call-summary]") === null,
+      "leaving a call that never connected reports nothing — 0:00 and nobody is not news"
+    );
+    await act(async () => {
+      quiet.root.unmount();
+      quiet.host.remove();
+    });
+
+    const src = readFileSync(join(process.cwd(), "components/groups/GroupVoiceLounge.tsx"), "utf8");
+    check(
+      !src.includes("backdrop-blur-md") && !src.includes("backdrop-blur-lg"),
+      "no call surface asks for a gaussian the blur budget forbids"
+    );
+  }
+
   // ══ 4.28 · ONE FORM KIT ═════════════════════════════════════════════════════
   /*
    * Settings and the profile editor each grew their own label-over-input, their

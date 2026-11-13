@@ -51,8 +51,31 @@ export type IncomingCallAlert = {
   receivedAt: number;
 };
 
+/**
+ * What a call leaves behind once it is over.
+ *
+ * Hanging up used to empty the state and draw nothing: the panel snapped back
+ * to its "Voice Call" button and the only evidence the call had happened was
+ * that some minutes were gone. A call ends with a fact worth one line — how
+ * long, with how many people, and roughly how it went.
+ */
+export type CallSummary = {
+  chatId: string;
+  /** Wall-clock time in the room, not time spent trying to get in. */
+  durationMs: number;
+  endedAt: number;
+  reason: "left" | "connection-failed";
+  /** People who were in the room besides you. */
+  others: number;
+  /** Peers whose connection never established, by the end. */
+  unreachable: number;
+  screenShared: boolean;
+};
+
 export type VoiceRoomClientState = {
   activeChatId: string | null;
+  /** The last call in this session, until dismissed or a new one starts. */
+  lastCall: CallSummary | null;
   status: "idle" | "joining" | "connected" | "error";
   error: string | null;
   muted: boolean;
@@ -76,6 +99,7 @@ export type VoiceRoomClientState = {
 
 const EMPTY_VOICE_STATE: VoiceRoomClientState = {
   activeChatId: null,
+  lastCall: null,
   status: "idle",
   error: null,
   muted: false,
@@ -794,6 +818,9 @@ export async function joinGroupVoiceRoom(
   selfUserId = currentUserId;
   state = {
     ...EMPTY_VOICE_STATE,
+    // A call that is starting replaces the one that just ended; a summary left
+    // on screen while someone is already being rung is a stale number.
+    lastCall: null,
     activeChatId: chatId,
     status: "joining",
   };
@@ -946,11 +973,15 @@ export async function joinGroupVoiceRoom(
       err instanceof Error && err.name === "NotAllowedError"
         ? "Microphone permission was denied"
         : (err as Error)?.message || "Could not start voice lounge";
+    // Only worth summarizing if there was ever a room: a microphone the
+    // browser refused never became a call, and "0:00 · 0 people" is not news.
+    const failed = summarizeCall(state, "connection-failed");
     await cleanupVoiceResources(null);
     state = {
       ...EMPTY_VOICE_STATE,
       status: "error",
       error: message,
+      lastCall: failed,
     };
     emit();
     return false;
@@ -1377,9 +1408,34 @@ async function cleanupVoiceResources(chatIdToLeave: string | null) {
 
 export async function leaveGroupVoiceRoom(): Promise<void> {
   const prevChatId = state.activeChatId;
-  state = { ...EMPTY_VOICE_STATE };
+  const summary = summarizeCall(state, "left");
+  state = { ...EMPTY_VOICE_STATE, lastCall: summary ?? state.lastCall };
   emit();
   await cleanupVoiceResources(prevChatId);
+}
+
+/** The one line a finished call is worth. Null when nothing ever connected. */
+function summarizeCall(
+  prev: VoiceRoomClientState,
+  reason: CallSummary["reason"]
+): CallSummary | null {
+  if (!prev.activeChatId || !prev.connectedAt) return null;
+  return {
+    chatId: prev.activeChatId,
+    durationMs: Math.max(0, Date.now() - prev.connectedAt),
+    endedAt: Date.now(),
+    reason,
+    others: prev.participants.filter((p) => p.userId !== selfUserId).length,
+    unreachable: Object.values(prev.peerStatuses).filter((s) => s !== "connected").length,
+    screenShared: prev.screenSharing || !!prev.activeScreenUserId,
+  };
+}
+
+/** Close the call summary. The panel returns to its normal state; nothing else changes. */
+export function dismissCallSummary(): void {
+  if (!state.lastCall) return;
+  state = { ...state, lastCall: null };
+  emit();
 }
 
 export function toggleVoiceMute(): void {
@@ -1422,6 +1478,22 @@ function subscribe(cb: () => void): () => void {
   return () => {
     listeners.delete(cb);
   };
+}
+
+/**
+ * Test seam. A ringing screen and a call surface cannot be reached in a test
+ * environment — there is no microphone, no peer and no room to join — so the
+ * checks drive the same store the app reads. Same convention as
+ * `__setBlobSdk` and `__resetStallTimeout`: nothing in the app calls these.
+ */
+export function __setVoiceStateForTest(patch: Partial<VoiceRoomClientState>): void {
+  state = { ...state, ...patch };
+  emit();
+}
+
+export function __resetVoiceStateForTest(): void {
+  state = { ...EMPTY_VOICE_STATE };
+  emit();
 }
 
 export function useVoiceRoomState(): VoiceRoomClientState {

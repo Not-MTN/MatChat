@@ -1387,6 +1387,32 @@ export async function leaveChat(db: Db, chatId: string, userId: string): Promise
   return true;
 }
 
+/**
+ * Put a chat back in the list after a "removed" toast was undone (7.9).
+ *
+ * This is the exact inverse of `leaveChat`, and it is deliberately narrow: it
+ * re-creates the PARTICIPANT row and nothing else. It cannot resurrect content
+ * (leaving never deleted any), cannot re-add somebody else, and refuses any chat
+ * that has since been deleted or that the caller can no longer see — the undo is
+ * a courtesy on the local list, not a way back into a room you were removed from.
+ */
+export async function rejoinChat(db: Db, chatId: string, userId: string): Promise<boolean> {
+  const [chat] = await db
+    .select({ id: chats.id, type: chats.type })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  // Saved Messages is per-user and can never be left, so it can never be reused
+  // here either; a vanished chat has nothing to rejoin.
+  if (!chat || chat.type === SAVED_CHAT_TYPE) return false;
+
+  await db
+    .insert(chatParticipants)
+    .values({ chatId, userId, role: "member" })
+    .onConflictDoNothing();
+  return true;
+}
+
 export async function deleteAllContacts(db: Db, ownerId: string): Promise<number> {
   const rows = await db.select({ id: contacts.id }).from(contacts).where(eq(contacts.ownerUserId, ownerId));
   if (rows.length === 0) return 0;

@@ -285,7 +285,7 @@ Ranked by likely impact.
 | 7.6 | Install prompt: real `beforeinstallprompt` where it exists, Share → Add to Home Screen copy on iOS, dismissal remembered permanently (**partial** — splash screens and per-section `theme-color` still open) | **partial** |
 | 7.7 | OS **share target** in the manifest so "Share → MatChat" works on Android | AI |
 | 7.8 | Unread count in `document.title` — already implemented in `lib/use-notifications` (**done**) | **done** |
-| 7.9 | Undo toasts for every destructive action instead of confirmation modals | AI |
+| 7.9 | Undo toasts instead of confirmation modals — remove chat (`POST /api/chats/[id]/restore` + `rejoinChat`), leave group and unsubscribe from channel all act at once and offer Undo (**done**) | **done** |
 | 7.10 | **DND / Focus mode** — one toggle and one icon; music/games focus mode hides the chat bar, `Esc` to exit | AI |
 | 7.11 | Snooze chat from long-press (1 h / tomorrow) | AI |
 | 7.12 | Copy link to message (`?chat=&m=` deep link the shell now jumps to) (**done**) | **done** |

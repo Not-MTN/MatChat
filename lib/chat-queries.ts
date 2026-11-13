@@ -2564,6 +2564,50 @@ export function useReorderPinnedChats() {
   });
 }
 
+/**
+ * The rows removed in this tab, so Undo does not have to keep them in React
+ * state: the toast outlives the component that raised it, and an entry is
+ * dropped once it has been used — a second Undo on the same chat would re-add a
+ * row the server may already have refused.
+ */
+const removedChats = new Map<string, ChatSummary>();
+
+/**
+ * Undo "remove chat" (7.9) — POST /api/chats/:id/restore.
+ *
+ * Optimistic in the opposite direction from `useLeaveChatList`: the row goes
+ * back immediately (so the toast's Undo feels instant) and is taken out again if
+ * the server refuses. The refetch on settle reconciles the real order.
+ */
+export function useRestoreChatToList() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (chatId: string) =>
+      postJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/restore`, {}),
+    onMutate: async (chatId: string) => {
+      await queryClient.cancelQueries({ queryKey: chatKeys.chats });
+      const removed = removedChats.get(chatId);
+      removedChats.delete(chatId);
+      if (!removed) return { restored: undefined };
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) => {
+        if (!prev) return prev;
+        if (prev.some((c) => c.id === chatId)) return prev;
+        return [...prev, removed].sort(compareChats);
+      });
+      return { restored: removed };
+    },
+    onError: (_err, chatId) => {
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
+        prev?.filter((c) => c.id !== chatId)
+      );
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
 /** Remove a chat from the caller's own list (DELETE /api/chats/:id). */
 export function useLeaveChatList() {
   const queryClient = useQueryClient();
@@ -2585,6 +2629,8 @@ export function useLeaveChatList() {
       const removed = queryClient
         .getQueryData<ChatSummary[]>(chatKeys.chats)
         ?.find((c) => c.id === chatId);
+      // Kept for the Undo toast, which outlives this call by a few seconds.
+      if (removed) removedChats.set(chatId, removed);
       queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
         prev?.filter((c) => c.id !== chatId)
       );

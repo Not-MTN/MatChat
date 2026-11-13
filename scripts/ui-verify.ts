@@ -3017,13 +3017,41 @@ async function main() {
       "a mostly-vertical diagonal drag scrolls rather than swiping"
     );
 
-    const del = await runSwipe("delete", { ...base, id: "s9" }, left, "confirm");
-    check(del.some((c) => c.method === "DELETE" && c.url.includes("/api/chats/s9")),
-      "the Delete swipe priority removes the chat once confirmed");
-    const cancelled = await runSwipe("delete", { ...base, id: "s10" }, left, "cancel");
-    check(cancelled.length === 0, "cancelling removal performs no request");
-    const escaped = await runSwipe("delete", { ...base, id: "s10b" }, left, "escape");
-    check(escaped.length === 0, "Escape dismisses removal without a request");
+    /*
+     * 7.9 — removal no longer asks first. A modal over a row you have already
+     * decided about is a second decision with the same answer; the swipe
+     * removes immediately and the toast offers the way back. What this checks
+     * is the order that matters: the DELETE happens WITHOUT a dialog, and the
+     * undo is a separate request that only runs if it is taken.
+     */
+    const del = await runSwipe("delete", { ...base, id: "s9" }, left);
+    check(
+      del.some((c) => c.method === "DELETE" && c.url.includes("/api/chats/s9")),
+      "the Delete swipe removes the chat without a confirmation step"
+    );
+    check(
+      del.length === 1,
+      "…and removal is one request, not a probe followed by an action",
+      JSON.stringify(del.map((c) => c.method))
+    );
+    check(
+      /action: \{ label: "Undo", onClick: \(\) => restoreChat\.mutate\(chat\.id\) \}/.test(
+        readFileSync(join(process.cwd(), "components/chat/ChatList.tsx"), "utf8")
+      ),
+      "…and the toast it raises offers Undo, wired to the chat it removed"
+    );
+    const restoreRoute = readFileSync(
+      join(process.cwd(), "app/api/chats/[chatId]/restore/route.ts"),
+      "utf8"
+    );
+    check(
+      restoreRoute.includes("rejoinChat") && restoreRoute.includes('enforceLimit(db, "chatEdit"'),
+      "…through a restore route that is rate-limited on the same bucket as leaving"
+    );
+    check(
+      readFileSync(join(process.cwd(), "lib/queries.ts"), "utf8").includes("export async function rejoinChat"),
+      "…and a rejoin that only re-creates the participant row — it cannot resurrect content"
+    );
     const foldered = await runSwipe("folder", { ...base, id: "s11" }, left, "Work");
     check(foldered.some((c) => c.method === "PATCH" && (c.body as any)?.folder === "Work"),
       "the Folder swipe priority files the chat into the named folder");

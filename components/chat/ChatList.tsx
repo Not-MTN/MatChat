@@ -15,7 +15,12 @@ import {
   computeNameplateStyle,
 } from "@/lib/discord-profile";
 import { usePrefs } from "@/components/providers";
-import { useLeaveChatList, useReorderPinnedChats, useUpdateChatFlags } from "@/lib/chat-queries";
+import {
+  useLeaveChatList,
+  useReorderPinnedChats,
+  useRestoreChatToList,
+  useUpdateChatFlags,
+} from "@/lib/chat-queries";
 import { useChatActivityMap, activityLabel, type ActivityPerson } from "@/lib/use-typing";
 import { Popover, type RectLike } from "@/components/chat/Popover";
 import type { SwipeAction } from "@/lib/app-prefs";
@@ -120,8 +125,9 @@ export function ChatList({
   const updateFlags = useUpdateChatFlags();
   const reorderPinnedChats = useReorderPinnedChats();
   const leaveChat = useLeaveChatList();
+  const restoreChat = useRestoreChatToList();
   const [menu, setMenu] = useState<{ chat: ChatSummary; anchor: RectLike } | null>(null);
-  const [pendingAction, setPendingAction] = useState<{ chat: ChatSummary; kind: "delete" | "folder" } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{ chat: ChatSummary; kind: "folder" } | null>(null);
   const [folderName, setFolderName] = useState("");
   /** The row that opened the menu, so focus can be handed back on close. */
   const menuOpener = useRef<HTMLElement | null>(null);
@@ -162,7 +168,21 @@ export function ChatList({
         // left untouched here and on the server.
         patchChat(chat, { muted: !chat.isMuted }, chat.isMuted ? "Unmuted" : "Muted");
       } else if (action === "delete") {
-        setPendingAction({ chat, kind: "delete" });
+        /*
+         * 7.9 — remove first, ask never. A confirmation modal over a row you
+         * have already decided about is a second decision with the same answer;
+         * an Undo toast is the same safety net with none of the interruption,
+         * and it only appears after the thing it is undoing actually happened.
+         */
+        leaveChat.mutate(chat.id, {
+          onSuccess: () => {
+            toast(`Removed ${chatTitle(chat)}`, {
+              description: "It's out of your list — nothing was deleted.",
+              action: { label: "Undo", onClick: () => restoreChat.mutate(chat.id) },
+            });
+          },
+          onError: (err) => toast.error((err as Error)?.message ?? "Couldn't remove this chat"),
+        });
       } else if (action === "archive") {
         patchChat(
           chat,
@@ -174,7 +194,7 @@ export function ChatList({
         setPendingAction({ chat, kind: "folder" });
       }
     },
-    [patchChat]
+    [patchChat, leaveChat, restoreChat]
   );
 
   const commitPinnedOrder = useCallback(
@@ -290,23 +310,7 @@ export function ChatList({
 
   const actionDialog = (
     <Modal open={!!pendingAction} onClose={() => setPendingAction(null)} size="sm">
-      {pendingAction?.kind === "delete" ? (
-        <div className="space-y-4 p-5">
-          <h2 className="text-lg font-semibold text-ink"><Trans text={"Remove chat?"} /></h2>
-          <p className="text-sm text-fog"><Trans text={"Remove this chat from your list?"} /></p>
-          <div className="flex justify-end gap-2">
-            <button type="button" className="rounded-xl px-4 py-2 text-ink hover:bg-hover-2" onClick={() => setPendingAction(null)}><Trans text={"Cancel"} /></button>
-            <button type="button" className="rounded-xl bg-danger px-4 py-2 text-white" onClick={() => {
-              const id = pendingAction.chat.id;
-              setPendingAction(null);
-              leaveChat.mutate(id, {
-                onSuccess: () => toast.success("Chat removed"),
-                onError: (err) => toast.error((err as Error)?.message ?? "Couldn't remove this chat"),
-              });
-            }}><Trans text={"Remove"} /></button>
-          </div>
-        </div>
-      ) : pendingAction?.kind === "folder" ? (
+      {pendingAction?.kind === "folder" ? (
         <form className="space-y-4 p-5" onSubmit={(event) => {
           event.preventDefault();
           const folder = folderName.trim().slice(0, 40) || null;

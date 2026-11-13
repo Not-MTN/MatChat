@@ -8,6 +8,7 @@ import { describeAuthError, signUp } from "@/lib/auth-client";
 import { leaveAfterAuthChange } from "@/lib/auth-boundary";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
+import { inputClass } from "@/components/ui/Field";
 import { USERNAME_MAX, USERNAME_MIN, normalizeUsername, usernameProblem } from "@/lib/username-rules";
 
 /**
@@ -86,11 +87,9 @@ export default function RegisterPage() {
 
       {/* method="post": a submit before hydration must not put the password in the URL — see the login page. */}
       <form method="post" onSubmit={handleSubmit} aria-busy={loading} className="mt-6 space-y-4">
-        {error && (
-          <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
-            {error}
-          </div>
-        )}
+        <div className="min-h-10" aria-live="polite">
+          {error && <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">{error}</div>}
+        </div>
 
         <AuthField label="Display name">
           {(id) => (
@@ -98,7 +97,7 @@ export default function RegisterPage() {
               id={id}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="mc-input"
+              className={inputClass}
               placeholder={translateStaticLabel("e.g. Ada Lovelace")}
             />
           )}
@@ -121,7 +120,7 @@ export default function RegisterPage() {
                 autoCapitalize="none"
                 spellCheck={false}
                 aria-describedby={`${id}-hint`}
-                className="mc-input ps-7"
+                className={`${inputClass} ps-7`}
                 placeholder="yourname"
               />
               <p id={`${id}-hint`} className="mt-1 text-xs text-mist">
@@ -140,7 +139,7 @@ export default function RegisterPage() {
               onChange={(e) => setEmail(e.target.value)}
               required
               autoComplete="email"
-              className="mc-input"
+              className={inputClass}
               placeholder="you@example.com"
             />
           )}
@@ -153,7 +152,7 @@ export default function RegisterPage() {
               value={bio}
               onChange={(e) => setBio(e.target.value.slice(0, 200))}
               rows={2}
-              className="mc-textarea resize-none"
+              className={`${inputClass} resize-none`}
               placeholder={translateStaticLabel("A little about yourself…")}
             />
           )}

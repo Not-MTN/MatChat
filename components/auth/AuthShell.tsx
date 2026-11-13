@@ -22,9 +22,9 @@ export function AuthShell({
         style={{ background: "radial-gradient(circle, rgba(139,92,246,0.25), transparent 70%)" }}
       />
 
-      <div className="m-auto w-full max-w-[400px]">
+      <div className="m-auto w-full max-w-[400px] lg:grid lg:max-w-5xl lg:grid-cols-[1fr_440px] lg:items-center lg:gap-16">
         {/* Logo & branding */}
-        <div className="fade-up flex flex-col items-center">
+        <div className="fade-up flex flex-col items-center lg:items-start">
           <div className="relative">
             <div className="flex h-[72px] w-[72px] items-center justify-center rounded-[22px] bg-gradient-to-br from-accent to-accent-strong text-white shadow-lg glow-accent-xl pulse-glow">
               <svg width="36" height="36" viewBox="0 0 24 24" fill="currentColor">
@@ -40,6 +40,7 @@ export function AuthShell({
           <p className="fade-up mt-1.5 text-[15px] text-mist" style={{ animationDelay: "120ms" }}><PersianText text={"Better chats. Closer people."} /></p>
         </div>
 
+        <div className="w-full">
         {/* Form card */}
         <div
           className="fade-up mt-9 rounded-3xl border border-line bg-panel/85 p-6 shadow-modal backdrop-blur-sm sm:p-8"
@@ -63,6 +64,7 @@ export function AuthShell({
             </span>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

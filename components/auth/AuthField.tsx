@@ -1,6 +1,7 @@
 "use client";
 import { useT as useUiText } from "@/lib/i18n";
 import React, { useId, useState } from "react";
+import { Field, inputClass } from "@/components/ui/Field";
 
 /*
  * Form fields for the sign-in / sign-up screens.
@@ -35,14 +36,7 @@ export function AuthField({
   children: (id: string) => React.ReactNode;
 }) {
   const id = useId();
-  return (
-    <div>
-      <label htmlFor={id} className="mb-1.5 block text-[13px] font-medium text-mist">
-        {label}
-      </label>
-      {children(id)}
-    </div>
-  );
+  return <Field label={label} htmlFor={id}>{children(id)}</Field>;
 }
 
 /**
@@ -86,7 +80,7 @@ export function AuthPasswordInput({
         placeholder={placeholder}
         minLength={minLength}
         required
-        className="mc-input pe-11"
+        className={`${inputClass} pe-11`}
       />
       <button
         type="button"

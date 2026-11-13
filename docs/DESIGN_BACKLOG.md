@@ -183,7 +183,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 ### Auth
 | # | Item | Status |
 |---|---|---|
-| 4.33 | One field component with a real focus ring; inline error that does not shift layout; single primary CTA; poster-grade split layout | AI |
+| 4.33 | Login/register share the field kit and focus ring, reserve form-error space and use a responsive split layout; recovery forms still need consolidation | **partial** |
 
 ### Profile
 | # | Item | Status |

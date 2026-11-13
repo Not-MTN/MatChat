@@ -18968,6 +18968,19 @@ async function main() {
     );
   }
 
+  section("63zm. Auth form layout and field kit");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const shell = fs.readFileSync(join(root, "components/auth/AuthShell.tsx"), "utf8");
+    const field = fs.readFileSync(join(root, "components/auth/AuthField.tsx"), "utf8");
+    const login = fs.readFileSync(join(root, "app/(auth)/login/page.tsx"), "utf8");
+    const register = fs.readFileSync(join(root, "app/(auth)/register/page.tsx"), "utf8");
+    check(shell.includes("lg:grid-cols-[1fr_440px]"), "auth shell uses a responsive split layout");
+    check(field.includes("<Field label={label} htmlFor={id}>") && field.includes("inputClass"), "auth controls use the shared field kit");
+    check(login.includes('className="min-h-10" aria-live="polite"') && register.includes('className="min-h-10" aria-live="polite"'), "login and registration reserve a live error region");
+  }
+
   section("63zl. Window-wide file drop");
   {
     const fs = await import("node:fs");

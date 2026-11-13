@@ -62,6 +62,8 @@ export function MediaViewer({
   const dialogRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<Element | null>(null);
   const [zoomed, setZoomed] = useState(false);
+  const swipeStart = useRef<{ x: number; y: number } | null>(null);
+  const suppressSwipeClick = useRef(false);
 
   const count = items.length;
   const current = items[index];
@@ -216,7 +218,43 @@ export function MediaViewer({
       </div>
 
       {/* Stage */}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center px-2 pb-2">
+      <div
+        className="relative flex min-h-0 flex-1 items-center justify-center px-2 pb-2"
+        style={{ touchAction: zoomed ? "auto" : "pan-y pinch-zoom" }}
+        onTouchStart={(event) => {
+          const target = event.target as HTMLElement;
+          if (zoomed || event.touches.length !== 1 || target.closest("button, video")) {
+            swipeStart.current = null;
+            return;
+          }
+          const touch = event.touches[0];
+          swipeStart.current = { x: touch.clientX, y: touch.clientY };
+          suppressSwipeClick.current = false;
+        }}
+        onTouchMove={(event) => {
+          if (event.touches.length !== 1) swipeStart.current = null;
+        }}
+        onTouchCancel={() => { swipeStart.current = null; }}
+        onTouchEnd={(event) => {
+          const start = swipeStart.current;
+          swipeStart.current = null;
+          if (!start || event.changedTouches.length !== 1 || count < 2) return;
+          const touch = event.changedTouches[0];
+          const dx = touch.clientX - start.x;
+          const dy = touch.clientY - start.y;
+          if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+          suppressSwipeClick.current = true;
+          // Some browsers synthesize no click after a swipe. Do not consume the next deliberate tap.
+          window.setTimeout(() => { suppressSwipeClick.current = false; }, 500);
+          go(dx < 0 ? 1 : -1);
+        }}
+        onClickCapture={(event) => {
+          if (!suppressSwipeClick.current) return;
+          suppressSwipeClick.current = false;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+      >
         {count > 1 && (
           <button
             onClick={(e) => {

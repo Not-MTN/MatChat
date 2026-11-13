@@ -18968,6 +18968,15 @@ async function main() {
     );
   }
 
+  section("63zn. Media album touch navigation");
+  {
+    const fs = await import("node:fs");
+    const source = fs.readFileSync(join(resolve(__dirname, ".."), "components/chat/MediaViewer.tsx"), "utf8");
+    check(source.includes("Math.abs(dx) < 60") && source.includes("Math.abs(dy) * 1.5"), "album swipes require a horizontal threshold");
+    check(source.includes('target.closest("button, video")') && source.includes("event.touches.length !== 1"), "album navigation leaves controls and multi-touch gestures alone");
+    check(source.includes("suppressSwipeClick.current = true") && source.includes("onClickCapture"), "a swipe does not toggle zoom or close the viewer via its trailing click");
+  }
+
   section("63zm. Auth form layout and field kit");
   {
     const fs = await import("node:fs");

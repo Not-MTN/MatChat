@@ -1,6 +1,6 @@
 "use client";
 import type React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 /**
  * Row height in pixels for each density, matching ChatRow's own padding/avatar
@@ -144,4 +144,59 @@ export function useListWindow(
   }, [enabled, range, count, rowHeight]);
 
   return { enabled, ...window };
+}
+
+/**
+ * A re-render tick that fires once a minute, for anything that shows a *time*.
+ *
+ * "Snoozed until 09:00" is quiet until 09:00, at which point it is not — but a
+ * chat list that has been open since 08:40 would keep saying so, because nothing
+ * in it changed. Rendering `Date.now()` directly is worse than stale: it is an
+ * impure call during render, which React is entitled to repeat or skip, so the
+ * label and the icon decision could disagree within one commit.
+ *
+ * The external store is the clock, read through `useSyncExternalStore` so the
+ * server renders a stable `false` (the snapshot below is only ever read on the
+ * client) and hydration cannot mismatch. One shared one-second-free timer: it
+ * fires every minute over the minute boundary, not every second, because a
+ * "09:00" label only needs to be right to the minute.
+ */
+let clockNow = Date.now();
+const clockListeners = new Set<() => void>();
+let clockTimer: ReturnType<typeof setInterval> | null = null;
+
+function subscribeClock(listener: () => void) {
+  clockListeners.add(listener);
+  if (!clockTimer) {
+    // Re-armed against the wall clock each tick so a throttled background tab
+    // does not drift into minute-long gaps between updates.
+    clockTimer = setInterval(() => {
+      const next = Date.now();
+      if (next - clockNow < 1000) return;
+      clockNow = next;
+      for (const l of clockListeners) l();
+    }, 15000);
+  }
+  return () => {
+    clockListeners.delete(listener);
+    if (clockListeners.size === 0 && clockTimer) {
+      clearInterval(clockTimer);
+      clockTimer = null;
+    }
+  };
+}
+
+/**
+ * The current time, to roughly the minute, as a value React can see change.
+ *
+ * Returns 0 on the server and during the hydration render, so no component can
+ * render a timestamp before the browser's clock is involved; callers compare
+ * against `now || Date.now()` only when a label would otherwise be blank.
+ */
+export function useNowMinute(): number {
+  return useSyncExternalStore(
+    subscribeClock,
+    () => clockNow,
+    () => 0
+  );
 }

@@ -8376,6 +8376,139 @@ async function main() {
     check(!peerView.isPinned, "pinning a chat does not pin it for the other participant");
     await setChatPinned(db, cA, pu.id, false);
 
+    // ── 7.11 snooze: a mute with an end, and a sweep that honours the end ────
+    {
+      const { snoozeUntil, isChatQuiet } = await import("../lib/chat-format");
+      const { sweepExpiredSnoozes } = await import("../lib/jobs");
+      const base = new Date("2026-03-04T16:20:00Z");
+      const inAnHour = snoozeUntil("1h", base);
+      check(
+        inAnHour.getTime() - base.getTime() === 3_600_000,
+        "the 1h preset is exactly one hour, not 'later this evening'"
+      );
+      const tomorrow = snoozeUntil("tomorrow", base);
+      check(
+        tomorrow.getTime() > base.getTime() && tomorrow.getHours() === 9 && tomorrow.getDate() !== base.getDate(),
+        "the tomorrow preset lands at 09:00 on a later day (local, not now+24h)",
+        tomorrow.toISOString()
+      );
+      // Asking for "tomorrow" at 23:50 must not produce 09:00 today.
+      check(
+        snoozeUntil("tomorrow", new Date("2026-03-04T23:50:00")).getTime() >
+          new Date("2026-03-04T23:50:00").getTime(),
+        "the tomorrow preset never resolves into the past"
+      );
+
+      // The predicate the list, the notification path and the sweep share.
+      const future = new Date(base.getTime() + 60_000).toISOString();
+      check(
+        isChatQuiet({ isMuted: true, mutedUntil: future }, base.getTime()) &&
+          !isChatQuiet({ isMuted: true, mutedUntil: new Date(base.getTime() - 1).toISOString() }, base.getTime()) &&
+          isChatQuiet({ isMuted: true, mutedUntil: null }, base.getTime()) &&
+          !isChatQuiet({ isMuted: false, mutedUntil: future }, base.getTime()),
+        "isChatQuiet: an unexpired snooze is quiet, an expired one is not, a plain mute always is"
+      );
+
+      // A live snooze: muted on the row, with the deadline beside it.
+      const snoozeEnd = new Date(Date.now() + 60 * 60 * 1000);
+      await setChatMuted(db, cA, pu.id, true, snoozeEnd);
+      const snoozed = (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+      check(
+        snoozed.isMuted === true && snoozed.mutedUntil === snoozeEnd.toISOString(),
+        "a snooze writes is_muted *and* muted_until, and the list reports both",
+        `muted=${snoozed.isMuted} until=${snoozed.mutedUntil}`
+      );
+
+      // A plain unmute clears the deadline, so a later mute is not born snoozed.
+      await setChatMuted(db, cA, pu.id, false);
+      const cleared = (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+      check(
+        cleared.isMuted === false && cleared.mutedUntil === null,
+        "unmuting clears the snooze deadline rather than leaving it to fire later"
+      );
+
+      // A snooze already in the past is no mute at all: nothing would lift it.
+      await setChatMuted(db, cA, pu.id, true, new Date(Date.now() - 1000));
+      const stale = (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+      check(
+        stale.isMuted === false && stale.mutedUntil === null,
+        "a snooze whose instant has passed does not mute the chat"
+      );
+
+      // The sweep is the thing that actually lifts it — no client involved.
+      await setChatMuted(db, cA, pu.id, true, new Date(Date.now() + 5000));
+      const lifted = await sweepExpiredSnoozes(db, new Date(Date.now() + 60_000));
+      const afterSweep = (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+      check(
+        lifted["snoozes.lifted"] === 1 && afterSweep.isMuted === false && afterSweep.mutedUntil === null,
+        "the cleanup sweep lifts an expired snooze and clears both columns",
+        JSON.stringify(lifted)
+      );
+      // Idempotent: a second pass finds nothing, because the predicate is the work.
+      const again = await sweepExpiredSnoozes(db, new Date(Date.now() + 120_000));
+      check(again["snoozes.lifted"] === 0, "sweeping snoozes twice is a no-op the second time");
+
+      // A snooze that has not expired yet is left alone.
+      await setChatMuted(db, cA, pu.id, true, new Date(Date.now() + 6 * 60 * 60 * 1000));
+      const early = await sweepExpiredSnoozes(db, new Date());
+      const stillQuiet = (await listChatsForUser(db, pu.id)).find((c) => c.id === cA)!;
+      check(
+        early["snoozes.lifted"] === 0 && stillQuiet.isMuted === true,
+        "a snooze that has not expired survives the sweep"
+      );
+      await setChatMuted(db, cA, pu.id, false);
+    }
+
+    // ── 5.13 feature flags: DB-backed, code-owned vocabulary ─────────────────
+    {
+      const F = await import("../lib/feature-flags");
+      const listed = await F.listFeatures(db);
+      check(
+        listed.length === F.FEATURE_KEYS.length && listed.every((f) => !f.overridden),
+        "a fresh deployment reports every flag at its code default, unoverridden"
+      );
+      check(
+        listed.every((f) => typeof f.description === "string" && f.description.length > 10),
+        "every flag carries a sentence a staff member can read before flipping it"
+      );
+
+      const before = await F.isFeatureEnabled(db, "chat.link-previews");
+      check(before === F.FEATURES["chat.link-previews"].default, "an untouched flag reads its default");
+
+      const flipped = await F.setFeatureEnabled(db, "chat.link-previews", !before, null);
+      check(
+        flipped?.enabled === !before && (await F.isFeatureEnabled(db, "chat.link-previews")) === !before,
+        "flipping a flag is a row write the very next read sees"
+      );
+      const nowOverridden = (await F.listFeatures(db)).find((f) => f.key === "chat.link-previews")!;
+      check(
+        nowOverridden.overridden === true && nowOverridden.updatedAt !== null,
+        "a flag with a row reports itself as overridden, with when it changed"
+      );
+
+      // Flipping twice must update, not duplicate: the key is the primary key and
+      // the upsert is what makes the toggle idempotent.
+      await F.setFeatureEnabled(db, "chat.link-previews", before, null);
+      const back = (await F.listFeatures(db)).find((f) => f.key === "chat.link-previews")!;
+      check(back.enabled === before, "flipping a flag back restores the previous value");
+
+      // A key that is not in FEATURES is refused, not stored: the code owns the
+      // vocabulary, so a typo is an error rather than a row nothing reads.
+      check(
+        (await F.setFeatureEnabled(db, "not.a.real.flag", true, null)) === null,
+        "an unknown key is refused rather than written as a dead row"
+      );
+      check(
+        (await F.isFeatureEnabled(db, "not.a.real.flag" as never)) === false,
+        "asking about an unknown flag answers false instead of throwing"
+      );
+
+      // Clean up so a later section sees the defaults.
+      const { featureFlags } = await import("../db/schema");
+      const { eq: eqFn } = await import("drizzle-orm");
+      await db.delete(featureFlags).where(eqFn(featureFlags.key, "chat.link-previews"));
+    }
+
     // ── state independence: one flag must never clobber another ──────────────
     // Set up a chat that is pinned + muted + unread all at once.
     await createMessage(db, cA, pa.id, "unread one");
@@ -12858,7 +12991,7 @@ async function main() {
 
     // ── the capability table itself ─────────────────────────────────────────────
     check(
-      R.CAPABILITIES.length === 5 &&
+      R.CAPABILITIES.length === 6 &&
         R.ROLE_CAPS.curator.size === 3 &&
         !R.ROLE_CAPS.curator.has("staff.read") &&
         !R.ROLE_CAPS.curator.has("platform.grant"),
@@ -12867,6 +13000,12 @@ async function main() {
     check(
       R.can("admin", "staff.read") && !R.can("admin", "platform.grant"),
       "an admin reads the roster but cannot hand out roles (the ladder has a bottom)"
+    );
+    // 5.13 — flags are the emergency valve, so the rung that reads the roster can
+    // also flip them; handing out power stays with the owner.
+    check(
+      R.can("admin", "flags.write") && !R.can("curator", "flags.write") && R.can("owner", "flags.write"),
+      "an admin can flip a feature flag, a curator cannot, and the owner can"
     );
     check(
       R.CAPABILITIES.every((c) => R.can("owner", c)),

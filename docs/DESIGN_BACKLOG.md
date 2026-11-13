@@ -245,7 +245,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 5.10 | **No in-app analytics of any kind** — nothing measurable today | AI |
 | 5.11 | Admin health dashboard: error rate, live stream connections, job lag, blob usage (a `blob-usage` script already exists) | AI |
 | 5.12 | Move the moderation queue out of Settings → Privacy → Password & sessions → Moderation into the staff panel, with a badge | AI |
-| 5.13 | Feature flags, DB-backed, with a staff toggle screen | AI |
+| 5.13 | Feature flags, DB-backed, with a staff toggle screen | **done** |
 | 5.14 | `?` help sheet — built as `ShortcutsSheet` (it lists keys, and says what deliberately has no key); the inline-copy consolidation is still open | **partial** |
 
 ---
@@ -287,7 +287,7 @@ Ranked by likely impact.
 | 7.8 | Unread count in `document.title` — already implemented in `lib/use-notifications` (**done**) | **done** |
 | 7.9 | Undo toasts instead of confirmation modals — remove chat (`POST /api/chats/[id]/restore` + `rejoinChat`), leave group and unsubscribe from channel all act at once and offer Undo (**done**) | **done** |
 | 7.10 | **DND / Focus mode** — one toggle and one icon; music/games focus mode hides the chat bar, `Esc` to exit | AI |
-| 7.11 | Snooze chat from long-press (1 h / tomorrow) | AI |
+| 7.11 | Snooze chat from long-press (1 h / tomorrow) | **done** |
 | 7.12 | Copy link to message (`?chat=&m=` deep link the shell now jumps to) (**done**) | **done** |
 | 7.13 | Swipe/tap to reply with no menu at all — `SwipeReplyRow` commits the reply the instant a leftward drag passes 56 px (vertical scroll and the iOS back-swipe are never claimed), a long hold selects, and a double-click is the pointer's version of the same gesture; the trailing click and the word the double-click selected are both dropped (**done**) | **done** |
 | 7.14 | "Translate message" tap — on-device `Translator` API in `lib/on-device-translate.ts` (no request ever leaves the browser), `useMessageTranslations`, a "Translated" chip on the bubble, toggle back to the original (**done**) | **done** |

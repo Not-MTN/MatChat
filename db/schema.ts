@@ -368,6 +368,15 @@ export const chatParticipants = pgTable("chat_participants", {
   role: text("role").default("member").notNull(),
   joinedAt: timestamp("joined_at", { withTimezone: true }).defaultNow().notNull(),
   isMuted: boolean("is_muted").default(false),
+  /**
+   * Snooze (7.11): muted only until this instant.
+   *
+   * `isMuted` stays the source of truth for "is this chat quiet right now", and
+   * this column is what un-quiets it. The cleanup job clears both when the time
+   * passes, so a snooze survives a closed tab, another device and a deploy —
+   * which is the whole difference between a snooze and a timer in one component.
+   */
+  mutedUntil: timestamp("muted_until", { withTimezone: true }),
   isPinned: boolean("is_pinned").default(false),
   /**
    * The user's position for this chat inside their pinned section, 1-based.
@@ -387,6 +396,14 @@ export const chatParticipants = pgTable("chat_participants", {
   // Supports the total-unread badge, which walks every chat a user is in and
   // reads their read marker. See migration 0010.
   userReadIdx: index("chat_participants_user_read_idx").on(table.userId, table.lastReadAt),
+  // The snooze sweep (7.11) asks "which mutes have expired?" every cleanup pass.
+  // Partial, because the answer is a vanishingly small share of the table and
+  // the whole point is that scanning every participant row cannot happen once a
+  // schedule touches this. Leading column is `muted_until` so the range under
+  // `is_muted = true` is read straight from the index.
+  snoozeIdx: index("chat_participants_snooze_idx")
+    .on(table.mutedUntil)
+    .where(sql`is_muted = true and muted_until is not null`),
 }));
 
 export const messages = pgTable("messages", {
@@ -2257,6 +2274,29 @@ export const musicTimedComments = pgTable(
   })
 );
 
-
-
-
+/**
+ * Feature flags (5.13), DB-backed.
+ *
+ * ── WHY A TABLE AND NOT AN ENV VAR ──────────────────────────────────────────
+ * An env var needs a deploy to change, which means the person who notices a
+ * feature misbehaving cannot be the person who turns it off. This one is a row:
+ * a staff member with the right capability flips it, and the next read sees it.
+ *
+ * ── WHY A NULLABLE `enabledFor` INSTEAD OF A PERCENTAGE ─────────────────────
+ * A percentage rollout needs a stable per-user bucket, which needs a hash of the
+ * user id — and a hash is a promise that the same person sees the same side of
+ * the flag forever, which is easy to get subtly wrong and impossible to reason
+ * about from the toggle screen. Flags here are on or off for everybody; when
+ * per-cohort rollouts are genuinely needed they get their own design.
+ *
+ * A flag that has never been written is absent, and code must treat absent as
+ * its compiled-in default — so deleting a row is a safe way to return to default.
+ */
+export const featureFlags = pgTable("feature_flags", {
+  key: text("key").primaryKey(),
+  enabled: boolean("enabled").default(false).notNull(),
+  /** One line for the staff screen: what flipping this actually changes. */
+  description: text("description"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+});

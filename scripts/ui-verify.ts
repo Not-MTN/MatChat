@@ -3338,13 +3338,14 @@ async function main() {
     // available whether or not the chat is pinned). The assertion is on both
     // groups in order, because "the first four are the state actions" is the
     // property the keyboard user depends on, and `autoFocus` lands on item 0.
-    check(items.length === 6, `…exposing the four actions plus the export pair — ${items.length}`);
+    check(items.length === 8, `…exposing the four actions, both snoozes, and the export pair — ${items.length}`);
     check(
-      items.slice(0, 4).map((i) => i.textContent).join(",") === "Archive,Mute,Pin,Delete",
-      "…labelled for the chat's current state"
+      items.slice(0, 6).map((i) => i.textContent).join(",") ===
+        "Archive,Mute,Snooze for 1 hour,Snooze until tomorrow,Pin,Delete",
+      "…labelled for the chat's current state, with the snooze pair where 'deal with it later' belongs"
     );
     check(
-      items.slice(4).map((i) => i.textContent).join(",") === "Export chat (JSON),Export chat (text)",
+      items.slice(6).map((i) => i.textContent).join(",") === "Export chat (JSON),Export chat (text)",
       "…with the export formats as a separate group below them"
     );
     check(
@@ -3387,8 +3388,9 @@ async function main() {
       dom.window.document.querySelectorAll('[role="menuitem"]')
     ).map((i) => i.textContent);
     check(
-      flippedItems.slice(0, 4).join(",") === "Unarchive,Unmute,Unpin,Delete" &&
-        flippedItems.slice(4).join(",") === "Export chat (JSON),Export chat (text)",
+      flippedItems.slice(0, 6).join(",") ===
+        "Unarchive,Unmute,Snooze for 1 hour,Snooze until tomorrow,Unpin,Delete" &&
+        flippedItems.slice(6).join(",") === "Export chat (JSON),Export chat (text)",
       `the menu reflects current state (unarchive/unmute/unpin), and export is state-independent — ${flippedItems.join(",")}`
     );
     await act(async () => {
@@ -18901,6 +18903,49 @@ async function main() {
     check(
       list.includes('aria-label="Reply"') && list.includes("onReply"),
       "…with reply as a real button, beside react and ⋮"
+    );
+  }
+
+  // ══ 7.11 + 5.13 · SNOOZE, AND A FLAG SCREEN ═════════════════════════════════
+  section("63x. A snooze that ends by itself, and switches staff can actually throw");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const list = read("components/chat/ChatList.tsx");
+
+    // ── 7.11: two presets, in the menu, and a label that says when it ends ──
+    check(
+      list.includes("Snooze for 1 hour") && list.includes("Snooze until tomorrow"),
+      "the row menu offers both snooze presets, not just a mute toggle"
+    );
+    check(
+      list.includes("snoozedUntil") && list.includes("isChatQuiet"),
+      "…and a snooze goes through the same optimistic flag patch as mute, sharing one quiet predicate"
+    );
+    check(
+      list.includes("Snoozed until {when}") && list.includes("toLocaleTimeString"),
+      "a snoozed row says when it wakes, in the reader's clock, instead of a bare 'Muted'"
+    );
+
+    // ── 5.13: the flag section exists, is a real switch, and is not optimistic ──
+    const panel = read("components/admin/StaffPanel.tsx");
+    check(
+      panel.includes('data-feature-flags') && panel.includes('role="switch"'),
+      "the staff panel renders the flags as switches, not as a read-only list"
+    );
+    check(
+      panel.includes("flags.write") && panel.includes("canFlipFlags"),
+      "…and a rung that may look but not touch gets a sentence explaining why, not a dead control"
+    );
+    check(
+      panel.includes("Built-in default") && panel.includes("overridden"),
+      "…and says whether a switch is on because of a decision or because nobody has touched it"
+    );
+    const staffLib = read("lib/staff.ts");
+    check(
+      !/useSetFeatureFlag[\s\S]{0,900}onMutate/.test(staffLib),
+      "flipping a flag is not optimistic — the switch reflects the server, not the click"
     );
   }
 

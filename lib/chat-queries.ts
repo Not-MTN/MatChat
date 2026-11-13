@@ -2435,6 +2435,8 @@ export function useUpdateUserNote() {
 export type ChatFlagPatch = {
   pinned?: boolean;
   muted?: boolean;
+  /** Snooze (7.11): mute until this instant, ISO-8601. */
+  snoozedUntil?: string;
   archived?: boolean;
   folder?: string | null;
 };
@@ -2443,8 +2445,20 @@ export function useUpdateChatFlags() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ chatId, patch }: { chatId: string; patch: ChatFlagPatch }) =>
-      patchJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}`, patch),
+    mutationFn: ({ chatId, patch }: { chatId: string; patch: ChatFlagPatch }) => {
+      // The endpoint takes seconds, not a timestamp: the client owns the clock
+      // the user picked the preset against, and shipping an absolute instant
+      // would let a phone with a skewed clock snooze a chat into last week.
+      const { snoozedUntil, ...rest } = patch;
+      const body: Record<string, unknown> = rest;
+      if (snoozedUntil) {
+        body.snoozeSeconds = Math.max(
+          1,
+          Math.round((new Date(snoozedUntil).getTime() - Date.now()) / 1000)
+        );
+      }
+      return patchJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}`, body);
+    },
     onMutate: async ({ chatId, patch }) => {
       await queryClient.cancelQueries({ queryKey: chatKeys.chats });
       const before = queryClient
@@ -2455,7 +2469,9 @@ export function useUpdateChatFlags() {
       const restore: Partial<ChatSummary> | null = before
         ? {
             ...(patch.pinned !== undefined ? { isPinned: before.isPinned } : {}),
-            ...(patch.muted !== undefined ? { isMuted: before.isMuted } : {}),
+            ...(patch.muted !== undefined || patch.snoozedUntil !== undefined
+              ? { isMuted: before.isMuted, mutedUntil: before.mutedUntil }
+              : {}),
             ...(patch.archived !== undefined ? { isArchived: before.isArchived } : {}),
             ...(patch.folder !== undefined ? { folder: before.folder } : {}),
           }
@@ -2469,6 +2485,9 @@ export function useUpdateChatFlags() {
                 ...c,
                 ...(patch.pinned !== undefined ? { isPinned: patch.pinned } : {}),
                 ...(patch.muted !== undefined ? { isMuted: patch.muted } : {}),
+                ...(patch.snoozedUntil !== undefined
+                  ? { isMuted: true, mutedUntil: patch.snoozedUntil }
+                  : {}),
                 ...(patch.archived !== undefined ? { isArchived: patch.archived } : {}),
                 ...(patch.folder !== undefined ? { folder: patch.folder } : {}),
               }

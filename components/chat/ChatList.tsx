@@ -5,7 +5,15 @@ import React, { useCallback, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { toast } from "sonner";
 import type { ChatSummary } from "@/lib/chat-format";
-import { chatTitle, formatWhen, lastMessagePreview, presenceLabel, unreadBadge } from "@/lib/chat-format";
+import {
+  chatTitle,
+  formatWhen,
+  isChatQuiet,
+  lastMessagePreview,
+  presenceLabel,
+  snoozeUntil,
+  unreadBadge,
+} from "@/lib/chat-format";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
@@ -29,6 +37,7 @@ import {
   ROW_HEIGHT_THREE_LINE,
   ROW_HEIGHT_TWO_LINE,
   useListWindow,
+  useNowMinute,
 } from "@/components/chat/use-list-window";
 
 /**
@@ -39,13 +48,18 @@ const SWIPE_COMMIT_PX = 72;
 const SWIPE_DIRECTION_PX = 10;
 const SWIPE_MAX_PX = 96;
 
+/** Everything the long-press menu can do: the swipe actions plus snoozes. */
+type RowAction = SwipeAction | "snooze-1h" | "snooze-tomorrow";
+
 /** The label shown behind a row while it is being swiped. */
-function swipeLabel(action: SwipeAction, chat: ChatSummary): string {
+function swipeLabel(action: SwipeAction, chat: ChatSummary, now: number): string {
   switch (action) {
     case "pin":
       return chat.isPinned ? "Unpin" : "Pin";
     case "mute":
-      return chat.isMuted ? "Unmute" : "Mute";
+      // A snoozed chat is muted, so the gesture that reverses it is still
+      // "Unmute" — the row must not claim to mute something already quiet.
+      return isChatQuiet(chat, now) ? "Unmute" : "Mute";
     case "delete":
       return "Delete";
     case "folder":
@@ -114,6 +128,14 @@ export function ChatList({
     }
     return null;
   }, []);
+  /**
+   * Snooze labels are the one thing on this screen that goes stale without any
+   * data changing, so the list subscribes to a minute tick rather than reading
+   * `Date.now()` during render (which React may repeat or skip at will).
+   */
+  // 0 during server render (nothing time-dependent may render there); the real
+  // clock from the first client commit onward.
+  const now = useNowMinute();
   const { start, end, padTop, padBottom } = useListWindow(
     listChats.length,
     three ? ROW_HEIGHT_THREE_LINE : ROW_HEIGHT_TWO_LINE,
@@ -199,6 +221,27 @@ export function ChatList({
     [patchChat, leaveChat, restoreChat]
   );
 
+  /**
+   * The menu's actions are the swipe actions plus the two snooze presets.
+   * Keeping one dispatcher means the menu and the swipe gesture cannot drift
+   * into two different ideas of what "mute" does.
+   */
+  const runRowAction = useCallback(
+    (chat: ChatSummary, action: RowAction) => {
+      if (action === "snooze-1h" || action === "snooze-tomorrow") {
+        const until = snoozeUntil(action === "snooze-1h" ? "1h" : "tomorrow");
+        patchChat(
+          chat,
+          { snoozedUntil: until.toISOString() },
+          action === "snooze-1h" ? "Snoozed for 1 hour" : "Snoozed until tomorrow"
+        );
+        return;
+      }
+      runAction(chat, action);
+    },
+    [patchChat, runAction]
+  );
+
   const commitPinnedOrder = useCallback(
     (orderedIds: string[]) => {
       reorderPinnedChats.mutate(orderedIds, {
@@ -245,10 +288,22 @@ export function ChatList({
           {(
             [
               ["archive", menu.chat.isArchived ? "Unarchive" : "Archive"],
-              ["mute", menu.chat.isMuted ? "Unmute" : "Mute"],
+              [
+                "mute",
+                isChatQuiet(menu.chat, now)
+                  ? menu.chat.mutedUntil
+                    ? "Unmute now (snoozed)"
+                    : "Unmute"
+                  : "Mute",
+              ],
+              // 7.11 — the two presets. They live above Pin because they are
+              // the "deal with this later" pair, and a long-press menu is read
+              // top-down: archive, quieten, pin, delete.
+              ["snooze-1h", "Snooze for 1 hour"],
+              ["snooze-tomorrow", "Snooze until tomorrow"],
               ["pin", menu.chat.isPinned ? "Unpin" : "Pin"],
               ["delete", "Delete"],
-            ] as [SwipeAction, string][]
+            ] as [RowAction, string][]
           ).map(([action, label], i) => (
             <li key={action} role="none">
               <button
@@ -259,7 +314,7 @@ export function ChatList({
                 onClick={() => {
                   const chat = menu.chat;
                   closeMenu();
-                  runAction(chat, action);
+                  runRowAction(chat, action);
                 }}
                 className={`w-full px-4 py-2 text-start text-[14px] transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none ${
                   action === "delete" ? "text-danger" : "text-ink"
@@ -347,6 +402,7 @@ export function ChatList({
           onOpen={onOpen}
           onAction={runAction}
           onMenu={openMenu}
+          now={now}
         />
       ))}
       {padBottom > 0 && <div style={{ height: padBottom }} aria-hidden="true" />}
@@ -385,6 +441,7 @@ export function ChatList({
             onOpen={onOpen}
             onAction={runAction}
             onMenu={openMenu}
+            now={now}
             gripLabel={grip.label}
             onGripPointerDown={grip.onPointerDown}
           />
@@ -430,10 +487,13 @@ const ChatRow = React.memo(function ChatRow({
   onOpen,
   onAction,
   onMenu,
+  now,
   gripLabel,
   onGripPointerDown,
 }: {
   chat: ChatSummary;
+  /** The shared minute tick, so a snooze that ends while you watch updates. */
+  now: number;
   active: boolean;
   activity: ActivityPerson[] | undefined;
   three: boolean;
@@ -469,7 +529,7 @@ const ChatRow = React.memo(function ChatRow({
   const subtitle = activity ?? preview ?? fallback;
   const unread = c.unreadCount > 0;
   const badge = unreadBadge(c.unreadCount);
-  const label = useMemo(() => swipeLabel(swipeAction, c), [swipeAction, c]);
+  const label = useMemo(() => swipeLabel(swipeAction, c, now), [swipeAction, c, now]);
 
   return (
     <SwipeRow
@@ -524,7 +584,10 @@ const ChatRow = React.memo(function ChatRow({
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
             {/* Mute is shown next to the title; the unread badge is untouched. */}
-            {c.isMuted ? <MutedGlyph /> : null}
+            {/* A snoozed chat gets the same glyph with the hour it wakes up as
+                its label: the difference between "quiet forever" and "quiet
+                until 9" is exactly what the user needs to see at a glance. */}
+            {isChatQuiet(c, now) ? <MutedGlyph until={c.mutedUntil} /> : null}
             {c.type === "secret" ? <LockGlyph /> : null}
             <span
               style={c.peer ? computeDisplayNameStyle(c.peer.profileStyle) : undefined}
@@ -787,8 +850,16 @@ function PinnedGlyph() {
   );
 }
 
-function MutedGlyph() {
+function MutedGlyph({ until }: { until?: string | null }) {
   const translateStaticLabel = usePersianText();
+  // The label is the whole accessible difference between muted and snoozed;
+  // the drawing stays identical so the row does not grow a second icon.
+  const label = until
+    ? translateStaticLabel("Snoozed until {when}").replace(
+        "{when}",
+        new Date(until).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+      )
+    : translateStaticLabel("Muted");
   return (
     <svg
       className="h-3.5 w-3.5 shrink-0 text-fog"
@@ -798,7 +869,7 @@ function MutedGlyph() {
       strokeWidth="1.9"
       strokeLinecap="round"
       strokeLinejoin="round"
-      aria-label={translateStaticLabel("Muted")}
+      aria-label={label}
       role="img"
     >
       <path d="M3 3l18 18" />

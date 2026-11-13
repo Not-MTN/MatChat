@@ -6,7 +6,14 @@ import React, { useState } from "react";
 import { toast } from "sonner";
 import { formatWhen, userLabel } from "@/lib/chat-format";
 import { useMe } from "@/lib/chat-queries";
-import { useGrantStaffRole, useSetStaffNickname, useStaff, type StaffRow } from "@/lib/staff";
+import {
+  useFeatureFlags,
+  useGrantStaffRole,
+  useSetFeatureFlag,
+  useSetStaffNickname,
+  useStaff,
+  type StaffRow,
+} from "@/lib/staff";
 import {
   can,
   capabilitiesFor,
@@ -54,13 +61,19 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
   const myRole = normalizeRole(me.data?.role);
   const canRead = can(myRole, "staff.read");
   const canGrant = can(myRole, "platform.grant");
+  // 5.13 — reading the list needs `staff.read` (which is how we got here at all);
+  // throwing a switch needs its own rung, so an admin who can look but not touch
+  // sees the real state instead of an empty panel.
+  const canFlipFlags = can(myRole, "flags.write");
 
   // Gated on the caller's own role, so a member never fires a request that can
   // only be refused. This is also why nothing below re-checks `canRead` — the
   // early return IS the check, and the server still enforces it independently.
   const roster = useStaff(open && canRead);
+  const flags = useFeatureFlags(open && canRead);
   const grant = useGrantStaffRole();
   const setNickname = useSetStaffNickname();
+  const setFlag = useSetFeatureFlag();
 
   const [handle, setHandle] = useState("");
   const [role, setRole] = useState<PlatformRole>("curator");
@@ -223,6 +236,75 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
                     nicknameBusy={setNickname.isPending}
                   />
                 ))}
+              </ul>
+            )}
+          </section>
+
+          {/*
+            5.13 — the flags. Above the ladder and below the roster because it is
+            the section an operator reaches for mid-incident: the ladder explains
+            who may act, this is where the acting happens.
+          */}
+          <section className="mb-4" data-feature-flags="">
+            <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wide text-fog">
+              <PersianText text={"Features"} />
+            </h3>
+            {!canFlipFlags ? (
+              <p className="mb-2 rounded-xl bg-inset px-3 py-2 text-[12px] leading-relaxed text-mist">
+                <PersianText text={"You can see the switches but not throw them — turning a feature on or off is reserved for admins."} />
+              </p>
+            ) : null}
+            {flags.isPending ? (
+              <LineSkeletonList rows={3} className="px-0" />
+            ) : (
+              <ul className="space-y-1.5">
+                {(flags.data?.flags ?? []).map((f) => (
+                  <li
+                    key={f.key}
+                    className="flex items-start gap-3 rounded-xl bg-inset px-3 py-2"
+                    data-feature-row={f.key}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[12px] font-bold text-ink">{f.key}</p>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-mist">{f.description}</p>
+                      {/* A flag nobody has touched is running on its code
+                          default; saying so is the difference between "off" and
+                          "off because someone decided that". */}
+                      <p className="mt-1 text-[10px] uppercase tracking-wide text-fog">
+                        {f.overridden
+                          ? `${localizedUi("Set")}${f.updatedAt ? ` · ${formatWhen(f.updatedAt)}` : ""}`
+                          : localizedUi("Built-in default")}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={f.enabled}
+                      aria-label={`${f.key}: ${f.enabled ? localizedUi("On") : localizedUi("Off")}`}
+                      disabled={!canFlipFlags || setFlag.isPending}
+                      onClick={() =>
+                        void setFlag.mutateAsync({ key: f.key, enabled: !f.enabled }).catch((err) => {
+                          toast.error((err as Error)?.message || "Couldn't change that flag.");
+                        })
+                      }
+                      data-feature-switch={f.key}
+                      className={`relative mt-0.5 h-6 w-10 shrink-0 rounded-full transition-colors disabled:opacity-40 ${
+                        f.enabled ? "bg-accent" : "bg-hover-2"
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-[inset-inline-start] ${
+                          f.enabled ? "start-[18px]" : "start-0.5"
+                        }`}
+                      />
+                    </button>
+                  </li>
+                ))}
+                {(flags.data?.flags ?? []).length === 0 ? (
+                  <li className="text-[12px] text-fog">
+                    <PersianText text={"No flags are defined in this build."} />
+                  </li>
+                ) : null}
               </ul>
             )}
           </section>

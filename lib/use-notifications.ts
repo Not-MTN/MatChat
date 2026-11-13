@@ -2,7 +2,7 @@
 import { sounds } from "@/lib/sounds";
 import { useEffect, useMemo, useRef } from "react";
 import type { ChatSummary } from "@/lib/chat-format";
-import { chatTitle, lastMessagePreview } from "@/lib/chat-format";
+import { chatTitle, isChatQuiet, lastMessagePreview } from "@/lib/chat-format";
 import { showLocalNotification } from "@/lib/notifications";
 
 /**
@@ -106,7 +106,9 @@ export function useMessageNotifications(args: {
       const before = previous.get(chat.id) ?? 0;
       const now = chat.unreadCount ?? 0;
       if (now <= before) continue;
-      if (chat.isMuted) continue;
+      // isChatQuiet, not `chat.isMuted`: a snooze that has run out is no longer
+      // a mute even though the row still says so until the sweep clears it.
+      if (isChatQuiet(chat, Date.now())) continue;
       if (focused && chat.id === activeChatId) continue;
 
       const body =

@@ -203,6 +203,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
       isPinned: chatParticipants.isPinned,
       pinnedOrder: chatParticipants.pinnedOrder,
       isMuted: chatParticipants.isMuted,
+      mutedUntil: chatParticipants.mutedUntil,
       isArchived: chatParticipants.isArchived,
       folder: chatParticipants.folder,
       lastReadAt: chatParticipants.lastReadAt,
@@ -355,6 +356,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     isPinned: r.isPinned,
     pinnedOrder: r.pinnedOrder,
     isMuted: r.isMuted,
+    mutedUntil: r.mutedUntil?.toISOString() ?? null,
     isArchived: r.isArchived,
     folder: r.folder,
     memberCount: r.type === "direct" || r.type === "saved" || r.type === SECRET_CHAT_TYPE ? null : groupCounts.get(r.id) ?? 0,
@@ -1354,14 +1356,38 @@ export async function reorderPinnedChats(
   return "ok";
 }
 
-export async function setChatMuted(db: Db, chatId: string, userId: string, muted: boolean): Promise<boolean> {
+/**
+ * Mute, unmute, or snooze (7.11) — one row, one write.
+ *
+ * `until` is the snooze half: mute now and unmute at that instant. The client
+ * never has to remember to wake the chat up, because the cleanup sweep reads
+ * `muted_until` and clears both columns when it passes. Any write without
+ * `until` clears it, so a plain unmute can never leave a stale snooze behind to
+ * re-mute the chat an hour later.
+ *
+ * A snooze whose instant has already passed is treated as no mute at all.
+ * Asking for "muted until 09:00" at 09:30 means the quiet part is over, and a
+ * literal mute would leave the chat silent with nothing left to lift it.
+ */
+export async function setChatMuted(
+  db: Db,
+  chatId: string,
+  userId: string,
+  muted: boolean,
+  until: Date | null = null
+): Promise<boolean> {
   const [row] = await db
     .select({ id: chatParticipants.id })
     .from(chatParticipants)
     .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
     .limit(1);
   if (!row) return false;
-  await db.update(chatParticipants).set({ isMuted: muted }).where(eq(chatParticipants.id, row.id));
+  const expired = until !== null && until.getTime() <= Date.now();
+  const untilAt: Date | null = muted && until && !expired ? until : null;
+  await db
+    .update(chatParticipants)
+    .set({ isMuted: muted && !expired, mutedUntil: untilAt })
+    .where(eq(chatParticipants.id, row.id));
   return true;
 }
 

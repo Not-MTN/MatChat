@@ -90,7 +90,6 @@ import {
   PinIcon,
   ReplyIcon,
   Spinner,
-  TimerIcon,
   TrashIcon,
   XMini,
   LinkIcon,
@@ -1751,6 +1750,11 @@ export function ChatWindow({
           }
         />
 
+        {isSecret && secretTimer != null && <div className="mb-1 flex items-center gap-2 text-xs text-danger" role="status">
+          <span>{t("Self-destruct timer")}: {secretTimer}s</span>
+          <button type="button" onClick={() => setSecretTimer(null)} className="font-semibold underline">{t("Clear")}</button>
+        </div>}
+
         {/* Emoji picker (composer insert) */}
         <Popover
           open={emojiOpen && !!emojiAnchor}
@@ -1823,6 +1827,13 @@ export function ChatWindow({
           onMusic={() => setMusicShareOpen(true)}
           onPoll={isSecret ? undefined : () => setPollOpen(true)}
           onGame={chat?.type === "direct" && chat.peer ? () => setGameOpen(true) : undefined}
+          onSchedule={!isSecret ? () => window.dispatchEvent(new CustomEvent("matchat:open-scheduled", { detail: chatId })) : undefined}
+          onTimer={isSecret ? () => {
+            const options = TIMED_MEDIA_OPTIONS as readonly number[];
+            const at = secretTimer == null ? -1 : options.indexOf(secretTimer);
+            setSecretTimer(at >= options.length - 1 ? null : options[at + 1]);
+          } : undefined}
+          timerSeconds={secretTimer}
         />
 
         {!isSecret && (
@@ -1844,40 +1855,8 @@ export function ChatWindow({
           Focus is now a ring and a border, and the elevation never moves.
         */}
         <div className="flex items-center gap-1.5 rounded-[var(--radius-md)] border border-line/80 bg-panel-2/90 px-2 py-1.5 shadow-composer backdrop-blur-sm transition-colors focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20">
-          {isSecret ? (
-            <button
-              type="button"
-              onClick={() => {
-                const options = TIMED_MEDIA_OPTIONS as readonly number[];
-                const at = secretTimer == null ? -1 : options.indexOf(secretTimer);
-                setSecretTimer(at >= options.length - 1 ? null : options[at + 1]);
-              }}
-              aria-label={
-                secretTimer
-                  ? `Next message self-destructs ${secretTimer} seconds after it is seen. Tap to change.`
-                  : "Send a self-destructing message"
-              }
-              aria-pressed={!!secretTimer}
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
-                secretTimer ? "bg-danger/15 text-danger" : "text-mist hover:bg-hover hover:text-ink"
-              }`}
-            >
-              <span className="text-[10px] font-bold tabular-nums">
-                {secretTimer ? `${secretTimer}s` : <TimerIcon size={16} />}
-              </span>
-            </button>
-          ) : null}
-              {!isSecret ? (
-                <ScheduledSend
-                  chatId={chatId}
-                  getDraft={() => draft}
-                  replyToId={replyTo?.id ?? null}
-                  onScheduled={() => {
-                    setDraft("");
-                    setReplyTo(null);
-                  }}
-                />
-              ) : null}
+          {!isSecret && <ScheduledSend menuTrigger returnFocusRef={attachBtnRef} chatId={chatId} getDraft={() => draft}
+            replyToId={replyTo?.id ?? null} onScheduled={() => { setDraft(""); setReplyTo(null); }} />}
           <button
             ref={attachBtnRef}
             onClick={toggleAttach}

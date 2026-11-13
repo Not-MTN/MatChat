@@ -138,7 +138,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | # | Item | Status |
 |---|---|---|
 | 4.5 | One elevated composer bar with a single shadow token — `shadow-composer` and `--radius-md`, and focus is a ring + border instead of a bigger shadow, so the bar no longer jumps in elevation when you click into it (**done**) | **done** |
-| 4.6 | **Composer consolidation**: input + **+** + mic + send; schedule / timers / attach kinds live inside **+** | A 1 |
+| 4.6 | Composer schedule, self-destruct timer and attachment kinds live in the attachment menu; an armed timer remains visible and clearable | **done** |
 | 4.7 | Quote + edit + scheduled + draft + attachment chips collapse into one **composer status strip** with one surface — `ComposerStatusStrip` replaces the three separately-designed cards (reply quote, attachment chips, edit state) with one: the stronger mode wins, attachments are a count until opened, and `ComposerQuote` / `DraftAttachmentChips` are deleted rather than left orphaned (**done**) | **done** |
 | 4.8 | One designed drag-and-drop overlay for the whole window | AI |
 | 4.9 | Paste-to-send was already implemented in `ChatWindow` (**done**) | **done** |

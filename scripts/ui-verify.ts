@@ -7064,8 +7064,7 @@ async function main() {
       "utf8"
     );
     check(
-      /\{isSecret \? \(\s*\/\*\s*One tap arms the shortest timer/.test(winSrc) ||
-        (winSrc.includes("{isSecret ? (") && winSrc.includes("Send a self-destructing message")),
+      winSrc.includes("onTimer={isSecret ?"),
       "the composer offers a self-destruct timer only in a secret chat"
     );
     check(
@@ -18965,6 +18964,19 @@ async function main() {
       !/useSetFeatureFlag[\s\S]{0,900}onMutate/.test(staffLib),
       "flipping a flag is not optimistic — the switch reflects the server, not the click"
     );
+  }
+
+  section("63ze. Composer extras live behind attachment menu");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const composer = fs.readFileSync(join(root, "components/chat/ChatWindow.tsx"), "utf8");
+    const menu = fs.readFileSync(join(root, "components/chat/AttachMenu.tsx"), "utf8");
+    const schedule = fs.readFileSync(join(root, "components/chat/ScheduledSend.tsx"), "utf8");
+    check(menu.includes("onSchedule &&") && menu.includes("onTimer &&"), "schedule and secret timer are available in the attachment menu");
+    check(composer.includes("<ScheduledSend menuTrigger") && schedule.includes('matchat:open-scheduled'), "the menu opens the real scheduler without another composer button");
+    check(composer.includes('role="status"') && composer.includes("secretTimer != null"), "an armed self-destruct timer remains visible and clearable");
+    check(composer.includes('returnFocusRef={attachBtnRef}'), "closing the scheduler restores focus to the menu trigger");
   }
 
   section("63zd. Discovery shelves use real catalog tags");

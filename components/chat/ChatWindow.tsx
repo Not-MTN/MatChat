@@ -40,6 +40,7 @@ import { EditHistoryModal } from "@/components/chat/EditHistoryModal";
 import { DraftAttachmentChips } from "@/components/chat/DraftAttachmentChips";
 import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
 import { ThreadSkeleton } from "@/components/chat/ThreadSkeleton";
+import { JumpToLatest } from "@/components/chat/JumpToLatest";
 import { ComposerQuote } from "./ComposerQuote";
 import { encodeMessageWithEffect, type MessageSendEffectId } from "@/lib/chat-themes";
 import { UndoSendBar } from "./UndoSendBar";
@@ -386,6 +387,7 @@ export function ChatWindow({
     if (el) el.scrollTop = el.scrollHeight;
   }, []);
 
+
   /**
    * Bring the reader to a message and flash it.
    *
@@ -489,10 +491,9 @@ export function ChatWindow({
   const recordViewsMutate = recordViews.mutate;
 
   useEffect(() => {
+    // A new thread starts with nothing recorded — and this has to run before the
+    // reporting effect below for the first render of that thread.
     viewedIds.current = new Set();
-  }, [chatId]);
-
-  useEffect(() => {
     if (!chatId || chat?.type !== "channel") return;
     if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
 
@@ -1091,11 +1092,9 @@ export function ChatWindow({
   }, [selectedMessages, currentUserId, clearSelection, deleteMessage, discardMessage]);
 
   /**
-   * Scroll to a message and flash it.
-   *
-   * If it is not in the loaded page (a reply to something from last month, or
-   * the pinned banner), fetch the window around it first — previously this just
-   * gave up with a toast.
+   * Scroll to a message and flash it. If it is not in the loaded page (a reply
+   * to last month, the pinned banner), fetch the window around it first —
+   * previously this gave up with a toast.
    */
   /** Tapping @someone opens their profile — the same place the header goes. */
   const handleMention = useCallback(
@@ -1411,6 +1410,8 @@ export function ChatWindow({
           />
         ) : null}
       </div>
+
+      {!atBottom && hasVisibleMessages ? <JumpToLatest onJump={() => { stickToBottom(); setAtBottom(true); }} /> : null}
 
       {/* Reaction picker — portal, viewport clamped (never overflows) */}
       <Popover

@@ -18351,6 +18351,14 @@ async function main() {
       "…and the profile's highlight rings stopped using their own gradient"
     );
 
+    const jumpLatest = read("components/chat/JumpToLatest.tsx");
+    check(jumpLatest.includes('Trans text="Jump to latest"'), "a scrolled-up reader gets a way back to the newest message");
+    check(
+      read("components/chat/ChatWindow.tsx").includes("{!atBottom && hasVisibleMessages ? <JumpToLatest"),
+      "…and it exists only while they are away from the bottom"
+    );
+    check(jumpLatest.includes("onPointerDown"), "…without stealing the composer's focus");
+
     const dot = read("components/ConnectionDot.tsx");
     check(dot.includes("useRealtimeStatus()"), "the connection dot reads the live stream state");
     check(dot.includes("if (!visible) return null"), "…and renders nothing at all while the stream delivers");

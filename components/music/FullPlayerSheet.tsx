@@ -368,7 +368,7 @@ export function FullPlayerSheet({
         {/* Scrollable Stage Body */}
         <div className="relative z-10 flex flex-1 flex-col items-center overflow-y-auto px-5 pb-6 pt-1 sm:px-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {/* Hero Artwork Stage with Apple Music Spring Scale */}
-          <div className="relative mt-1 flex w-full justify-center">
+          {!showLyrics && <div className="relative mt-1 flex w-full justify-center">
             <div
               className={`relative transition-transform duration-300 ease-out ${
                 playing ? "scale-100" : "scale-[0.94] opacity-90"
@@ -419,7 +419,19 @@ export function FullPlayerSheet({
                 <span>{motionCover ? "Vinyl" : "Cover"}</span>
               </button>
             </div>
-          </div>
+          </div>}
+
+          {/* Expandable Lyrics Panel */}
+          {showLyrics && (
+            <div className="mt-3 w-full" data-lyrics-focus="">
+              <Lyrics
+                key={`${track.provider}:${track.trackId}`}
+                track={track}
+                playing={state.status === "playing"}
+                positionMs={positionMs}
+              />
+            </div>
+          )}
 
           {/* Track Identity + Heart & Studio Quick Triggers */}
           <div className="mt-5 flex w-full items-start justify-between gap-3">
@@ -712,18 +724,6 @@ export function FullPlayerSheet({
               </button>
             )}
           </div>
-
-          {/* Expandable Lyrics Panel */}
-          {showLyrics && (
-            <div className="mt-3 w-full">
-              <Lyrics
-                key={`${track.provider}:${track.trackId}`}
-                track={track}
-                playing={state.status === "playing"}
-                positionMs={positionMs}
-              />
-            </div>
-          )}
 
           {/* Clean Bento More Actions Drawer (Replaces the old 14-button pill soup) */}
           {moreOpen && (

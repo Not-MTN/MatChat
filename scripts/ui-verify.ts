@@ -18966,6 +18966,17 @@ async function main() {
     );
   }
 
+  section("63zh. Lyrics focus and queue reorder");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const full = fs.readFileSync(join(root, "components/music/FullPlayerSheet.tsx"), "utf8");
+    const queue = fs.readFileSync(join(root, "components/music/QueueSheet.tsx"), "utf8");
+    check(full.includes('data-lyrics-focus=""') && full.includes("!showLyrics &&"), "lyrics focus replaces the artwork stage with the lyrics");
+    check(queue.includes('data-queue-drag=""') && queue.includes("moveInQueue(draggingIndex.current, i)"), "queue drag handles reorder the real player queue");
+    check(queue.includes('data-queue-move-up=""') && queue.includes('data-queue-move-down=""'), "keyboard and touch users retain move buttons");
+  }
+
   section("63zg. Music chrome does not layer decorative blur");
   {
     const fs = await import("node:fs");

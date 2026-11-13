@@ -125,6 +125,11 @@ function Body({
       {
         onSuccess: (result) => {
           onCreated({ gameId: result.game.id, messageId: result.message.id });
+          if (result.game.status === "active" && typeof window !== "undefined") {
+            window.dispatchEvent(
+              new window.CustomEvent("matchat:open-game", { detail: { gameId: result.game.id } })
+            );
+          }
           if (result.existed) {
             toast("That invite was already sent — here it is.");
           }

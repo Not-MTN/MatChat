@@ -11,10 +11,17 @@ import { NewChannelModal } from "@/components/chat/NewChannelModal";
 import { MenuDrawer } from "@/components/chat/MenuDrawer";
 import { GroupInfoModal } from "@/components/groups/GroupInfoModal";
 import { GroupMemberSidebar } from "@/components/groups/GroupMemberSidebar";
-import { GroupVoiceLounge } from "@/components/groups/GroupVoiceLounge";
+import {
+  GroupVoiceLounge,
+  IncomingCallBanner,
+} from "@/components/groups/GroupVoiceLounge";
 import { GroupTopicsBar } from "@/components/groups/GroupTopicsBar";
 import { ChatCollabBar } from "@/components/chat/ChatCollabBar";
+import { ChatThemeSheet } from "@/components/chat/ChatThemeSheet";
 import { ChannelInfoModal } from "@/components/groups/ChannelInfoModal";
+import { chatTitle, userLabel } from "@/lib/chat-format";
+import { useChatTheme } from "@/lib/chat-themes";
+import { startDirectCall } from "@/lib/voice-room-rtc";
 import { SettingsModal } from "@/components/settings/SettingsModal";
 import { SecurityModal } from "@/components/settings/SecurityModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
@@ -52,6 +59,11 @@ const MusicSurface = dynamic(
 /** Same treatment for the games hub: boards and hub lists are not chat-critical. */
 const GamesSurface = dynamic(
   () => import("@/components/games/GameLibraryHub").then((m) => m.GameLibraryHub),
+  { ssr: false }
+);
+
+const InChatGameBoard = dynamic(
+  () => import("@/components/games/GameBoardSurface").then((m) => m.GameBoardSurface),
   { ssr: false }
 );
 
@@ -114,6 +126,17 @@ export default function ChatApp() {
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
   const [groupSidebarOpen, setGroupSidebarOpen] = useState(true);
   const [voiceLoungeExpanded, setVoiceLoungeExpanded] = useState(false);
+  const [inChatGameId, setInChatGameId] = useState<string | null>(null);
+  const [themeSheetChatId, setThemeSheetChatId] = useState<string | null>(null);
+  const activeChatIdRef = React.useRef<string | null>(null);
+  const surfaceModeRef = React.useRef({ musicOpen: false, gamesOpen: false });
+  const meRef = React.useRef(me);
+  useEffect(() => {
+    activeChatIdRef.current = activeChatId;
+    surfaceModeRef.current = { musicOpen, gamesOpen };
+    meRef.current = me;
+  }, [activeChatId, musicOpen, gamesOpen, me]);
+  const activeChatTheme = useChatTheme(activeChatId);
   /** Lifted so a #hashtag tapped inside a message can drive the sidebar search. */
   const [searchTerm, setSearchTerm] = useState("");
   /**
@@ -140,17 +163,64 @@ export default function ChatApp() {
       setMusicOpen(false);
       setGamesOpen(false);
       setInitialGameId(null);
+      setInChatGameId(null);
       setActiveChatId(chatId);
     };
     const onOpenGame = (e: Event) => {
       const gameId = (e as CustomEvent<{ gameId?: string }>).detail?.gameId;
+      if (
+        gameId &&
+        activeChatIdRef.current &&
+        !surfaceModeRef.current.musicOpen &&
+        !surfaceModeRef.current.gamesOpen
+      ) {
+        // Keep the user inside their active conversation with an in-chat board!
+        setInChatGameId(gameId);
+        return;
+      }
       setActiveChatId(null);
       setMusicOpen(false);
       setGamesOpen(true);
       setInitialGameId(gameId ?? null);
     };
+    const onStartCall = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          chatId?: string;
+          peerId?: string | null;
+          withVideo?: boolean;
+        }>
+      ).detail;
+      if (!detail?.chatId || !currentUserId || !detail.peerId) return;
+      setMusicOpen(false);
+      setGamesOpen(false);
+      setActiveChatId(detail.chatId);
+      setVoiceLoungeExpanded(true);
+      const self = meRef.current;
+      void startDirectCall({
+        chatId: detail.chatId,
+        currentUserId,
+        peerUserId: detail.peerId,
+        callerName: self ? userLabel(self) : "Caller",
+        callerImage: self?.image ?? null,
+        withVideo: Boolean(detail.withVideo),
+      }).catch((err) => {
+        toast.error(err instanceof Error ? err.message : "Could not start call");
+      });
+    };
+    const onOpenChatTheme = (e: Event) => {
+      const cid =
+        (e as CustomEvent<{ chatId?: string }>).detail?.chatId ??
+        activeChatIdRef.current;
+      if (cid) setThemeSheetChatId(cid);
+    };
     window.addEventListener("matchat:open-chat", onOpen as EventListener);
     window.addEventListener("matchat:open-game", onOpenGame as EventListener);
+    window.addEventListener("matchat:start-call", onStartCall as EventListener);
+    window.addEventListener(
+      "matchat:open-chat-theme",
+      onOpenChatTheme as EventListener
+    );
     const onToggleSidebar = () => setGroupSidebarOpen((v) => !v);
     const onToggleVoice = () => setVoiceLoungeExpanded((v) => !v);
     window.addEventListener("matchat:toggle-group-sidebar", onToggleSidebar);
@@ -158,10 +228,15 @@ export default function ChatApp() {
     return () => {
       window.removeEventListener("matchat:open-chat", onOpen as EventListener);
       window.removeEventListener("matchat:open-game", onOpenGame as EventListener);
+      window.removeEventListener("matchat:start-call", onStartCall as EventListener);
+      window.removeEventListener(
+        "matchat:open-chat-theme",
+        onOpenChatTheme as EventListener
+      );
       window.removeEventListener("matchat:toggle-group-sidebar", onToggleSidebar);
       window.removeEventListener("matchat:toggle-voice-lounge", onToggleVoice);
     };
-  }, []);
+  }, [currentUserId]);
 
   // Publish this device's public key for every secret chat in the list, so the
   // counterpart can derive the shared key as soon as the app is open — not only
@@ -335,7 +410,20 @@ export default function ChatApp() {
             )}
 
             {activeChatId && activeChat ? (
-              <div className="relative flex min-h-0 flex-1 overflow-hidden">
+              <div
+                className="relative flex min-h-0 flex-1 overflow-hidden"
+                style={{
+                  ...(activeChatTheme.wallpaperCss
+                    ? { backgroundImage: activeChatTheme.wallpaperCss }
+                    : {}),
+                  ...(activeChatTheme.accentHex
+                    ? ({ "--color-accent": activeChatTheme.accentHex } as React.CSSProperties)
+                    : {}),
+                  ...(activeChatTheme.outBubbleHex
+                    ? ({ "--color-out-bubble": activeChatTheme.outBubbleHex } as React.CSSProperties)
+                    : {}),
+                }}
+              >
                 <div className="flex min-w-0 flex-1 flex-col">
                   <ChatWindow
                     chatId={activeChat.id}
@@ -347,7 +435,10 @@ export default function ChatApp() {
                         : null
                     }
                     currentUserId={currentUserId ?? undefined}
-                    onBack={() => setActiveChatId(null)}
+                    onBack={() => {
+                      setInChatGameId(null);
+                      setActiveChatId(null);
+                    }}
                     onOpenProfile={() => {
                       if (activeChat.peer) setProfileUserId(activeChat.peer.id);
                       else if (activeChat.type === "channel") setChannelInfoChatId(activeChat.id);
@@ -363,10 +454,19 @@ export default function ChatApp() {
                     subHeader={
                       <>
                         <GroupVoiceLounge
-                          chatId={activeChat.type === "group" ? activeChat.id : null}
-                          groupName={activeChat.name}
+                          chatId={
+                            activeChat.type === "group" || activeChat.type === "direct"
+                              ? activeChat.id
+                              : null
+                          }
+                          groupName={
+                            activeChat.type === "direct"
+                              ? chatTitle(activeChat)
+                              : activeChat.name
+                          }
+                          isDirect={activeChat.type === "direct"}
                           currentUserId={currentUserId}
-                          expanded={activeChat.type === "group" && voiceLoungeExpanded}
+                          expanded={voiceLoungeExpanded}
                           onClosePanel={() => setVoiceLoungeExpanded(false)}
                         />
                         {activeChat.type === "group" && (
@@ -377,13 +477,21 @@ export default function ChatApp() {
                             <ChatCollabBar
                               chatId={activeChat.id}
                               currentUserId={currentUserId}
+                              isDirect={activeChat.type === "direct"}
                             />
                           )}
                       </>
                     }
                   />
                 </div>
-                {activeChat.type === "group" && groupSidebarOpen ? (
+                {inChatGameId ? (
+                  <div className="fixed inset-0 z-[58] flex flex-col bg-bg lg:static lg:z-auto lg:w-[min(52%,580px)] lg:shrink-0 lg:border-s lg:border-line">
+                    <InChatGameBoard
+                      gameId={inChatGameId}
+                      onBack={() => setInChatGameId(null)}
+                    />
+                  </div>
+                ) : activeChat.type === "group" && groupSidebarOpen ? (
                   <>
                     <div className="hidden lg:flex">
                       <GroupMemberSidebar
@@ -417,6 +525,24 @@ export default function ChatApp() {
           </>
         )}
       </div>
+
+      {/* Incoming 1:1 Voice / Video Call Ringing Toast */}
+      <IncomingCallBanner
+        currentUserId={currentUserId}
+        onAcceptOpenChat={(cid: string) => {
+          setMusicOpen(false);
+          setGamesOpen(false);
+          setActiveChatId(cid);
+          setVoiceLoungeExpanded(true);
+        }}
+      />
+
+      {/* Per-Chat Wallpaper & Bubble Theme Picker */}
+      <ChatThemeSheet
+        chatId={themeSheetChatId}
+        open={!!themeSheetChatId}
+        onClose={() => setThemeSheetChatId(null)}
+      />
 
       {/* Overlays */}
       <NewChatModal

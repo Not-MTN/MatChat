@@ -46,4 +46,14 @@ export const musicTrackSchema = z.object({
   durationMs: z.number().int().min(0).max(86_400_000).optional(),
   license: z.string().trim().max(200).optional(),
   attribution: z.string().trim().max(300).optional(),
+  bpm: z.number().int().min(40).max(240).optional(),
+  musicalKey: z.string().trim().max(16).optional(),
+  mood: z.string().trim().max(40).optional(),
+  canvasUrl: z
+    .string()
+    .trim()
+    .max(2048)
+    .refine(isSafeTrackUrl, "Unsafe canvas URL")
+    .optional(),
+  chorusStartMs: z.number().int().min(0).max(86_400_000).optional(),
 });

@@ -447,6 +447,7 @@ const SKETCH_WORDS = [
 type InternalPartyState = {
   secretAnswer?: string;
   audioUrl?: string;
+  chorusStartMs?: number;
   options?: string[];
   solvedBy?: string[];
   guesses?: { userId: string; name: string; guess: string; feedback?: ("correct" | "present" | "absent")[] }[];
@@ -472,6 +473,7 @@ export function sanitizePartyRoomForViewer(
     scores: (room.scores ?? {}) as Record<string, { name: string; points: number }>,
     state: {
       audioUrl: st.audioUrl ?? null,
+      chorusStartMs: st.chorusStartMs ?? 0,
       options: st.options ?? [],
       solvedBy: st.solvedBy ?? [],
       guesses: st.guesses ?? [],
@@ -497,6 +499,7 @@ async function buildRoundState(
         title: musicSongs.title,
         artist: musicSongs.artist,
         audioUrl: musicSongs.audioUrl,
+        chorusStartMs: musicSongs.chorusStartMs,
       })
       .from(musicSongs)
       .orderBy(desc(musicSongs.plays))
@@ -506,10 +509,10 @@ async function buildRoundState(
       songs.length >= 4
         ? songs
         : [
-            { title: "Neon Horizon", artist: "MatChat Synth", audioUrl: "/demo-audio/1.wav" },
-            { title: "Velvet Echoes", artist: "Midnight Pulse", audioUrl: "/demo-audio/2.wav" },
-            { title: "Starlight Drive", artist: "Aurora Wave", audioUrl: "/demo-audio/3.wav" },
-            { title: "Golden Hour Loop", artist: "Lo-Fi Collective", audioUrl: "/demo-audio/1.wav" },
+            { title: "Midnight Tram", artist: "MatChat Synth", audioUrl: "/demo-audio/midnight-tram.wav", chorusStartMs: 2000 },
+            { title: "Neon Rain", artist: "Midnight Pulse", audioUrl: "/demo-audio/neon-rain.wav", chorusStartMs: 2000 },
+            { title: "Paper Planes", artist: "Aurora Wave", audioUrl: "/demo-audio/paper-planes.wav", chorusStartMs: 2000 },
+            { title: "Slow Orbit", artist: "Lo-Fi Collective", audioUrl: "/demo-audio/slow-orbit.wav", chorusStartMs: 2000 },
           ];
 
     const pickIdx = (round * 7 + Date.now()) % pool.length;
@@ -524,6 +527,7 @@ async function buildRoundState(
     return {
       secretAnswer: correctLabel,
       audioUrl: correct.audioUrl,
+      chorusStartMs: correct.chorusStartMs ?? 0,
       options,
       solvedBy: [],
       guesses: [],
@@ -601,7 +605,7 @@ export async function actInPartyGameRoom(
     chatId?: string;
     userId: string;
     userName: string;
-    action: "join" | "guess" | "draw" | "next_round";
+    action: "join" | "guess" | "draw" | "clear_canvas" | "next_round";
     guess?: string;
     stroke?: { color: string; width: number; points: [number, number][] };
   }
@@ -647,6 +651,10 @@ export async function actInPartyGameRoom(
     if (st.drawerId === input.userId) {
       const strokes = [...(st.strokes ?? []), input.stroke].slice(-200);
       st = { ...st, strokes };
+    }
+  } else if (input.action === "clear_canvas" && room.kind === "sketch_guess") {
+    if (st.drawerId === input.userId) {
+      st = { ...st, strokes: [] };
     }
   } else if (input.action === "guess" && input.guess?.trim() && status === "playing") {
     if (room.kind === "sketch_guess" && st.drawerId === input.userId) {

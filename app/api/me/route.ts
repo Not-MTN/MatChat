@@ -69,6 +69,8 @@ export async function PATCH(req: NextRequest) {
   if (payload.presenceStatus !== undefined) fields.presenceStatus = payload.presenceStatus;
   if (payload.status !== undefined) fields.status = trimOrNull(payload.status);
   if (payload.statusEmoji !== undefined) fields.statusEmoji = trimOrNull(payload.statusEmoji);
+  if (payload.emojiStatus !== undefined) fields.emojiStatus = trimOrNull(payload.emojiStatus);
+  if (payload.profileStyle !== undefined) fields.profileStyle = payload.profileStyle;
   if (payload.statusExpiresAt !== undefined) {
     fields.statusExpiresAt = payload.statusExpiresAt ? new Date(payload.statusExpiresAt) : null;
   }

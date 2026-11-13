@@ -4,12 +4,15 @@ import {
   chatParticipants,
   chats,
   contacts,
+  groupMemberProfiles,
   groupMemberRoles,
   groupRoles,
   users,
 } from "@/db/schema";
 import {
   isValidHexColor,
+  parseProfileStyle,
+  type ProfileStyle,
   type ResolvedPresence,
 } from "@/lib/discord-profile";
 import {
@@ -38,6 +41,12 @@ export type GroupSidebarMember = {
   displayName: string | null;
   image: string | null;
   avatarDecoration: string | null;
+  emojiStatus?: string | null;
+  themePrimary?: string | null;
+  themeAccent?: string | null;
+  profileStyle?: ProfileStyle | null;
+  groupNickname?: string | null;
+  groupAvatar?: string | null;
   groupRole: string;
   customRoles: GroupCustomRole[];
   topColor: string | null;
@@ -85,7 +94,7 @@ export async function getGroupRosterWithRoles(
   const myGroupRole = await getGroupMemberRoleLevel(db, chatId, viewerId);
   if (!myGroupRole) return null;
 
-  const [roleRows, assignRows, memberRows, viewerContactRows, barred] =
+  const [roleRows, assignRows, memberRows, viewerContactRows, barred, groupProfileRows] =
     await Promise.all([
       db
         .select()
@@ -105,6 +114,10 @@ export async function getGroupRosterWithRoles(
           displayName: users.displayName,
           image: users.image,
           avatarDecoration: users.avatarDecoration,
+          emojiStatus: users.emojiStatus,
+          themePrimary: users.themePrimary,
+          themeAccent: users.themeAccent,
+          profileStyle: users.profileStyle,
           presenceStatus: users.presenceStatus,
           lastSeen: users.lastSeen,
           status: users.status,
@@ -120,7 +133,13 @@ export async function getGroupRosterWithRoles(
         .from(contacts)
         .where(eq(contacts.ownerUserId, viewerId)),
       blockedUserIds(db, viewerId),
+      db
+        .select()
+        .from(groupMemberProfiles)
+        .where(eq(groupMemberProfiles.chatId, chatId)),
     ]);
+
+  const groupProfileByUser = new Map(groupProfileRows.map((p) => [p.userId, p]));
 
   const roles: GroupCustomRole[] = roleRows.map((r) => ({
     id: r.id,
@@ -169,13 +188,20 @@ export async function getGroupRosterWithRoles(
       : resolveActiveCustomStatus(m);
     const customRoles = memberRoleMap.get(m.userId) ?? [];
 
+    const ov = groupProfileByUser.get(m.userId);
     return {
       userId: m.userId,
       username: m.username,
       name: m.name,
       displayName: m.displayName,
-      image: showPhoto ? m.image : null,
+      image: showPhoto ? (ov?.avatarUrl || m.image) : null,
       avatarDecoration: showPhoto ? m.avatarDecoration : null,
+      emojiStatus: isBlocked ? null : m.emojiStatus,
+      themePrimary: isBlocked ? null : m.themePrimary,
+      themeAccent: isBlocked ? null : m.themeAccent,
+      profileStyle: isBlocked ? null : parseProfileStyle(m.profileStyle),
+      groupNickname: isBlocked ? null : (ov?.nickname ?? null),
+      groupAvatar: showPhoto ? (ov?.avatarUrl ?? null) : null,
       groupRole: m.partRole,
       customRoles,
       topColor: customRoles[0]?.color ?? null,

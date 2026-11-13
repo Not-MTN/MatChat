@@ -11,6 +11,7 @@ import {
   releaseExclusive,
   requestExclusive,
   resume,
+  seek,
   unlockAudio,
   usePlayerPosition,
   usePlayerState,
@@ -666,6 +667,8 @@ function VideoMessageCircle({
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [circleSpeed, setCircleSpeed] = useState<1 | 1.5 | 2>(1);
+  const [circleMuted, setCircleMuted] = useState(false);
   const { blobUrl, progress: dlProgress, error, load } = useAttachmentMedia(a, { immediate: timed });
   const wantPlay = useRef(false);
   const concealed = useScreenshotGuard(timed && !!blobUrl);
@@ -746,7 +749,7 @@ function VideoMessageCircle({
             src={blobUrl ?? undefined}
             playsInline
             preload="metadata"
-            muted={false}
+            muted={circleMuted}
             draggable={false}
             onContextMenu={timed ? (e) => e.preventDefault() : undefined}
             disablePictureInPicture={timed}
@@ -807,6 +810,38 @@ function VideoMessageCircle({
           )}
           {concealed && <ConcealedVeil />}
         </div>
+        {/* Telegram Circle 2.0: Speed & Mute floating pills while playing */}
+        {playing && blobUrl && (
+          <div className="mt-1.5 flex items-center justify-center gap-1.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                const next: 1 | 1.5 | 2 =
+                  circleSpeed === 1 ? 1.5 : circleSpeed === 1.5 ? 2 : 1;
+                setCircleSpeed(next);
+                if (videoRef.current) {
+                  try {
+                    videoRef.current.playbackRate = next;
+                  } catch {}
+                }
+              }}
+              className="rounded-full bg-panel/90 px-2 py-0.5 text-[10px] font-extrabold tabular-nums text-ink ring-1 ring-line hover:bg-hover"
+            >
+              {circleSpeed}x
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setCircleMuted((m) => !m);
+              }}
+              className="rounded-full bg-panel/90 px-2 py-0.5 text-[10px] font-bold text-mist ring-1 ring-line hover:text-ink"
+            >
+              {circleMuted ? "Unmute" : "Mute"}
+            </button>
+          </div>
+        )}
         {onOpen && (
           <button
             type="button"
@@ -967,14 +1002,40 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
     }
   };
 
+  const scrubVoice = async (frac: number) => {
+    const clamped = Math.max(0, Math.min(1, frac));
+    if (!blobUrl) {
+      wantPlay.current = true;
+      await load();
+      return;
+    }
+    const targetMs = duration > 0 ? Math.round(clamped * duration) : 0;
+    if (isMine) {
+      seek(targetMs);
+      if (player.status === "paused") await resume();
+      return;
+    }
+    const track = matchatTrackFromAttachment(
+      { id: a.id, filename: "Voice message", duration: a.duration },
+      blobUrl
+    );
+    track.title = "Voice message";
+    track.artist = "Voice message";
+    if (!holding.current) {
+      requestExclusive("voice");
+      holding.current = true;
+    }
+    await play(track, targetMs, "chat");
+  };
+
   return (
-    <div className="mt-1.5">
-      <div className="flex w-[min(272px,100%)] items-center gap-2">
+    <div className="mt-1.5 max-w-full">
+      <div className="flex w-[min(272px,76vw)] max-w-full items-center gap-1.5 sm:gap-2">
         <button
           onClick={() => void toggle()}
           onPointerDown={() => unlockAudio()}
           aria-label={playing ? "Pause" : "Play voice message"}
-          className={`media-btn relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 touch-manipulation sm:h-10 sm:w-10 ${
+          className={`media-btn relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 touch-manipulation ${
             mine ? "bg-white/20 text-white" : "bg-accent text-white"
           }`}
         >
@@ -983,7 +1044,7 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
             <span className="absolute -inset-0.5 rounded-full border-2 border-transparent border-t-current opacity-70 animate-spin" />
           )}
         </button>
-        <div className="media-track relative flex h-7 flex-1 items-center overflow-hidden rounded-lg px-1">
+        <div className="media-track relative flex h-7 min-w-0 flex-1 items-center overflow-hidden rounded-lg px-1">
           {!blobUrl && !error ? (
             <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-black/20">
               <div
@@ -1000,7 +1061,13 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
               <PersianText text={"retry download"} />
             </button>
           ) : (
-            <VoiceWaveform seed={a.id} active={isMine} mine={mine} duration={duration} />
+            <VoiceWaveform
+              seed={a.id}
+              active={isMine}
+              mine={mine}
+              duration={duration}
+              onScrub={(f) => void scrubVoice(f)}
+            />
           )}
         </div>
         <VoiceTime active={isMine} playing={playing} duration={duration} mine={mine} />
@@ -1030,7 +1097,7 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
         </button>
       </div>
       {(transcribing || captionText) && (
-        <p className={`mt-1 max-w-[272px] rounded-lg px-2 py-1 text-[11px] italic ${mine ? "bg-black/20 text-white/90" : "bg-hover text-mist"}`}>
+        <p className={`mt-1 max-w-[min(272px,76vw)] rounded-lg px-2 py-1 text-[11px] italic ${mine ? "bg-black/20 text-white/90" : "bg-hover text-mist"}`}>
           {transcribing && !captionText ? "Listening…" : captionText}
         </p>
       )}
@@ -1043,18 +1110,33 @@ function VoiceWaveform({
   active,
   mine,
   duration,
+  onScrub,
 }: {
   seed: string;
   active: boolean;
   mine: boolean;
   duration: number;
+  onScrub?: (fraction: number) => void;
 }) {
   const { positionMs } = usePlayerPosition();
   const pos = active ? positionMs : 0;
   const pct = duration ? Math.min(100, (pos / duration) * 100) : 0;
   const bars = 22;
   return (
-    <div className="flex h-6 w-full items-center justify-between gap-[2px]" data-voice-waveform="">
+    <div
+      className="flex h-6 w-full cursor-pointer items-center justify-between gap-[2px] touch-none select-none"
+      data-voice-waveform=""
+      onClick={(e) => {
+        if (!onScrub) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const isRtl =
+          typeof document !== "undefined" &&
+          document.documentElement.dir === "rtl";
+        const raw = (e.clientX - rect.left) / rect.width;
+        onScrub(isRtl ? 1 - raw : raw);
+      }}
+    >
       {Array.from({ length: bars }, (_, idx) => {
         const ch = seed.charCodeAt(idx % Math.max(1, seed.length)) || 42;
         const h = 24 + ((ch * (idx + 3) * 17) % 72);

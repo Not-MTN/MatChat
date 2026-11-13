@@ -323,13 +323,19 @@ export async function POST(req: NextRequest) {
   let resolvedType =
     type ?? (music ? "music" : attachments && attachments.length ? attachments[0].type : "text");
   if (music) {
+    const shareExtras = {
+      ...(music.listenInvite ? { listenInvite: true } : {}),
+      ...(typeof music.clipStartMs === "number" ? { clipStartMs: music.clipStartMs } : {}),
+      ...(typeof music.clipEndMs === "number" ? { clipEndMs: music.clipEndMs } : {}),
+      ...(music.dedication ? { dedication: music.dedication } : {}),
+    };
     if (music.provider === "matchat") {
       if ((attachments?.length ?? 0) === 0) {
         const song = await songById(db, music.trackId);
         if (!song) return NextResponse.json({ error: "That song is not in the catalog" }, { status: 400 });
-        musicMetadata = { music: { ...songToTrack(song), ...(music.listenInvite ? { listenInvite: true } : {}) } };
+        musicMetadata = { music: { ...songToTrack(song), ...shareExtras } };
       } else {
-        musicMetadata = { music: { ...music, ...(music.listenInvite ? { listenInvite: true } : {}) } };
+        musicMetadata = { music: { ...music, ...shareExtras } };
       }
       resolvedType = "music";
     } else {
@@ -347,7 +353,7 @@ export async function POST(req: NextRequest) {
           ...trackToSnapshot(authoritative),
           // The invitation is consent to offer a chat-scoped live session;
           // recipients must opt in and the session endpoint rechecks membership.
-          ...(music.listenInvite ? { listenInvite: true } : {}),
+          ...shareExtras,
         },
       };
       resolvedType = "music";

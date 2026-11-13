@@ -10,7 +10,7 @@
  * they are checked here against real rendered React in a DOM (jsdom), driving
  * the actual components — not a copy of their logic.
  */
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { JSDOM } from "jsdom";
 /*
@@ -2694,44 +2694,26 @@ async function main() {
     // therefore not imply the feature exists or is imminent.
     check(
       !/description:\s*"[^"]*coming soon/i.test(windowSrc),
-      "no user-facing copy promises the feature is 'coming soon'"
+      "no user-facing copy promises a feature is 'coming soon'"
     );
     check(
-      windowSrc.includes("aren't available") &&
-        windowSrc.includes("no calling infrastructure"),
-      "…they state plainly that calling is unavailable in this build"
-    );
-    check(
-      headerSrc.includes('label="Voice call (unavailable)"') &&
-        headerSrc.includes('label="Video call (unavailable)"'),
-      "the unavailability is in the accessible name, not only the toast"
+      headerSrc.includes('label="Voice call"') &&
+        headerSrc.includes('label="Video call"') &&
+        headerSrc.includes("matchat:start-call"),
+      "direct chat header triggers live 1:1 Voice and Video calls"
     );
     check(
       headerSrc.includes('{chat?.type === "direct" && ('),
-      "call buttons appear only in direct chats, never in groups or channels"
+      "1:1 call buttons appear only in direct chats, never in secret chats or channels"
     );
-
-    // No half-built calling surface may creep in without the infrastructure.
-    check(
-      !existsSync(new URL("../app/api/calls", import.meta.url)),
-      "no calling API exists while its prerequisites are unmet"
-    );
-    // getUserMedia here is the voice/video-note recorder, not a call. Any
-    // WebRTC *call* must still be absent.
     check(
       !/new RTCPeerConnection|RTCPeerConnection\(/.test(windowSrc),
-      "no WebRTC call media code is wired into the chat window"
+      "WebRTC peer connections remain isolated in lib/voice-room-rtc.ts, never inside ChatWindow"
     );
-
-    // The decision has to be written down, or it reads as an oversight.
     const spec = readFileSync(new URL("../docs/CALLS.md", import.meta.url), "utf8");
     check(
-      spec.includes("Status: not implemented"),
-      "docs/CALLS.md records the status unambiguously"
-    );
-    check(
-      spec.includes("TURN") && spec.includes("call_signals"),
-      "…and specifies both blockers: the TURN relay and the signalling design"
+      spec.includes("Status: implemented") && spec.includes("TURN"),
+      "docs/CALLS.md records the P2P WebRTC call architecture and TURN notes"
     );
   }
 
@@ -17955,6 +17937,213 @@ async function main() {
     );
     await act(async () => voiceView.root.unmount());
     voiceView.host.remove();
+    g.fetch = origFetch;
+  }
+
+  section("Platform v5 UI: 1:1 Voice/Video Calls, Send Effects, Per-Chat Themes, Smart Queue 2.0 & In-Chat Games");
+  {
+    const { ChatHeader } = await import("../components/chat/ChatHeader");
+    const { ChatThemeSheet } = await import("../components/chat/ChatThemeSheet");
+    const { getChatTheme } = await import("../lib/chat-themes");
+    const { ChatCollabBar } = await import("../components/chat/ChatCollabBar");
+    const { MessageGroup } = await import("../components/chat/MessageList");
+    const { ProfileCardProvider } = await import("../components/profile/ProfileCardProvider");
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrap = (node: React.ReactElement) =>
+      el(
+        QueryClientProvider,
+        { client },
+        el(
+          ProfileCardProvider,
+          { onOpenFullProfile: () => {}, onEditSelfProfile: () => {} },
+          node
+        )
+      );
+
+    // 1. Direct ChatHeader dispatches matchat:start-call (Voice & Video) and matchat:open-chat-theme
+    const callEvents: Array<{ chatId?: string; peerId?: string | null; withVideo?: boolean }> = [];
+    let themeEventChatId: string | null = null;
+    const onStartCall = (e: Event) => {
+      callEvents.push((e as CustomEvent).detail);
+    };
+    const onThemeOpen = (e: Event) => {
+      themeEventChatId = (e as CustomEvent<{ chatId?: string }>).detail?.chatId ?? null;
+    };
+    dom.window.addEventListener("matchat:start-call", onStartCall);
+    dom.window.addEventListener("matchat:open-chat-theme", onThemeOpen);
+
+    const hdr = await render(
+      wrap(
+        el(ChatHeader, {
+          chatId: "dm-call-1",
+          chat: {
+            id: "dm-call-1",
+            type: "direct",
+            name: null,
+            avatarUrl: null,
+            createdBy: "u-me",
+            memberCount: 2,
+            lastMessageAt: new Date().toISOString(),
+            lastMessage: null,
+            unreadCount: 0,
+            mutedUntil: null,
+            pinnedAt: null,
+            archivedAt: null,
+            folder: null,
+            peer: {
+              id: "u-peer",
+              username: "aria",
+              name: "Aria",
+              displayName: "Aria",
+              image: null,
+              isOnline: true,
+              lastSeenAt: null,
+            },
+          } as never,
+          title: "Aria",
+          subtitle: "online",
+          isSecret: false,
+          isChannel: false,
+          isGroupish: false,
+          onBack: () => {},
+          onOpenProfile: () => {},
+          onOpenSearch: () => {},
+        })
+      )
+    );
+    const videoBtn = hdr.host.querySelector('button[aria-label="Video call"]') as HTMLButtonElement | null;
+    const voiceBtn = hdr.host.querySelector('button[aria-label="Voice call"]') as HTMLButtonElement | null;
+    const themeBtn = hdr.host.querySelector('button[aria-label="Chat theme"]') as HTMLButtonElement | null;
+    await act(async () => {
+      voiceBtn?.click();
+      videoBtn?.click();
+      themeBtn?.click();
+      await flush();
+    });
+    check(
+      callEvents.length === 2 &&
+        callEvents[0]?.withVideo === false &&
+        callEvents[1]?.withVideo === true &&
+        callEvents[1]?.peerId === "u-peer",
+      "Direct ChatHeader Voice call and Video call buttons dispatch live P2P call events"
+    );
+    check(
+      themeEventChatId === "dm-call-1",
+      "ChatHeader Chat theme button opens per-conversation theme picker"
+    );
+    dom.window.removeEventListener("matchat:start-call", onStartCall);
+    dom.window.removeEventListener("matchat:open-chat-theme", onThemeOpen);
+    await act(async () => hdr.root.unmount());
+    hdr.host.remove();
+
+    // 2. ChatThemeSheet applies per-chat mesh theme immediately
+    const themeView = await render(
+      wrap(el(ChatThemeSheet, { chatId: "dm-call-1", open: true, onClose: () => {} }))
+    );
+    const cyberBtn = [...themeView.host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Cyber Neon")
+    );
+    await act(async () => {
+      cyberBtn?.click();
+      await flush();
+    });
+    check(
+      getChatTheme("dm-call-1").id === "cyber_neon",
+      "ChatThemeSheet persists per-chat Cyber Neon mesh theme and custom bubble palette"
+    );
+    await act(async () => themeView.root.unmount());
+    themeView.host.remove();
+
+    // 3. Message Send Effects: Invisible Ink veils message until tapped
+    const inkView = await render(
+      wrap(
+        el(MessageGroup, {
+          messages: [
+            {
+              id: "msg-ink-1",
+              chatId: "dm-call-1",
+              senderId: "u-peer",
+              senderName: "Aria",
+              senderUsername: "aria",
+              senderImage: null,
+              type: "text",
+              content: "[fx:ink] Secret surprise party at 8pm!",
+              createdAt: new Date().toISOString(),
+              editedAt: null,
+              deletedAt: null,
+              replyTo: null,
+              attachments: [],
+              reactions: [],
+              pinnedAt: null,
+            } as never,
+          ],
+          mine: false,
+          group: false,
+          secret: false,
+          currentUserId: "u-me",
+          memberUsernames: new Set(["aria"]),
+          selectionMode: false,
+          selectedIds: new Set(),
+          onToggleSelect: () => {},
+          onReply: () => {},
+          onReact: () => {},
+          onOpenMenu: () => {},
+          onJumpToMessage: () => {},
+          onRetry: () => {},
+          onMention: () => {},
+          onHashtag: () => {},
+        })
+      )
+    );
+    check(
+      (inkView.host.textContent ?? "").includes("Invisible Ink") &&
+        !(inkView.host.textContent ?? "").includes("Secret surprise party at 8pm!"),
+      "Invisible Ink send effect conceals message text until tapped"
+    );
+    const revealBtn = [...inkView.host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Invisible Ink")
+    );
+    await act(async () => {
+      revealBtn?.click();
+      await flush();
+    });
+    check(
+      (inkView.host.textContent ?? "").includes("Secret surprise party at 8pm!"),
+      "tapping Invisible Ink veil reveals the hidden message text"
+    );
+    await act(async () => inkView.root.unmount());
+    inkView.host.remove();
+
+    // 4. Direct ChatCollabBar renders 1v1 Games pill dispatching matchat:open-start-game
+    const origFetch = g.fetch;
+    g.fetch = (async () =>
+      new Response(JSON.stringify({ checklists: [], board: { strokes: [] }, brackets: [], rooms: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+    let openedStartGame = false;
+    const onOpenStartGame = () => {
+      openedStartGame = true;
+    };
+    dom.window.addEventListener("matchat:open-start-game", onOpenStartGame);
+    const collab = await render(
+      wrap(el(ChatCollabBar, { chatId: "dm-call-1", currentUserId: "u-me", isDirect: true }))
+    );
+    const duelBtn = [...collab.host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("1v1 Games")
+    );
+    await act(async () => {
+      duelBtn?.click();
+      await flush();
+    });
+    check(
+      openedStartGame,
+      "Direct ChatCollabBar 1v1 Games pill opens StartGameModal in-place"
+    );
+    dom.window.removeEventListener("matchat:open-start-game", onOpenStartGame);
+    await act(async () => collab.root.unmount());
+    collab.host.remove();
     g.fetch = origFetch;
   }
 

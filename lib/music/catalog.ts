@@ -73,6 +73,13 @@ export function rowToSong(r: SongRow): CatalogSong {
     artworkUrl: r.artworkUrl,
     audioUrl: r.audioUrl,
     durationMs: r.durationMs ?? null,
+    bpm: r.bpm ?? null,
+    musicalKey: r.musicalKey ?? null,
+    mood: r.mood ?? null,
+    canvasUrl: r.canvasUrl ?? null,
+    chorusStartMs: r.chorusStartMs ?? null,
+    syncedLyrics: r.syncedLyrics ?? null,
+    waveformPeaks: Array.isArray(r.waveformPeaks) ? (r.waveformPeaks as number[]) : null,
     plays: r.plays,
     uploadedBy: r.uploadedBy,
     addedBy: null,
@@ -136,6 +143,11 @@ export type CreateSongInput = {
   artworkKey?: string;
   audioMime?: string;
   durationMs?: number;
+  bpm?: number;
+  musicalKey?: string;
+  mood?: string;
+  canvasUrl?: string;
+  chorusStartMs?: number;
 };
 
 /**
@@ -180,6 +192,11 @@ export async function createSong(
       artworkKey: input.artworkKey ?? null,
       audioMime: input.audioMime ? clean(input.audioMime, 100) : null,
       durationMs: input.durationMs ?? null,
+      bpm: input.bpm != null && input.bpm >= 40 && input.bpm <= 240 ? Math.round(input.bpm) : null,
+      musicalKey: input.musicalKey ? clean(input.musicalKey, 16) : null,
+      mood: input.mood ? clean(input.mood, 40) : null,
+      canvasUrl: input.canvasUrl ? clean(input.canvasUrl, 2000) : null,
+      chorusStartMs: input.chorusStartMs != null && input.chorusStartMs >= 0 ? Math.round(input.chorusStartMs) : null,
       uploadedBy: adminId,
     })
     .returning();

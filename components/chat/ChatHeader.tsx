@@ -5,19 +5,9 @@ import { lastSeenText } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { IconButton } from "@/components/ui/IconButton";
+import { PaletteBoardIcon } from "@/components/ui/AppIcons";
 import { ArrowBack, BookmarkIcon, MoreVert, Phone, Video } from "./icons";
 import { useTopbarHeight } from "@/components/use-topbar-height";
-
-/**
- * The chat header: back button, title with avatar, presence/member subtitle,
- * the 1:1 call affordances and the info button.
- *
- * Extracted from ChatWindow as a pure view of the chat summary plus a few
- * callbacks, for the same reason every other strip was: a 2,000-line component
- * hides the fact that a feature has a view at all. The subtitle logic lived
- * inline in ChatWindow; it comes with the header because that is the only place
- * it is shown.
- */
 
 /** Best subtitle for the chat header: presence, a last-seen line, or member/subscriber counts. */
 export function headerSubtitle(chat: ChatSummary | null): { text: string; online: boolean } | null {
@@ -61,18 +51,15 @@ function ChatHeaderView({
   subtitle,
   onBack,
   onOpenProfile,
-  onNotAvailable,
   onSearchInChat,
   searching,
 }: ChatHeaderProps) {
-  // The mini player docks under this bar and lives outside the chat, so it
-  // reads the height from here rather than guessing at it.
   const headerRef = useTopbarHeight();
 
   return (
     <header
       ref={headerRef}
-      className="z-10 flex h-16 shrink-0 items-center gap-1 border-b border-line bg-panel/70 px-2 backdrop-blur-2xl"
+      className="z-10 flex h-14 shrink-0 items-center gap-0.5 border-b border-line bg-panel/75 px-1.5 backdrop-blur-2xl sm:h-16 sm:gap-1 sm:px-2"
     >
       {onBack && (
         <IconButton label="Back to chats" onClick={onBack} className="md:hidden">
@@ -82,24 +69,24 @@ function ChatHeaderView({
 
       <button
         onClick={onOpenProfile}
-        className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-1.5 py-1 text-start transition-colors hover:bg-hover"
+        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1 py-1 text-start transition-colors hover:bg-hover sm:gap-3 sm:px-1.5"
       >
         {chat?.type === "saved" ? (
-          <span className="flex h-[42px] w-[42px] items-center justify-center rounded-full bg-accent/15 text-accent">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent sm:h-[42px] sm:w-[42px]">
             <BookmarkIcon />
           </span>
         ) : (
-          <Avatar label={title} src={chat?.peer?.image} size={42} online={chat?.peer?.isOnline} />
+          <Avatar label={title} src={chat?.peer?.image} size={38} online={chat?.peer?.isOnline} />
         )}
         <span className="min-w-0">
           <span className="flex min-w-0 items-center gap-1">
-            <span className="truncate text-[16px] font-semibold leading-tight text-ink">{title}</span>
-            {/* Same set the profile sheet and the message rows read, so an open
-                conversation, its log and the person's profile always agree. */}
+            <span className="truncate text-[15px] font-semibold leading-tight text-ink sm:text-[16px]">
+              {title}
+            </span>
             <OfficialMark id={chat?.peer?.id} size={13} />
           </span>
           <span
-            className={`block truncate text-[13px] leading-tight ${
+            className={`block truncate text-[12px] leading-tight sm:text-[13px] ${
               subtitle?.online ? "text-online" : "text-mist"
             }`}
           >
@@ -108,17 +95,39 @@ function ChatHeaderView({
         </span>
       </button>
 
-      {/*
-        Only offered in direct chats: a 1:1 call has no meaning in a group or
-        a broadcast channel, and showing a dead control there is worse than
-        showing none.
-      */}
+      {/* 1:1 Private Voice & Video Calls in direct chats */}
       {chat?.type === "direct" && (
         <>
-          <IconButton label="Voice call (unavailable)" onClick={() => onNotAvailable("Voice calls")}>
+          <IconButton
+            label="Voice call"
+            onClick={() => {
+              window.dispatchEvent(
+                new window.CustomEvent("matchat:start-call", {
+                  detail: {
+                    chatId: chat.id,
+                    peerId: chat.peer?.id ?? null,
+                    withVideo: false,
+                  },
+                })
+              );
+            }}
+          >
             <Phone />
           </IconButton>
-          <IconButton label="Video call (unavailable)" onClick={() => onNotAvailable("Video calls")}>
+          <IconButton
+            label="Video call"
+            onClick={() => {
+              window.dispatchEvent(
+                new window.CustomEvent("matchat:start-call", {
+                  detail: {
+                    chatId: chat.id,
+                    peerId: chat.peer?.id ?? null,
+                    withVideo: true,
+                  },
+                })
+              );
+            }}
+          >
             <Video />
           </IconButton>
         </>
@@ -129,7 +138,7 @@ function ChatHeaderView({
             label="Voice lounge"
             onClick={() => {
               window.dispatchEvent(
-                new CustomEvent("matchat:toggle-voice-lounge", {
+                new window.CustomEvent("matchat:toggle-voice-lounge", {
                   detail: { chatId: chat.id },
                 })
               );
@@ -141,7 +150,7 @@ function ChatHeaderView({
             label="Member list"
             onClick={() => {
               window.dispatchEvent(
-                new CustomEvent("matchat:toggle-group-sidebar", {
+                new window.CustomEvent("matchat:toggle-group-sidebar", {
                   detail: { chatId: chat.id },
                 })
               );
@@ -150,6 +159,20 @@ function ChatHeaderView({
             <UsersSidebarGlyph />
           </IconButton>
         </>
+      )}
+      {chat && chat.type !== "secret" && (
+        <IconButton
+          label="Chat theme"
+          onClick={() => {
+            window.dispatchEvent(
+              new window.CustomEvent("matchat:open-chat-theme", {
+                detail: { chatId: chat.id },
+              })
+            );
+          }}
+        >
+          <PaletteBoardIcon size={18} />
+        </IconButton>
       )}
       {onSearchInChat && (
         <IconButton
@@ -167,14 +190,6 @@ function ChatHeaderView({
   );
 }
 
-/**
- * Memoised on what the bar shows rather than on the subtitle object's identity.
- * ChatWindow re-renders on every keystroke in the composer and builds a fresh
- * subtitle object each time; comparing its text and flag instead keeps a
- * "last seen 5 minutes ago" line ticking (it is recomputed by the parent on
- * every render) while sparing the header — avatar, title, five icon buttons —
- * a rebuild per character typed.
- */
 export const ChatHeader = memo(ChatHeaderView, (a, b) =>
   a.chat === b.chat &&
   a.title === b.title &&
@@ -213,4 +228,3 @@ function UsersSidebarGlyph() {
     </svg>
   );
 }
-

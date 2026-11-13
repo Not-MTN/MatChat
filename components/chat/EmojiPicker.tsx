@@ -4,66 +4,55 @@ import React, { useCallback, useMemo, useRef, useState } from "react";
 import { EMOJI_CATEGORIES, searchEmojis } from "@/lib/emoji-data";
 import { clearRecent, mergeQuickReactions, recordRecent, useRecent, type RecentKind } from "@/lib/recent-picks";
 import { GifPanel, StickerPanel, type GifPick, type StickerPick } from "./StickerGifPanels";
-
-/**
- * The reusable, categorized emoji picker.
- *
- *   • emoji are grouped into browsable categories with a tab strip,
- *   • a search box understands meaning ("love", "party", "food"), not just glyphs,
- *   • the grid is built with CSS auto-fill so cells stay a comfortable tap size on
- *     every screen and reflow instead of overflowing,
- *   • it only renders the emoji that actually exist (no gaps / tofu from "range"
- *     dumps), which is also why it looks consistent across devices.
- *
- * 873 emoji is a lot of DOM, so the grid leans on two things to stay instant:
- * memoized sections/buttons (typing in the search box must not rebuild the
- * browsable grid) and `content-visibility: auto` per section, which lets the
- * browser skip painting the sections that are below the fold.
- */
+import { CustomEmojiInline, PackMakerModal, useCustomEmojiPacks } from "./CustomEmoji";
+import {
+  BoltZapIcon,
+  GifTabIcon,
+  PackEmblemIcon,
+  PickerCategoryIcon,
+  SearchEmptyGraphic,
+  SparklePrismIcon,
+  StickerTabIcon,
+} from "@/components/ui/AppIcons";
 
 const RECENT_ID = "recent";
-
-const CATEGORY_GLYPHS: Record<string, string> = {
-  [RECENT_ID]: "🕘",
-  smileys: "😀",
-  gestures: "👍",
-  hearts: "❤️",
-  animals: "🐶",
-  food: "🍕",
-  activity: "⚽",
-  travel: "✈️",
-  objects: "💡",
-  symbols: "💯",
-  flags: "🌍",
-};
 
 const searchTerms = (query: string) =>
   searchEmojis(query).map((e) => ({ char: e }));
 
-/** Some sections were hand-picked with the odd repeated glyph; render each once. */
 function uniqueEmojis(list: string[]): string[] {
   return Array.from(new Set(list));
 }
+
+export type HoveredEmojiInfo = {
+  token: string;
+  title: string;
+  subtitle: string;
+  isCustom?: boolean;
+};
 
 export const EmojiButton = React.memo(function EmojiButton({
   char,
   label,
   onClick,
+  onHover,
   size = "md",
 }: {
   char: string;
   label?: string;
   onClick: (char: string) => void;
+  onHover?: (char: string) => void;
   size?: "sm" | "md";
 }) {
-  const dim = size === "sm" ? "h-8 w-8 text-xl" : "h-10 w-10 text-2xl";
+  const dim = size === "sm" ? "h-8 w-8 text-xl" : "h-9 w-9 text-[22px]";
   return (
     <button
       type="button"
       onClick={() => onClick(char)}
+      onMouseEnter={onHover ? () => onHover(char) : undefined}
       title={label || char}
       aria-label={label || char}
-      className={`emoji-btn flex select-none items-center justify-center rounded-xl leading-none transition-transform duration-100 hover:scale-110 hover:bg-hover-2 active:scale-95 ${dim}`}
+      className={`emoji-btn flex select-none items-center justify-center rounded-xl leading-none transition-transform duration-100 hover:scale-115 hover:bg-hover-2 active:scale-95 ${dim}`}
     >
       <span className="leading-none">{char}</span>
     </button>
@@ -75,36 +64,44 @@ const EmojiSection = React.memo(function EmojiSection({
   name,
   emojis,
   onPick,
+  onHover,
   onClear,
 }: {
   id: string;
   name: string;
   emojis: string[];
   onPick: (char: string) => void;
-  /** Present on the "Frequently used" section only. */
+  onHover?: (char: string, catName: string) => void;
   onClear?: () => void;
 }) {
+  const handleHover = useCallback(
+    (char: string) => {
+      onHover?.(char, name);
+    },
+    [onHover, name]
+  );
+
   return (
     <section
       data-emojicat={id}
-      className="mb-2 last:mb-0"
-      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 260px" }}
+      className="mb-2.5 last:mb-0"
+      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 240px" }}
     >
-      <h3 className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-pop/95 px-1 py-1 text-[11px] font-semibold uppercase tracking-wide text-fog backdrop-blur-sm">
+      <h3 className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10.5px] font-bold uppercase tracking-wider text-fog backdrop-blur-md">
         <span>{name}</span>
         {onClear && (
           <button
             type="button"
             onClick={onClear}
-            className="rounded px-1 text-[10px] font-medium normal-case tracking-normal text-fog hover:text-ink"
+            className="rounded px-1.5 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-fog transition hover:bg-hover-2 hover:text-ink"
           >
             Clear
           </button>
         )}
       </h3>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(40px,1fr))] justify-items-center gap-0.5">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(36px,1fr))] justify-items-center gap-0.5">
         {emojis.map((e) => (
-          <EmojiButton key={e} char={e} onClick={onPick} />
+          <EmojiButton key={e} char={e} onClick={onPick} onHover={handleHover} />
         ))}
       </div>
     </section>
@@ -113,7 +110,12 @@ const EmojiSection = React.memo(function EmojiSection({
 
 export type PickerTab = "emoji" | "stickers" | "gifs";
 
-const TAB_LABELS: Record<PickerTab, string> = { emoji: "Emoji", stickers: "Stickers", gifs: "GIFs" };
+const TAB_LABELS: Record<PickerTab, string> = {
+  emoji: "Emoji",
+  stickers: "Stickers",
+  gifs: "GIFs",
+};
+
 const TAB_PLACEHOLDER: Record<PickerTab, string> = {
   emoji: "Search emoji",
   stickers: "Search stickers",
@@ -122,25 +124,21 @@ const TAB_PLACEHOLDER: Record<PickerTab, string> = {
 
 export function EmojiPickerPanel({
   onPick,
+  onPickSuper,
   quick,
-  bodyHeight = "min(46vh, 380px)",
+  bodyHeight = "min(48vh, 390px)",
   placeholder,
   recentKind = "emoji",
   onPickSticker,
   onPickGif,
 }: {
-  /** Called with the chosen emoji character. */
   onPick: (char: string) => void;
-  /** Optional quick-reactions row shown above the grid (defaults; recents are merged in). */
+  onPickSuper?: (char: string) => void;
   quick?: string[];
-  /** CSS height for the scrollable grid body. */
   bodyHeight?: string;
   placeholder?: string;
-  /** Which "frequently used" list this picker reads from and records into. */
   recentKind?: Extract<RecentKind, "emoji" | "reaction">;
-  /** When given, a Stickers tab is shown. */
   onPickSticker?: (pick: StickerPick) => void;
-  /** When given, a GIFs tab is shown. */
   onPickGif?: (pick: GifPick) => void;
 }) {
   const translateStaticLabel = usePersianText();
@@ -148,6 +146,11 @@ export function EmojiPickerPanel({
   const [tab, setTab] = useState<PickerTab>("emoji");
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<string>(EMOJI_CATEGORIES[0].id);
+  const [superMode, setSuperMode] = useState(false);
+  const [packMakerOpen, setPackMakerOpen] = useState(false);
+  const [hovered, setHovered] = useState<HoveredEmojiInfo | null>(null);
+  const customPacks = useCustomEmojiPacks();
+  const emojiPacks = useMemo(() => customPacks.filter((p) => p.kind === "emoji"), [customPacks]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
 
@@ -157,22 +160,24 @@ export function EmojiPickerPanel({
 
   const pickEmoji = useCallback(
     (char: string) => {
-      onPick(char);
+      if (superMode && onPickSuper) {
+        onPickSuper(char);
+      } else {
+        onPick(char);
+      }
       recordRecent(recentKind, char);
     },
-    [onPick, recentKind]
+    [onPick, onPickSuper, recentKind, superMode]
   );
 
   const searching = query.trim().length > 0;
-
   const results = useMemo(() => (searching ? searchTerms(query) : []), [query, searching]);
 
-  /** Precomputed once: each category's glyphs with duplicates removed. */
   const baseSections = useMemo(
     () => EMOJI_CATEGORIES.map((cat) => ({ id: cat.id, name: cat.name, emojis: uniqueEmojis(cat.emojis) })),
     []
   );
-  /** "Frequently used" goes first, like Telegram, but only once there is something in it. */
+
   const sections = useMemo(
     () =>
       recentChars.length
@@ -181,6 +186,15 @@ export function EmojiPickerPanel({
     [baseSections, recentChars]
   );
   const firstSectionId = sections[0].id;
+
+  const allSectionIds = useMemo(
+    () => [
+      ...(recentChars.length ? [RECENT_ID] : []),
+      ...emojiPacks.map((p) => `pack-${p.id}`),
+      ...baseSections.map((s) => s.id),
+    ],
+    [recentChars.length, emojiPacks, baseSections]
+  );
 
   const changeQuery = (value: string) => {
     setQuery(value);
@@ -199,18 +213,12 @@ export function EmojiPickerPanel({
     setActive(firstSectionId);
   };
 
-  /** Offset of a category header inside the scroll body's content. */
   const offsetInBody = useCallback((body: HTMLElement, el: HTMLElement) => {
     const bodyRect = body.getBoundingClientRect();
     const elRect = el.getBoundingClientRect();
     return elRect.top - bodyRect.top + body.scrollTop;
   }, []);
 
-  /**
-   * Scroll the grid to a category. `scrollTo({behavior})` is not implemented
-   * everywhere (older Safari accepts only scrollTo(x, y)), so fall back to
-   * assigning scrollTop rather than throwing inside a click handler.
-   */
   const smoothScrollTo = (el: HTMLElement, top: number) => {
     try {
       el.scrollTo({ top, behavior: "smooth" });
@@ -228,48 +236,75 @@ export function EmojiPickerPanel({
     }
   };
 
-  // Keep the highlighted tab in sync with the grid, at most once per frame.
   const handleScroll = () => {
     if (rafRef.current != null) return;
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
       const body = bodyRef.current;
       if (!body) return;
-      let current = firstSectionId;
-      for (const cat of sections) {
-        const el = body.querySelector<HTMLElement>(`[data-emojicat="${cat.id}"]`);
-        if (el && offsetInBody(body, el) - body.scrollTop <= 12) current = cat.id;
+      let current = allSectionIds[0] ?? firstSectionId;
+      for (const id of allSectionIds) {
+        const el = body.querySelector<HTMLElement>(`[data-emojicat="${id}"]`);
+        if (el && offsetInBody(body, el) - body.scrollTop <= 14) current = id;
       }
       setActive((prev) => (prev === current ? prev : current));
     });
   };
 
+  const handleStandardHover = useCallback((char: string, catName: string) => {
+    setHovered({
+      token: char,
+      title: char,
+      subtitle: catName,
+      isCustom: false,
+    });
+  }, []);
+
   return (
-    <div className="w-full select-none overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-xl">
-      {/* Emoji / Stickers / GIFs switcher */}
+    <div className="w-full select-none overflow-hidden rounded-2xl border border-line/70 bg-pop/96 shadow-pop backdrop-blur-2xl">
+      {/* Segmented Glass Top Switcher: Emoji · Stickers · GIFs */}
       {hasTabs && (
-        <div className="flex gap-1 px-2 pt-2" role="tablist" aria-label={translateStaticLabel("Picker sections")}>
+        <div
+          className="grid grid-cols-3 gap-1 border-b border-line/50 bg-inset/40 p-1.5"
+          role="tablist"
+          aria-label={translateStaticLabel("Picker sections")}
+        >
           {(["emoji", "stickers", "gifs"] as PickerTab[])
             .filter((t) => t === "emoji" || (t === "stickers" ? !!onPickSticker : !!onPickGif))
-            .map((t) => (
-              <button
-                key={t}
-                type="button"
-                role="tab"
-                aria-selected={tab === t}
-                onClick={() => switchTab(t)}
-                className={`flex-1 rounded-lg py-1.5 text-[12px] font-semibold transition-colors ${
-                  tab === t ? "bg-accent/15 text-accent" : "text-fog hover:bg-hover-2 hover:text-ink"
-                }`}
-              >
-                {TAB_LABELS[t]}
-              </button>
-            ))}
+            .map((t) => {
+              const isSelected = tab === t;
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => switchTab(t)}
+                  className={`relative flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-[12px] font-bold transition-all ${
+                    isSelected
+                      ? "bg-panel text-ink shadow-sm ring-1 ring-line/60"
+                      : "text-fog hover:bg-hover-2/60 hover:text-ink"
+                  }`}
+                >
+                  {t === "emoji" ? (
+                    <PickerCategoryIcon id="smileys" size={14} className={isSelected ? "text-accent" : ""} />
+                  ) : t === "stickers" ? (
+                    <StickerTabIcon size={14} className={isSelected ? "text-accent" : ""} />
+                  ) : (
+                    <GifTabIcon size={14} className={isSelected ? "text-accent" : ""} />
+                  )}
+                  <span>{TAB_LABELS[t]}</span>
+                  {isSelected && (
+                    <span className="abs-center-x tab-indicator-anim absolute -bottom-[2px] h-[2.5px] w-6 rounded-full bg-accent" />
+                  )}
+                </button>
+              );
+            })}
         </div>
       )}
 
-      {/* Search + category tabs (fixed header, never scrolls away) */}
-      <div className="flex flex-col gap-1 p-2 pb-1.5">
+      {/* Search Bar */}
+      <div className="p-2 pb-1.5">
         <div className="relative">
           <span className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-fog">
             <SearchMini />
@@ -279,10 +314,11 @@ export function EmojiPickerPanel({
             onChange={(e) => changeQuery(e.target.value)}
             placeholder={placeholder ?? TAB_PLACEHOLDER[tab]}
             aria-label={TAB_PLACEHOLDER[tab]}
-            className="w-full rounded-xl border border-line bg-canvas/50 py-2 ps-9 pe-9 text-sm text-ink placeholder:text-fog outline-none transition-colors focus:border-accent/50"
+            className="w-full rounded-xl border border-line/70 bg-inset/60 py-2 ps-9 pe-9 text-[13px] text-ink placeholder:text-fog outline-none transition-colors focus:border-accent/60 focus:bg-canvas/70"
           />
           {query && (
             <button
+              type="button"
               onClick={clearSearch}
               aria-label={translateStaticLabel("Clear search")}
               className="absolute end-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover-2 hover:text-ink"
@@ -291,33 +327,9 @@ export function EmojiPickerPanel({
             </button>
           )}
         </div>
-
-        {tab === "emoji" && !searching && (
-          <div className="flex gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {sections.map((cat) => {
-              const isActive = active === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  title={cat.name}
-                  aria-label={cat.name}
-                  onClick={() => scrollToCategory(cat.id)}
-                  className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[20px] transition-colors ${
-                    isActive ? "bg-hover-2" : "hover:bg-hover-2"
-                  }`}
-                >
-                  <span className="leading-none">{CATEGORY_GLYPHS[cat.id] ?? cat.emojis[0]}</span>
-                  {isActive && (
-                    <span className="abs-center-x tab-indicator-anim absolute -bottom-[3px] h-[3px] w-5 rounded-full bg-accent" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
 
+      {/* Stickers & GIFs Tabs */}
       {tab === "stickers" && onPickSticker && (
         <StickerPanel query={query} onPick={onPickSticker} bodyHeight={bodyHeight} />
       )}
@@ -325,60 +337,328 @@ export function EmojiPickerPanel({
         <GifPanel query={query} onPick={onPickGif} bodyHeight={bodyHeight} />
       )}
 
+      {/* Quick Reactions Strip (when used as reaction or composer quick bar) */}
       {tab === "emoji" && quickRow && !searching && (
-        <div className="flex items-center gap-0.5 border-y border-line/60 px-2 py-1.5">
-          <span className="me-1 shrink-0 text-[11px] font-medium uppercase tracking-wide text-fog">
-            <PersianText text={"Quick"} />
-          </span>
-          {quickRow.map((e) => (
-            <EmojiButton key={e} char={e} size="sm" onClick={pickEmoji} />
-          ))}
+        <div className="flex items-center gap-0.5 border-y border-line/50 bg-inset/25 px-2 py-1">
+          {onPickSuper ? (
+            <button
+              type="button"
+              onClick={() => setSuperMode((v) => !v)}
+              title="Toggle Free Super Reaction (glowing burst reaction)"
+              className={`me-1 inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-bold uppercase tracking-wide transition ${
+                superMode
+                  ? "bg-gradient-to-r from-amber-500 to-fuchsia-500 text-white shadow-sm"
+                  : "border border-amber-400/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
+              }`}
+            >
+              <BoltZapIcon size={11} />
+              <span>Super</span>
+            </button>
+          ) : (
+            <span className="me-1.5 shrink-0 ps-0.5 text-[10px] font-bold uppercase tracking-wider text-fog">
+              <PersianText text={"Quick"} />
+            </span>
+          )}
+          <div className="flex flex-1 items-center justify-between overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {quickRow.map((e) => (
+              <EmojiButton key={e} char={e} size="sm" onClick={pickEmoji} />
+            ))}
+          </div>
         </div>
       )}
 
-      {/* Grid body — this is the scroller; scrolling inside it must not close the popover */}
+      {/* Dual-Pane Discord × Telegram Emoji Studio */}
       {tab === "emoji" && (
-      <div
-        ref={bodyRef}
-        onScroll={handleScroll}
-        className="emoji-scroll overflow-y-auto overscroll-contain px-2 py-1.5 [touch-action:pan-y]"
-        style={{ maxHeight: bodyHeight }}
-      >
-        {searching ? (
-          <>
-            {results.length === 0 ? (
-              <div className="flex flex-col items-center gap-1 px-2 py-8 text-center">
-                <span className="text-3xl">🔎</span>
-                <p className="text-sm text-fog">No emoji found for “{query}”</p>
-              </div>
+        <div className="flex min-h-0">
+          {/* Left Vertical Category & Custom Pack Rail */}
+          {!searching && (
+            <div
+              className="flex w-11 shrink-0 flex-col items-center gap-1 overflow-y-auto border-e border-line/50 bg-inset/35 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              style={{ maxHeight: bodyHeight }}
+            >
+              {recentChars.length > 0 && (
+                <RailButton
+                  active={active === RECENT_ID}
+                  title="Frequently used"
+                  onClick={() => scrollToCategory(RECENT_ID)}
+                >
+                  <PickerCategoryIcon id={RECENT_ID} size={16} />
+                </RailButton>
+              )}
+
+              {/* Custom Nitro / TG Pack Shortcuts */}
+              {emojiPacks.map((pack) => {
+                const secId = `pack-${pack.id}`;
+                const isAct = active === secId;
+                return (
+                  <button
+                    key={pack.id}
+                    type="button"
+                    title={pack.title}
+                    aria-label={pack.title}
+                    onClick={() => scrollToCategory(secId)}
+                    className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition ${
+                      isAct
+                        ? "bg-accent/18 text-accent ring-1 ring-accent/40"
+                        : "text-fuchsia-300/80 hover:bg-hover-2 hover:text-fuchsia-200"
+                    }`}
+                  >
+                    {pack.items[0] ? (
+                      <CustomEmojiInline shortcode={pack.items[0].shortcode} size={20} />
+                    ) : (
+                      <PackEmblemIcon packId={pack.id} size={15} />
+                    )}
+                  </button>
+                );
+              })}
+
+              <span className="my-0.5 h-px w-5 bg-line/60" aria-hidden="true" />
+
+              {/* Standard Category Vector Icons */}
+              {baseSections.map((cat) => (
+                <RailButton
+                  key={cat.id}
+                  active={active === cat.id}
+                  title={cat.name}
+                  onClick={() => scrollToCategory(cat.id)}
+                >
+                  <PickerCategoryIcon id={cat.id} size={16} />
+                </RailButton>
+              ))}
+
+              <span className="my-0.5 h-px w-5 bg-line/60" aria-hidden="true" />
+
+              <button
+                type="button"
+                onClick={() => setPackMakerOpen(true)}
+                title="Create custom emoji pack"
+                aria-label="Create custom emoji pack"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-dashed border-accent/40 text-accent transition hover:bg-accent/15"
+              >
+                <PlusMini />
+              </button>
+            </div>
+          )}
+
+          {/* Scrollable Emoji & Custom Pack Grid */}
+          <div
+            ref={bodyRef}
+            onScroll={handleScroll}
+            className="emoji-scroll min-w-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2 [touch-action:pan-y]"
+            style={{ maxHeight: bodyHeight }}
+          >
+            {searching ? (
+              (() => {
+                const qLower = query.trim().toLowerCase();
+                const customMatches = emojiPacks
+                  .flatMap((p) => p.items)
+                  .filter(
+                    (it) =>
+                      it.shortcode.toLowerCase().includes(qLower) ||
+                      it.label.toLowerCase().includes(qLower)
+                  );
+                if (results.length === 0 && customMatches.length === 0) {
+                  return (
+                    <div className="flex flex-col items-center gap-2 px-3 py-10 text-center text-fog">
+                      <SearchEmptyGraphic size={40} />
+                      <p className="text-xs font-medium text-fog">No emoji found for “{query}”</p>
+                    </div>
+                  );
+                }
+                return (
+                  <>
+                    {customMatches.length > 0 && (
+                      <div className="mb-3">
+                        <div className="mb-1 flex items-center gap-1.5 px-1 text-[10.5px] font-bold uppercase tracking-wider text-accent">
+                          <SparklePrismIcon size={12} />
+                          <span>Animated Custom Emojis</span>
+                        </div>
+                        <div className="grid grid-cols-[repeat(auto-fill,minmax(36px,1fr))] justify-items-center gap-1">
+                          {customMatches.map((it) => (
+                            <button
+                              key={it.shortcode}
+                              type="button"
+                              title={`:${it.shortcode}:`}
+                              onMouseEnter={() =>
+                                setHovered({
+                                  token: it.shortcode,
+                                  title: `:${it.shortcode}:`,
+                                  subtitle: it.packTitle,
+                                  isCustom: true,
+                                })
+                              }
+                              onClick={() => pickEmoji(`:${it.shortcode}:`)}
+                              className="flex h-9 w-9 items-center justify-center rounded-xl transition hover:scale-110 hover:bg-hover-2"
+                            >
+                              <CustomEmojiInline shortcode={it.shortcode} size={25} />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {results.length > 0 && (
+                      <div>
+                        <div className="mb-1 px-1 text-[10.5px] font-bold uppercase tracking-wider text-fog">
+                          <PersianText text={"Results"} />
+                        </div>
+                        <div className="grid grid-cols-[repeat(auto-fill,minmax(36px,1fr))] justify-items-center gap-0.5">
+                          {results.map(({ char }) => (
+                            <EmojiButton
+                              key={char}
+                              char={char}
+                              onClick={pickEmoji}
+                              onHover={(c) => handleStandardHover(c, "Search result")}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()
             ) : (
               <>
-                <div className="mb-1 px-1 text-[11px] font-medium uppercase tracking-wide text-fog">
-                  <PersianText text={"Results"} />
-                </div>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(40px,1fr))] justify-items-center gap-0.5">
-                  {results.map(({ char }) => (
-                    <EmojiButton key={char} char={char} onClick={pickEmoji} />
-                  ))}
-                </div>
+                {/* 1. Frequently Used (if any) */}
+                {recentChars.length > 0 && (
+                  <EmojiSection
+                    id={RECENT_ID}
+                    name="Frequently used"
+                    emojis={recentChars}
+                    onPick={pickEmoji}
+                    onHover={handleStandardHover}
+                    onClear={() => clearRecent(recentKind)}
+                  />
+                )}
+
+                {/* 2. Custom Animated Nitro & TG Packs */}
+                {emojiPacks.map((pack) => (
+                  <section
+                    key={pack.id}
+                    data-emojicat={`pack-${pack.id}`}
+                    className="mb-2.5 rounded-xl border border-line/50 bg-inset/25 p-2"
+                  >
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <PackEmblemIcon packId={pack.id} size={13} className="shrink-0 text-accent" />
+                        <span className="truncate text-[11px] font-bold text-ink">{pack.title}</span>
+                        <span className="rounded bg-accent/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-accent">
+                          Free
+                        </span>
+                      </div>
+                      {pack.id === emojiPacks[0]?.id && (
+                        <button
+                          type="button"
+                          onClick={() => setPackMakerOpen(true)}
+                          className="shrink-0 rounded-md bg-hover-2 px-1.5 py-0.5 text-[10px] font-semibold text-mist transition hover:text-ink"
+                        >
+                          + Pack
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(36px,1fr))] justify-items-center gap-1">
+                      {pack.items.map((it) => (
+                        <button
+                          key={it.shortcode}
+                          type="button"
+                          title={`:${it.shortcode}: — ${it.label}`}
+                          onMouseEnter={() =>
+                            setHovered({
+                              token: it.shortcode,
+                              title: `:${it.shortcode}:`,
+                              subtitle: `${it.label} · ${pack.title}`,
+                              isCustom: true,
+                            })
+                          }
+                          onClick={() => pickEmoji(`:${it.shortcode}:`)}
+                          className="flex h-9 w-9 items-center justify-center rounded-xl transition hover:scale-115 hover:bg-hover-2 active:scale-95"
+                        >
+                          <CustomEmojiInline shortcode={it.shortcode} size={25} />
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+
+                {/* 3. Standard Unicode Categories */}
+                {baseSections.map((section) => (
+                  <EmojiSection
+                    key={section.id}
+                    id={section.id}
+                    name={section.name}
+                    emojis={section.emojis}
+                    onPick={pickEmoji}
+                    onHover={handleStandardHover}
+                  />
+                ))}
               </>
             )}
-          </>
-        ) : (
-          sections.map((section) => (
-            <EmojiSection
-              key={section.id}
-              id={section.id}
-              name={section.name}
-              emojis={section.emojis}
-              onPick={pickEmoji}
-              onClear={section.id === RECENT_ID ? () => clearRecent(recentKind) : undefined}
-            />
-          ))
-        )}
-      </div>
+          </div>
+        </div>
       )}
+
+      {/* Discord-Style Live Inspector Footer (Emoji Tab — desktop/tablet hover) */}
+      {tab === "emoji" && (
+        <div className="hidden h-9 items-center justify-between gap-2 border-t border-line/60 bg-inset/45 px-3 text-xs sm:flex">
+          <div className="flex min-w-0 items-center gap-2">
+            {hovered ? (
+              <>
+                {hovered.isCustom ? (
+                  <CustomEmojiInline shortcode={hovered.token} size={22} />
+                ) : (
+                  <span className="text-lg leading-none">{hovered.token}</span>
+                )}
+                <span className="truncate font-bold text-ink">{hovered.title}</span>
+                <span className="truncate text-[11px] text-fog">{hovered.subtitle}</span>
+              </>
+            ) : (
+              <>
+                <SparklePrismIcon size={14} className="shrink-0 text-accent" />
+                <span className="truncate text-[11px] font-medium text-fog">
+                  Hover any emoji to inspect · Custom packs included free
+                </span>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setPackMakerOpen(true)}
+            className="shrink-0 rounded-lg border border-line/70 bg-panel/80 px-2 py-0.5 text-[10.5px] font-semibold text-mist transition hover:border-accent/40 hover:text-accent"
+          >
+            + Studio
+          </button>
+        </div>
+      )}
+
+      <PackMakerModal open={packMakerOpen} onClose={() => setPackMakerOpen(false)} />
     </div>
+  );
+}
+
+function RailButton({
+  active,
+  title,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  title: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      onClick={onClick}
+      className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-colors ${
+        active
+          ? "bg-accent/16 text-accent ring-1 ring-accent/35"
+          : "text-fog hover:bg-hover-2 hover:text-ink"
+      }`}
+    >
+      {children}
+    </button>
   );
 }
 
@@ -395,6 +675,14 @@ function CloseSmall() {
   return (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
       <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  );
+}
+
+function PlusMini() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 5v14M5 12h14" />
     </svg>
   );
 }

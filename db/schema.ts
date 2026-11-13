@@ -150,6 +150,10 @@ export const users = pgTable("users", {
   themeAccent: text("theme_accent"),
   /** Selected Discord-style avatar decoration/ring identifier. */
   avatarDecoration: text("avatar_decoration"),
+  /** Extended profile customization JSON (patterns, fonts, shapes, looks, showcase, privacy, highlights, etc.). */
+  profileStyle: jsonb("profile_style"),
+  /** Optional Telegram-Premium-style animated/custom emoji badge beside display name. */
+  emojiStatus: text("emoji_status"),
   /** Pinned song showcase ("Profile Anthem") displayed on the user's Discord profile. */
   anthemTrack: jsonb("anthem_track"),
   /** Optional featured public/user playlist pinned on the user's Discord profile. */
@@ -610,6 +614,8 @@ export const reactions = pgTable("reactions", {
   messageId: uuid("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   emoji: text("emoji").notNull(),
+  /** True when placed as a free Discord-style burst Super Reaction. */
+  isSuper: boolean("is_super").default(false).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   unique: uniqueIndex("reactions_unique").on(table.messageId, table.userId, table.emoji),
@@ -1495,6 +1501,14 @@ export const musicSongs = pgTable(
     artworkUrl: text("artwork_url").notNull(),
     audioMime: text("audio_mime"),
     durationMs: integer("duration_ms"),
+    /** Optional tempo (BPM), musical key, mood tag, motion canvas, chorus offset, LRC lyrics & peaks. */
+    bpm: integer("bpm"),
+    musicalKey: text("musical_key"),
+    mood: text("mood"),
+    canvasUrl: text("canvas_url"),
+    chorusStartMs: integer("chorus_start_ms"),
+    syncedLyrics: text("synced_lyrics"),
+    waveformPeaks: jsonb("waveform_peaks"),
     /** Total recorded plays across the deployment (best-effort counter). */
     plays: integer("plays").default(0).notNull(),
     uploadedBy: uuid("uploaded_by")
@@ -2092,6 +2106,157 @@ export const partyGameRooms = pgTable(
     hostIdx: index("party_game_rooms_host_idx").on(table.hostId),
   })
 );
+
+/**
+ * Per-group profile overrides — custom nickname, avatar, banner, or bio scoped
+ * to a single group chat while keeping the global profile everywhere else.
+ */
+export const groupMemberProfiles = pgTable(
+  "group_member_profiles",
+  {
+    chatId: uuid("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    nickname: text("nickname"),
+    avatarUrl: text("avatar_url"),
+    bannerUrl: text("banner_url"),
+    bannerColor: text("banner_color"),
+    bio: text("bio"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.chatId, table.userId] }),
+    userIdx: index("group_member_profiles_user_idx").on(table.userId),
+  })
+);
+
+/**
+ * Profile guestbook & vibe reactions — quick reactions, short notes, or mini
+ * signature doodles left on a user's profile card when enabled.
+ */
+export const profileGuestbookEntries = pgTable(
+  "profile_guestbook_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    profileUserId: uuid("profile_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    authorId: uuid("author_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind").default("reaction").notNull(),
+    reaction: text("reaction"),
+    message: text("message"),
+    doodleStrokes: jsonb("doodle_strokes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    profileCreatedIdx: index("profile_guestbook_profile_created_idx").on(
+      table.profileUserId,
+      table.createdAt.desc()
+    ),
+    authorIdx: index("profile_guestbook_author_idx").on(table.authorId),
+  })
+);
+
+/**
+ * Free user- & community-created custom emoji and sticker packs (Telegram
+ * Premium + Discord Nitro style, completely free for all users).
+ */
+export const customEmojiPacks = pgTable(
+  "custom_emoji_packs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    creatorId: uuid("creator_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    slug: text("slug").notNull(),
+    /** "emoji" | "sticker" */
+    kind: text("kind").default("emoji").notNull(),
+    coverUrl: text("cover_url"),
+    isPublic: boolean("is_public").default(true).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    slugUnique: uniqueIndex("custom_emoji_packs_slug_idx").on(table.slug),
+    creatorIdx: index("custom_emoji_packs_creator_idx").on(table.creatorId),
+    publicCreatedIdx: index("custom_emoji_packs_public_created_idx").on(
+      table.isPublic,
+      table.createdAt.desc()
+    ),
+  })
+);
+
+export const customEmojiItems = pgTable(
+  "custom_emoji_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    packId: uuid("pack_id")
+      .notNull()
+      .references(() => customEmojiPacks.id, { onDelete: "cascade" }),
+    shortcode: text("shortcode").notNull(),
+    label: text("label").notNull(),
+    imageUrl: text("image_url").notNull(),
+    animated: boolean("animated").default(false).notNull(),
+    position: integer("position").default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    packPosIdx: index("custom_emoji_items_pack_pos_idx").on(table.packId, table.position),
+    shortcodeIdx: index("custom_emoji_items_shortcode_idx").on(table.shortcode),
+  })
+);
+
+export const userSavedEmojiPacks = pgTable(
+  "user_saved_emoji_packs",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    packId: uuid("pack_id")
+      .notNull()
+      .references(() => customEmojiPacks.id, { onDelete: "cascade" }),
+    savedAt: timestamp("saved_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.userId, table.packId] }),
+    packIdx: index("user_saved_emoji_packs_pack_idx").on(table.packId),
+  })
+);
+
+/**
+ * SoundCloud-style timed waveform reactions & micro-comments pinned to a
+ * millisecond timestamp on a track.
+ */
+export const musicTimedComments = pgTable(
+  "music_timed_comments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    provider: text("provider").notNull(),
+    trackId: text("track_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    timestampMs: integer("timestamp_ms").notNull(),
+    emoji: text("emoji"),
+    body: text("body"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => ({
+    trackTimeIdx: index("music_timed_comments_track_time_idx").on(
+      table.provider,
+      table.trackId,
+      table.timestampMs
+    ),
+    trackIdIdx: index("music_timed_comments_track_id_idx").on(table.trackId),
+    userIdx: index("music_timed_comments_user_idx").on(table.userId),
+  })
+);
+
 
 
 

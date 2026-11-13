@@ -381,15 +381,20 @@ export function useUnsaveTrack() {
  */
 export async function playMusicTrack(
   track: MusicTrack,
-  source: PlayerSource = "search"
+  source: PlayerSource = "search",
+  snippetRange?: { startMs: number; endMs: number } | null
 ): Promise<void> {
+  const withClip = (t: MusicTrack): MusicTrack =>
+    snippetRange ? { ...t, clipStopAtMs: snippetRange.endMs } : t;
+  const startMs = snippetRange?.startMs;
+
   if (track.provider === "matchat") {
-    await enginePlay(track, undefined, source);
+    await enginePlay(withClip(track), startMs, source);
     return;
   }
   // Prefer a durable sourceUrl (archive/jamendo); otherwise resolve a fresh preview.
   if (track.sourceUrl) {
-    await enginePlay(track, undefined, source);
+    await enginePlay(withClip(track), startMs, source);
     return;
   }
   try {
@@ -409,11 +414,50 @@ export async function playMusicTrack(
         : { previewUrl: resolved.url }),
       attribution: resolved.attribution ?? track.attribution,
     };
-    await enginePlay(playable, undefined, source);
+    await enginePlay(withClip(playable), startMs, source);
   } catch {
     // Fall through to whatever URL the snapshot already has.
-    await enginePlay(track, undefined, source);
+    await enginePlay(withClip(track), startMs, source);
   }
+}
+
+export type HeavyRotationItem = {
+  contact: {
+    id: string;
+    name: string;
+    username: string;
+    image: string | null;
+    emojiStatus?: { emoji?: string; text?: string } | null;
+  };
+  playsLast7d: number;
+  lastPlayedAt: string;
+  track: MusicTrack;
+};
+
+export function useHeavyRotation(enabled = true) {
+  return useQuery({
+    queryKey: ["music", "heavy-rotation"] as const,
+    enabled,
+    staleTime: 60_000,
+    queryFn: () => json<{ items: HeavyRotationItem[] }>("/api/music/heavy-rotation"),
+  });
+}
+
+export type GroupMixtapeGroup = {
+  chatId: string;
+  title: string;
+  image: string | null;
+  trackCount: number;
+  tracks: Array<MusicTrack & { sharedById: string; sharedAt: string }>;
+};
+
+export function useGroupMixtapes(enabled = true) {
+  return useQuery({
+    queryKey: ["music", "group-mixtapes"] as const,
+    enabled,
+    staleTime: 60_000,
+    queryFn: () => json<{ groups: GroupMixtapeGroup[] }>("/api/music/group-mixtape"),
+  });
 }
 
 /**

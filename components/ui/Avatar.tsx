@@ -2,8 +2,10 @@
 import React, { useState } from "react";
 import { initials } from "@/lib/chat-format";
 import {
+  computeAvatarShapeStyle,
   getAvatarDecoration,
   type AvatarDecorationId,
+  type AvatarShape,
   type PresenceMode,
 } from "@/lib/discord-profile";
 
@@ -112,6 +114,8 @@ export function Avatar({
   presence,
   showOfflinePresence = false,
   decoration,
+  shape,
+  animateDecoration = true,
   cutoutColor = "var(--color-panel)",
   rounded = "full",
   className = "",
@@ -124,17 +128,27 @@ export function Avatar({
   /** Show the hollow gray ring when offline/invisible (used on profile cards & user bar). */
   showOfflinePresence?: boolean;
   decoration?: AvatarDecorationId | string | null;
+  shape?: AvatarShape | null;
+  animateDecoration?: boolean;
   cutoutColor?: string;
   rounded?: "full" | "2xl";
   className?: string;
 }) {
   const [a, b] = PALETTES[hash(label) % PALETTES.length];
   const [broken, setBroken] = useState(false);
-  const radius = rounded === "full" ? "9999px" : "18%";
+  const shapeStyle = shape && shape !== "circle"
+    ? computeAvatarShapeStyle(shape)
+    : { borderRadius: rounded === "full" ? "9999px" : "18%" };
   const font = Math.max(10, size * 0.38);
 
   const deco = getAvatarDecoration(decoration);
   const ringPad = Math.max(2, Math.round(size * 0.065));
+  const decoAnimClass =
+    deco && animateDecoration && shape !== "hexagon" && shape !== "diamond"
+      ? `mc-deco-${deco.animType}`
+      : deco && animateDecoration
+        ? "mc-deco-shimmer"
+        : "";
 
   const resolvedPresence: EffectivePresenceBadge | null = (() => {
     if (online === false) {
@@ -157,31 +171,37 @@ export function Avatar({
   return (
     <span
       className={`relative inline-flex shrink-0 select-none align-middle ${className}`}
-      style={{ width: size, height: size, borderRadius: radius }}
+      style={{ width: size, height: size, borderRadius: shapeStyle.borderRadius }}
       aria-hidden
     >
       {/* Avatar Decoration Ring */}
       {deco && (
         <span
           data-avatar-decoration={deco.id}
-          className="pointer-events-none absolute z-10 rounded-full"
+          className={`pointer-events-none absolute z-10 ${decoAnimClass}`}
           style={{
             inset: -ringPad,
             padding: Math.max(2, Math.round(ringPad * 0.85)),
+            borderRadius: shapeStyle.borderRadius ?? "9999px",
+            clipPath: shapeStyle.clipPath,
             background: deco.gradient,
             boxShadow: deco.glow,
-            WebkitMask:
-              "linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)",
-            WebkitMaskComposite: "xor",
-            maskComposite: "exclude",
+            ...(shapeStyle.clipPath
+              ? {}
+              : {
+                  WebkitMask:
+                    "linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)",
+                  WebkitMaskComposite: "xor",
+                  maskComposite: "exclude",
+                }),
           }}
         />
       )}
 
-      {/* Inner clipped circle */}
+      {/* Inner clipped shape */}
       <span
         className="relative inline-flex h-full w-full overflow-hidden"
-        style={{ borderRadius: radius }}
+        style={shapeStyle}
       >
         <span
           className="absolute inset-0 flex items-center justify-center font-semibold text-white/95"

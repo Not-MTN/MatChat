@@ -1,11 +1,14 @@
 import type { PlatformRole } from "@/lib/platform-roles";
 import type {
   AvatarDecorationId,
+  GroupMemberProfileOverride,
   PresenceMode,
   ProfileActivity,
   ProfileBadgeId,
   ProfileGameStats,
+  ProfileGuestbookEntry,
   ProfilePinnedPlaylist,
+  ProfileStyleConfig,
   ResolvedPresence,
 } from "@/lib/discord-profile";
 import type { MusicTrack } from "@/lib/music/track-schema";
@@ -33,6 +36,10 @@ export interface ChatPeer {
   avatarDecoration?: AvatarDecorationId | string | null;
   status?: string | null;
   statusEmoji?: string | null;
+  emojiStatus?: string | null;
+  themePrimary?: string | null;
+  themeAccent?: string | null;
+  profileStyle?: ProfileStyleConfig | null;
 }
 
 /**
@@ -95,6 +102,12 @@ export interface ProfileSummary {
   themeAccent?: string | null;
   /** Selected Discord-style avatar decoration/ring identifier. */
   avatarDecoration?: AvatarDecorationId | string | null;
+  emojiStatus?: string | null;
+  profileStyle?: ProfileStyleConfig | null;
+  quietHoursActive?: boolean;
+  isContactOfTarget?: boolean;
+  guestbookEntries?: ProfileGuestbookEntry[];
+  groupProfile?: GroupMemberProfileOverride | null;
   /** Public Discord-style profile badges earned or enabled on this account. */
   badges?: ProfileBadgeId[];
   /** Live Music / Game activities visible to the viewer. */
@@ -335,9 +348,14 @@ export function lastMessagePreview(
   // Markers are stripped and spoiler content is replaced, so a preview never
   // prints `**bold**` or leaks `||hidden||` onto a lock screen or chat-list row.
   // Music shares prefer the verified "🎵 Title — Artist" label over a bare type.
-  const body = last.content?.trim()
-    ? plainTextOf(last.content).replace(/\s+/g, " ").trim()
-    : last.type === "music" && last.musicLabel
+  const fxMatch = last.content?.trim().match(/^\[fx:(slam|loud|gentle|ink|laser|confetti)\]\s*/i);
+  const strippedFxContent = fxMatch && last.content ? last.content.trim().slice(fxMatch[0].length) : last.content;
+  const body =
+    fxMatch && fxMatch[1].toLowerCase() === "ink"
+      ? "✦ Invisible Ink message"
+      : strippedFxContent?.trim()
+        ? plainTextOf(strippedFxContent).replace(/\s+/g, " ").trim()
+        : last.type === "music" && last.musicLabel
       ? `🎵 ${last.musicLabel}`
       : last.type === "music"
         ? "🎵 Music"
@@ -412,6 +430,13 @@ export interface GroupMember {
   displayName: string | null;
   image: string | null;
   bio?: string | null;
+  avatarDecoration?: string | null;
+  emojiStatus?: string | null;
+  themePrimary?: string | null;
+  themeAccent?: string | null;
+  profileStyle?: ProfileStyleConfig | null;
+  groupNickname?: string | null;
+  groupAvatar?: string | null;
   /** owner | member */
   role: GroupRole;
   joinedAt: string;
@@ -499,6 +524,7 @@ export interface MessageReactionSummary {
   emoji: string;
   count: number;
   reactedByMe: boolean;
+  isSuper?: boolean;
 }
 
 export interface MessageReplyPreview {
@@ -646,6 +672,9 @@ export interface MessageRow {
   senderUsername: string | null;
   senderName: string | null;
   senderImage: string | null;
+  senderEmojiStatus?: string | null;
+  senderProfileStyle?: ProfileStyleConfig | null;
+  senderDecoration?: string | null;
   /**
    * Client-only flags for optimistic rows. A message you just sent is spliced
    * into the thread immediately (so it appears the instant you hit send) and
@@ -1023,6 +1052,14 @@ export type MusicShare = {
   attribution?: string;
   /** Soft invite — play locally; no shared transport. */
   listenInvite?: boolean;
+  /** Shareable 15–30s Hook Card window. */
+  clipStartMs?: number;
+  clipEndMs?: number;
+  /** Wrapped Song Dedication card. */
+  dedication?: {
+    style: "vinyl" | "cassette" | "gift";
+    note?: string;
+  };
 };
 
 export function musicFromMessage(message: {
@@ -1063,6 +1100,17 @@ export function musicFromMessage(message: {
     license: str(m.license, 80),
     attribution: str(m.attribution, 120),
     listenInvite: m.listenInvite === true ? true : undefined,
+    clipStartMs: num(m.clipStartMs),
+    clipEndMs: num(m.clipEndMs),
+    dedication: (() => {
+      if (!m.dedication || typeof m.dedication !== "object") return undefined;
+      const d = m.dedication as Record<string, unknown>;
+      if (d.style !== "vinyl" && d.style !== "cassette" && d.style !== "gift") return undefined;
+      return {
+        style: d.style,
+        note: str(d.note, 220),
+      };
+    })(),
   };
 }
 

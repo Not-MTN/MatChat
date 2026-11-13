@@ -9,6 +9,11 @@ import { chatTitle, formatWhen, lastMessagePreview, presenceLabel, unreadBadge }
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
+import { EmojiStatusBadge } from "@/components/chat/CustomEmoji";
+import {
+  computeDisplayNameStyle,
+  computeNameplateStyle,
+} from "@/lib/discord-profile";
 import { usePrefs } from "@/components/providers";
 import { useLeaveChatList, useReorderPinnedChats, useUpdateChatFlags } from "@/lib/chat-queries";
 import { useChatActivityMap, activityLabel, type ActivityPerson } from "@/lib/use-typing";
@@ -615,6 +620,15 @@ const ChatRow = React.memo(function ChatRow({
             e.preventDefault();
             onMenu(c, e.currentTarget.getBoundingClientRect(), e.currentTarget);
           }}
+          style={
+            !active && c.peer
+              ? computeNameplateStyle(
+                  c.peer.profileStyle?.nameplateStyle,
+                  c.peer.themePrimary,
+                  c.peer.themeAccent
+                )
+              : undefined
+          }
           className={`group flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5 text-start transition-all ${
             active ? "chat-row-active" : "hover:bg-hover active:bg-hover-2 hover:shadow-sm"
           }`}
@@ -628,6 +642,8 @@ const ChatRow = React.memo(function ChatRow({
             online={c.peer?.isOnline}
             presence={c.peer?.presence}
             decoration={c.peer?.avatarDecoration}
+            shape={c.peer?.profileStyle?.avatarShape}
+            animateDecoration={c.peer?.profileStyle?.animateDecoration !== false}
           />
         </span>
         <span className="min-w-0 flex-1">
@@ -635,9 +651,15 @@ const ChatRow = React.memo(function ChatRow({
             {/* Mute is shown next to the title; the unread badge is untouched. */}
             {c.isMuted ? <MutedGlyph /> : null}
             {c.type === "secret" ? <LockGlyph /> : null}
-            <span className={`truncate text-[15px] font-medium ${active ? "text-ink" : "text-ink/90"}`}>
+            <span
+              style={c.peer ? computeDisplayNameStyle(c.peer.profileStyle) : undefined}
+              className={`truncate text-[15px] font-medium ${active ? "text-ink" : "text-ink/90"}`}
+            >
               {title}
             </span>
+            {c.peer?.emojiStatus ? (
+              <EmojiStatusBadge emojiStatus={c.peer.emojiStatus} size={14} />
+            ) : null}
             {/* The tick rides on the person, not the conversation: only a direct
                 chat has a peer to be ticked, and a group's title is its own. */}
             <OfficialMark id={c.peer?.id} size={13} />

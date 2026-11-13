@@ -17,6 +17,8 @@ import {
 import { useDspState } from "@/lib/audio-dsp";
 import { subscribeRealtime } from "@/lib/realtime-client";
 import { useCurrentUserId } from "@/lib/current-user";
+import { CustomEmojiInline } from "@/components/chat/CustomEmoji";
+import { CloseXIcon, HeadphonesPartyIcon } from "@/components/ui/AppIcons";
 
 type FollowChat = { chatId: string; hostId: string };
 type FollowProfile = { hostId: string; hostName?: string };
@@ -51,7 +53,14 @@ type Presence = {
 };
 
 const jsonHeaders = { "Content-Type": "application/json" };
-const PARTY_EMOJIS = ["🔥", "💜", "🪩", "⚡", "🥹", "🎧"] as const;
+const PARTY_REACTIONS = [
+  { code: "nitro_fire", token: ":nitro_fire:" },
+  { code: "tg_heart_pink", token: ":tg_heart_pink:" },
+  { code: "nitro_disco", token: ":nitro_disco:" },
+  { code: "nitro_bolt", token: ":nitro_bolt:" },
+  { code: "tg_star", token: ":tg_star:" },
+  { code: "vibe_notes", token: ":vibe_notes:" },
+] as const;
 
 /**
  * Opt-in Chat Listening Party Rooms + Discord Profile-Wide "Listen Along" +
@@ -479,28 +488,29 @@ export function ListeningBridge() {
       {drawerOpen && activePartyChatId && (
         <div className="w-80 max-w-[90vw] rounded-2xl border border-line bg-panel/95 p-3.5 text-xs shadow-2xl backdrop-blur">
           <div className="flex items-center justify-between border-b border-line/60 pb-2">
-            <span className="font-bold text-ink">
-              🎧 {t("Listening Party")} · {partyState.listeners.length + 1}
+            <span className="inline-flex items-center gap-1.5 font-bold text-ink">
+              <HeadphonesPartyIcon size={14} className="text-accent" />
+              <span>{t("Listening Party")} · {partyState.listeners.length + 1}</span>
             </span>
             <button
               type="button"
               onClick={() => setDrawerOpen(false)}
-              className="text-fog hover:text-ink"
+              className="flex h-6 w-6 items-center justify-center rounded-full text-fog hover:bg-hover hover:text-ink"
             >
-              ✕
+              <CloseXIcon size={13} />
             </button>
           </div>
 
           {/* Beat-Drop Reactions */}
           <div className="mt-2.5 flex items-center justify-between gap-1">
-            {PARTY_EMOJIS.map((em) => (
+            {PARTY_REACTIONS.map((item) => (
               <button
-                key={em}
+                key={item.code}
                 type="button"
-                onClick={() => void sendPartyAction({ action: "react", emoji: em })}
-                className="flex-1 rounded-xl border border-line bg-inset/50 py-1.5 text-center text-base transition hover:scale-110 hover:bg-hover"
+                onClick={() => void sendPartyAction({ action: "react", emoji: item.token })}
+                className="flex flex-1 items-center justify-center rounded-xl border border-line bg-inset/50 py-1.5 transition hover:scale-110 hover:bg-hover"
               >
-                {em}
+                <CustomEmojiInline shortcode={item.code} size={20} />
               </button>
             ))}
           </div>
@@ -512,7 +522,12 @@ export function ListeningBridge() {
                   key={r.id}
                   className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-semibold text-accent"
                 >
-                  {r.emoji} {r.userName}
+                  {r.emoji.startsWith(":") && r.emoji.endsWith(":") ? (
+                    <CustomEmojiInline shortcode={r.emoji.slice(1, -1)} size={13} />
+                  ) : (
+                    <span>{r.emoji}</span>
+                  )}
+                  <span>{r.userName}</span>
                 </span>
               ))}
             </div>

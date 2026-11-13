@@ -1,6 +1,6 @@
 "use client";
 import { useT as useUiText } from "@/lib/i18n";
-import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
+import { useT as usePersianText } from "@/lib/i18n";
 import { Trans, useT } from "@/lib/i18n";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -40,6 +40,21 @@ import {
 import { PlayerScrubber } from "./PlayerScrubber";
 import { loadLyrics } from "@/lib/music/lyrics-client";
 import { useIsTrackSaved, useToggleSave } from "@/lib/music/client";
+import { inferSongMeta } from "@/lib/music/song-track";
+import {
+  CheckMarkIcon,
+  DownloadCloudIcon,
+  HeadphonesPartyIcon,
+  LyricsQuoteIcon,
+  MicVocalIcon,
+  PipWindowIcon,
+  QueueListIcon,
+  RadioWaveIcon,
+  SlidersFxIcon,
+  SparklePrismIcon,
+  StaticArtworkIcon,
+  VinylDiscIcon,
+} from "@/components/ui/AppIcons";
 
 export function FullPlayerSheet({
   open,
@@ -66,12 +81,142 @@ export function FullPlayerSheet({
   const saved = !!savedQ.data?.saved;
   const currentProvider = state.current?.provider;
   const currentTrackId = state.current?.trackId;
+  const [moreOpen, setMoreOpen] = useState(false);
   const [showQuality, setShowQuality] = useState(false);
   const [showLyrics, setShowLyrics] = useState(false);
+  const [motionCover, setMotionCover] = useState(false);
   const dsp = useDspState();
   const qc = useQueryClient();
   useOfflineTracks();
   const prefetched = useRef("");
+  const pipVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const dspActive =
+    dsp.eqPreset !== "flat" ||
+    dsp.vibe !== "normal" ||
+    dsp.karaokeMode ||
+    dsp.djAutomix ||
+    Math.abs(dsp.customSpeed - 1) > 0.01 ||
+    dsp.pitchSemitones !== 0;
+
+  const openPipMiniPlayer = async () => {
+    const cur = state.current;
+    if (!cur || typeof window === "undefined") return;
+
+    const docPip = (
+      window as unknown as {
+        documentPictureInPicture?: {
+          requestWindow: (opts: { width: number; height: number }) => Promise<Window>;
+        };
+      }
+    ).documentPictureInPicture;
+
+    if (docPip) {
+      try {
+        const pipWin = await docPip.requestWindow({ width: 320, height: 170 });
+        const doc = pipWin.document;
+        doc.head.innerHTML = `<style>
+          body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(145deg,#0f1117,#181c28);color:#fff;display:flex;flex-direction:column;justify-content:space-between;height:100vh;padding:14px;box-sizing:border-box}
+          .row{display:flex;align-items:center;gap:12px}
+          img{width:54px;height:54px;border-radius:14px;object-fit:cover;background:#222;box-shadow:0 8px 20px rgba(0,0,0,.4)}
+          .meta{min-width:0;flex:1}
+          .title{font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+          .artist{font-size:12px;color:#9ca3af;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+          .controls{display:flex;justify-content:center;align-items:center;gap:10px}
+          button{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);color:#fff;border-radius:999px;padding:7px 15px;font-weight:600;cursor:pointer;font-size:12px}
+          button.primary{background:#10b981;border-color:#10b981;color:#fff;padding:8px 20px}
+        </style>`;
+        const root = doc.createElement("div");
+        doc.body.appendChild(root);
+
+        const renderPip = () => {
+          if (pipWin.closed) return;
+          root.innerHTML = "";
+          const top = doc.createElement("div");
+          top.className = "row";
+          if (cur.artworkUrl) {
+            const img = doc.createElement("img");
+            img.src = cur.artworkUrl;
+            top.appendChild(img);
+          }
+          const metaDiv = doc.createElement("div");
+          metaDiv.className = "meta";
+          const tEl = doc.createElement("div");
+          tEl.className = "title";
+          tEl.textContent = cur.title;
+          const aEl = doc.createElement("div");
+          aEl.className = "artist";
+          aEl.textContent = cur.artist;
+          metaDiv.appendChild(tEl);
+          metaDiv.appendChild(aEl);
+          top.appendChild(metaDiv);
+
+          const ctrls = doc.createElement("div");
+          ctrls.className = "controls";
+          const prevB = doc.createElement("button");
+          prevB.textContent = "Prev";
+          prevB.onclick = () => void prev();
+          const playB = doc.createElement("button");
+          playB.className = "primary";
+          playB.textContent = "Play / Pause";
+          playB.onclick = () => {
+            if (state.status === "playing") pause();
+            else void resume();
+          };
+          const nextB = doc.createElement("button");
+          nextB.textContent = "Next";
+          nextB.onclick = () => void next();
+
+          ctrls.appendChild(prevB);
+          ctrls.appendChild(playB);
+          ctrls.appendChild(nextB);
+          root.appendChild(top);
+          root.appendChild(ctrls);
+        };
+        renderPip();
+        toast.success("Floating PiP Mini Player opened");
+        return;
+      } catch {
+        // Fall through to Canvas Video PiP
+      }
+    }
+
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 400;
+      canvas.height = 400;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        const grad = ctx.createLinearGradient(0, 0, 400, 400);
+        grad.addColorStop(0, "#0f172a");
+        grad.addColorStop(1, "#1e1b4b");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 400, 400);
+        ctx.fillStyle = "#10b981";
+        ctx.font = "bold 18px system-ui, sans-serif";
+        ctx.fillText("MatChat Now Playing", 28, 60);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 26px system-ui, sans-serif";
+        ctx.fillText(cur.title.slice(0, 22), 28, 200);
+        ctx.fillStyle = "#9ca3af";
+        ctx.font = "20px system-ui, sans-serif";
+        ctx.fillText(cur.artist.slice(0, 26), 28, 236);
+      }
+      if (!pipVideoRef.current) {
+        const v = document.createElement("video");
+        v.muted = true;
+        v.playsInline = true;
+        pipVideoRef.current = v;
+      }
+      const stream = canvas.captureStream(5);
+      pipVideoRef.current.srcObject = stream;
+      await pipVideoRef.current.play();
+      await pipVideoRef.current.requestPictureInPicture();
+      toast.success("Floating PiP Mini Player opened");
+    } catch {
+      toast.error("Picture-in-Picture is not supported in this browser");
+    }
+  };
 
   useEffect(() => {
     if (!showLyrics || state.status !== "playing" || !durationMs || positionMs / durationMs < 0.75) return;
@@ -123,171 +268,302 @@ export function FullPlayerSheet({
   const track = state.current;
   const playing = state.status === "playing" || state.status === "loading";
   const dur = durationMs || track.durationMs || 0;
-  const kindLabel =
+  const sm = inferSongMeta({
+    id: track.trackId,
+    title: track.title,
+    durationMs: dur || 150_000,
+    bpm: track.bpm,
+    musicalKey: track.musicalKey,
+    mood: track.mood,
+  });
+
+  const canInvite =
+    !!onInvite &&
+    (track.provider !== "matchat" ||
+      track.sourceUrl?.startsWith("/api/music/files/") ||
+      track.sourceUrl?.startsWith("/demo-audio/"));
+
+  const sourceBadge =
     track.provider === "itunes"
-      ? "Preview · Provided courtesy of iTunes"
-      : track.provider === "archive"
-        ? track.license
-          ? `Internet Archive · ${track.license}`
-          : "Internet Archive"
-        : track.provider === "jamendo"
-          ? track.license
-            ? `Jamendo · ${track.license}`
-            : "Jamendo"
-          : track.attribution || "Shared file";
+      ? localizedUi("Preview")
+      : state.resolvedQuality && track.provider === "matchat"
+        ? qualityLabel(state.resolvedQuality)
+        : track.provider === "archive"
+          ? "Archive"
+          : track.provider === "jamendo"
+            ? "Jamendo"
+            : localizedUi("Lossless / Studio");
 
   return (
     <div className="music-root fixed inset-0 z-[60]" data-full-player="" role="presentation">
-      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[3px]" onClick={onClose} />
+      <div className="mc-backdrop fade-in absolute inset-0 bg-black/65 backdrop-blur-md" onClick={onClose} />
 
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("Now playing")}
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92vh] w-full max-w-lg flex-col rounded-t-3xl border border-line/50 bg-panel/95 shadow-modal backdrop-blur-xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(760px,90vh)] sm:-translate-y-1/2 sm:rounded-3xl"
-        style={{ animation: "playerSheetIn 0.3s cubic-bezier(0.22,1,0.36,1)" }}
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] w-full max-w-[448px] flex-col overflow-hidden rounded-t-[32px] border border-white/12 bg-[#0d1017]/95 shadow-[0_32px_90px_rgba(0,0,0,0.75)] backdrop-blur-2xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(790px,91dvh)] sm:-translate-y-1/2 sm:rounded-[32px]"
+        style={{ animation: "playerSheetIn 0.28s cubic-bezier(0.22,1,0.36,1)" }}
       >
-        <BassShaderCanvas className="absolute inset-0 h-full w-full rounded-3xl" />
+        {/* Atmospheric Multi-Layer Album Mesh Backdrop */}
+        {track.artworkUrl ? (
+          <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={track.artworkUrl}
+              alt=""
+              draggable={false}
+              className="absolute -top-16 -inset-x-12 h-80 w-[130%] object-cover opacity-35 blur-3xl saturate-150"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#0d1017]/40 via-[#0d1017]/88 to-[#0d1017]" />
+          </div>
+        ) : (
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 h-64 bg-gradient-to-b from-accent/20 via-indigo-500/10 to-transparent"
+            aria-hidden="true"
+          />
+        )}
+
+        <BassShaderCanvas className="pointer-events-none absolute inset-0 h-full w-full opacity-70" />
         <style>{`@keyframes playerSheetIn{from{transform:translateY(32px);opacity:0}to{transform:translateY(0);opacity:1}}@media(min-width:640px){@keyframes playerSheetIn{from{transform:translateY(calc(-50% + 20px));opacity:0}to{transform:translateY(-50%);opacity:1}}}`}</style>
 
-        <div className="flex justify-center pt-3 sm:hidden" aria-hidden="true">
-          <span className="h-1 w-10 rounded-full bg-line" />
+        {/* Mobile Grabber */}
+        <div className="relative z-10 flex justify-center pt-2.5 sm:hidden" aria-hidden="true">
+          <span className="h-1 w-9 rounded-full bg-white/20" />
         </div>
 
-        <div className="flex items-center justify-between px-4 pb-1 pt-2 sm:pt-4">
+        {/* Sleek Top Header */}
+        <div className="relative z-10 flex items-center justify-between px-4 pb-2 pt-2.5 sm:px-5 sm:pt-4">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full px-2 py-1 text-[13px] font-semibold text-mist transition-colors hover:bg-hover hover:text-ink"
+            aria-label={t("Close")}
+            title={t("Close")}
+            className="mc-press flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/6 text-mist transition hover:bg-white/12 hover:text-ink"
           >
-            {t("Close")}
+            <ChevronDownHeaderGlyph />
           </button>
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-fog">{t("Now playing")}</span>
-          {onShare ? (
-            <button
-              type="button"
-              onClick={() => onShare(track)}
-              aria-label={`Share ${track.title}`}
-              className="rounded-full px-2 py-1 text-[13px] font-semibold text-accent transition-colors hover:bg-hover"
-              data-share-from-full=""
-            >
-              <Trans text={"Share"} />
-            </button>
-          ) : (
-            <span className="w-14" aria-hidden="true" />
-          )}
-        </div>
 
-        <div className="flex flex-1 flex-col items-center overflow-y-auto px-6 pb-8 pt-2">
-          <div className="relative w-full max-w-[280px]">
-            {track.artworkUrl ? (
-              <>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={track.artworkUrl}
-                  alt=""
-                  aria-hidden="true"
-                  className={`absolute inset-0 h-full w-full scale-110 rounded-3xl object-cover opacity-50 ${playing ? "player-art-glow" : "blur-2xl"}`}
-                />
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={track.artworkUrl}
-                  alt=""
-                  aria-hidden="true"
-                  className="absolute inset-0 h-full w-full scale-125 rounded-3xl object-cover opacity-20 blur-3xl"
-                />
-              </>
-            ) : (
-              <span className="absolute inset-0 rounded-3xl bg-gradient-to-br from-accent/25 to-[#a855f7]/15 opacity-60 blur-2xl" aria-hidden="true" />
-            )}
-            <Artwork
-              track={track}
-              size={260}
-              className={`relative !h-[min(64vw,260px)] !w-[min(64vw,260px)] shadow-2xl sm:!h-[280px] sm:!w-[280px] ${playing ? "now-playing-ring" : "ring-1 ring-line/60"}`}
-            />
-            <span className="absolute start-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white backdrop-blur-sm">
-              {track.provider === "itunes" ? localizedUi("Preview") : track.provider === "archive" || track.provider === "jamendo" ? localizedUi("Full track") : localizedUi("File")}
+          <div className="flex flex-col items-center">
+            <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-fog">
+              {t("Now playing")}
             </span>
-            {state.buffering && (
-              <span className="absolute end-2 top-2 rounded-full bg-amber-500/90 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
-                <Trans text={"Buffering…"} />
-              </span>
-            )}
-            {state.resolvedQuality && track.provider === "matchat" && (
-              <span className="absolute end-2 bottom-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
-                {qualityLabel(state.resolvedQuality)}
-                {state.bufferedAheadSec > 1 ? ` · ${Math.round(state.bufferedAheadSec)}s ahead` : ""}
-              </span>
-            )}
+            <span className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-white/6 px-2 py-0.5 text-[9.5px] font-semibold text-mist">
+              {state.buffering ? <Trans text={"Buffering…"} /> : sourceBadge}
+            </span>
           </div>
 
-          <div className="mt-6 w-full text-center">
-            <h2 className="truncate text-xl font-bold text-ink">{track.title}</h2>
+          <div className="flex items-center gap-1.5">
+            {onShare ? (
+              <button
+                type="button"
+                onClick={() => onShare(track)}
+                aria-label={`Share ${track.title}`}
+                title={t("Share to chat")}
+                className="mc-press flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/6 text-mist transition hover:bg-white/12 hover:text-ink"
+                data-share-from-full=""
+              >
+                <ShareHeaderGlyph />
+              </button>
+            ) : null}
             <button
               type="button"
-              onClick={() => {
-                window.dispatchEvent(
-                  new CustomEvent("matchat:open-artist", {
-                    detail: { artist: track.artist },
-                  })
-                );
-              }}
-              className="mt-1 max-w-full truncate text-[15px] font-medium text-mist underline-offset-4 hover:text-accent hover:underline"
-            >
-              {track.artist}
-            </button>
-            {track.album ? <p className="mt-0.5 truncate text-[13px] text-fog">{track.album}</p> : null}
-          </div>
-
-          <div className="mt-3 w-full">
-            <LiveAudioVisualizer bars={26} heightClass="h-11" />
-          </div>
-
-          <PlayerScrubber positionMs={positionMs} durationMs={dur} bufferedAheadSec={state.bufferedAheadSec} playing={state.status === "playing"} />
-          {state.buffering && <p className="mt-1 text-center text-[10px] text-amber-500">Buffering further ahead so playback never stops…</p>}
-
-          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-            <button type="button" onClick={() => setShowLyrics((v) => !v)} aria-expanded={showLyrics} className="rounded-full border border-line px-4 py-1.5 text-xs font-semibold text-ink hover:bg-hover" data-toggle-lyrics="">{t(showLyrics ? "Hide lyrics" : "Show lyrics")}</button>
-            <button
-              type="button"
-              onClick={() => {
-                const nextKaraoke = !dsp.karaokeMode;
-                setKaraokeMode(nextKaraoke);
-                if (nextKaraoke) setShowLyrics(true);
-              }}
-              data-toggle-karaoke=""
-              className={`rounded-full border px-3.5 py-1.5 text-xs font-bold transition ${
-                dsp.karaokeMode
-                  ? "border-fuchsia-400 bg-fuchsia-500/25 text-fuchsia-200 shadow"
-                  : "border-line text-mist hover:bg-hover hover:text-ink"
+              onClick={() => setMoreOpen((v) => !v)}
+              aria-expanded={moreOpen}
+              aria-label={t("More options")}
+              title={t("More options")}
+              className={`mc-press flex h-9 w-9 items-center justify-center rounded-full border transition ${
+                moreOpen
+                  ? "border-accent/50 bg-accent/18 text-accent"
+                  : "border-white/10 bg-white/6 text-mist hover:bg-white/12 hover:text-ink"
               }`}
             >
-              🎤 {dsp.karaokeMode ? t("Karaoke ON") : t("Karaoke")}
+              <MoreDotsGlyph />
             </button>
           </div>
-          {showLyrics && <Lyrics key={`${track.provider}:${track.trackId}`} track={track} playing={state.status === "playing"} positionMs={positionMs} />}
+        </div>
 
-          <div className="mt-4 flex items-center justify-center gap-3 sm:gap-4">
+        {/* Scrollable Stage Body */}
+        <div className="relative z-10 flex flex-1 flex-col items-center overflow-y-auto px-5 pb-6 pt-1 sm:px-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {/* Hero Artwork Stage with Apple Music Spring Scale */}
+          <div className="relative mt-1 flex w-full justify-center">
+            <div
+              className={`relative transition-transform duration-300 ease-out ${
+                playing ? "scale-100" : "scale-[0.94] opacity-90"
+              }`}
+            >
+              {motionCover && track.canvasUrl ? (
+                <video
+                  src={track.canvasUrl}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  className="h-[min(64vw,268px)] w-[min(64vw,268px)] rounded-[26px] object-cover shadow-[0_24px_60px_rgba(0,0,0,0.6)] ring-1 ring-white/15 sm:h-[276px] sm:w-[276px]"
+                />
+              ) : motionCover && playing ? (
+                <div className="relative flex h-[min(64vw,268px)] w-[min(64vw,268px)] items-center justify-center overflow-hidden rounded-[26px] bg-[#0b0d13] shadow-[0_24px_60px_rgba(0,0,0,0.65)] ring-1 ring-white/12 sm:h-[276px] sm:w-[276px]">
+                  <div
+                    className="mc-deco-spin relative flex h-[86%] w-[86%] items-center justify-center rounded-full shadow-2xl"
+                    style={{
+                      background:
+                        "conic-gradient(from 0deg, #151821, #272c3d 45deg, #12151e 95deg, #151821 180deg, #272c3d 225deg, #12151e 280deg, #151821 360deg)",
+                    }}
+                  >
+                    <div className="pointer-events-none absolute inset-2 rounded-full border border-white/8" />
+                    <div className="pointer-events-none absolute inset-6 rounded-full border border-white/6" />
+                    <div className="h-[46%] w-[46%] overflow-hidden rounded-full ring-4 ring-black/80">
+                      <Artwork track={track} size={130} className="!h-full !w-full !rounded-full" />
+                    </div>
+                    <span className="absolute h-3 w-3 rounded-full bg-[#0b0d13] ring-2 ring-white/35" />
+                  </div>
+                </div>
+              ) : (
+                <Artwork
+                  track={track}
+                  size={268}
+                  className={`!h-[min(64vw,268px)] !w-[min(64vw,268px)] !rounded-[26px] shadow-[0_24px_60px_rgba(0,0,0,0.58)] ring-1 ring-white/15 sm:!h-[276px] sm:!w-[276px]`}
+                />
+              )}
+
+              {/* Subtle Glass Vinyl / Cover Mode Toggle */}
+              <button
+                type="button"
+                onClick={() => setMotionCover((v) => !v)}
+                title={motionCover ? "Switch to album cover" : "Switch to spinning vinyl"}
+                className="mc-press absolute end-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white/90 backdrop-blur-md transition hover:bg-black/80"
+              >
+                {motionCover ? <VinylDiscIcon size={12} className="text-accent" /> : <StaticArtworkIcon size={12} />}
+                <span>{motionCover ? "Vinyl" : "Cover"}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Track Identity + Heart & Studio Quick Triggers */}
+          <div className="mt-5 flex w-full items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate text-[20px] font-extrabold tracking-tight text-ink">
+                {track.title}
+              </h2>
+              <div className="mt-0.5 flex items-center gap-1.5 truncate">
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(
+                      new CustomEvent("matchat:open-artist", {
+                        detail: { artist: track.artist },
+                      })
+                    );
+                  }}
+                  className="max-w-full truncate text-[14px] font-semibold text-mist transition-colors hover:text-accent"
+                >
+                  {track.artist}
+                </button>
+                {track.album ? (
+                  <>
+                    <span className="text-fog/50">·</span>
+                    <span className="truncate text-[13px] text-fog">{track.album}</span>
+                  </>
+                ) : null}
+              </div>
+
+              {/* Subtle Musical Metadata Chips */}
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+                <span className="rounded-md border border-white/8 bg-white/5 px-2 py-0.5 text-mist tabular-nums">
+                  {sm.bpm} BPM
+                </span>
+                <span className="rounded-md border border-white/8 bg-white/5 px-2 py-0.5 text-mist">
+                  {sm.musicalKey}
+                </span>
+                <span className="rounded-md border border-accent/25 bg-accent/10 px-2 py-0.5 text-accent">
+                  {sm.mood}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => void toggleSave(track, saved)}
+                aria-label={saved ? localizedUi("Remove from library") : localizedUi("Save to library")}
+                title={saved ? localizedUi("Saved") : localizedUi("Save")}
+                data-save-from-full=""
+                className={`mc-press flex h-10 w-10 items-center justify-center rounded-full border transition ${
+                  saved
+                    ? "border-accent/40 bg-accent/15 text-accent shadow-[0_0_16px_rgba(16,185,129,0.22)]"
+                    : "border-white/10 bg-white/5 text-mist hover:bg-white/10 hover:text-ink"
+                }`}
+              >
+                <HeartSaveGlyph filled={saved} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent("matchat:open-audio-studio"));
+                }}
+                aria-label={t("Audio FX & EQ")}
+                title={t("Audio FX & EQ")}
+                className={`mc-press flex h-10 w-10 items-center justify-center rounded-full border transition ${
+                  dspActive
+                    ? "border-fuchsia-400/50 bg-fuchsia-500/18 text-fuchsia-300 shadow-[0_0_14px_rgba(217,70,239,0.25)]"
+                    : "border-white/10 bg-white/5 text-mist hover:bg-white/10 hover:text-ink"
+                }`}
+              >
+                <SlidersFxIcon size={17} />
+              </button>
+            </div>
+          </div>
+
+          {/* Slim Spectrum Strip */}
+          <div className="mt-3 w-full opacity-90">
+            <LiveAudioVisualizer bars={30} heightClass="h-8" />
+          </div>
+
+          {/* Sculpted Waveform Scrubber */}
+          <PlayerScrubber
+            positionMs={positionMs}
+            durationMs={dur}
+            bufferedAheadSec={state.bufferedAheadSec}
+            playing={state.status === "playing"}
+            track={track}
+          />
+
+          {state.error ? (
+            <p className="mt-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-1.5 text-center text-[12px] font-semibold text-danger">
+              {state.error}
+            </p>
+          ) : null}
+
+          {/* Tactile Transport Deck */}
+          <div className="mt-3 flex w-full items-center justify-between px-2 sm:px-4">
             <button
               type="button"
               onClick={() => toggleShuffle()}
               aria-label={state.shuffle ? localizedUi("Shuffle: on") : localizedUi("Shuffle: off")}
               aria-pressed={state.shuffle}
               title={state.shuffle ? localizedUi("Shuffle on") : localizedUi("Shuffle off")}
-              className={`transport-btn mc-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.shuffle ? "text-accent" : "text-fog"}`}
+              className={`mc-press relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
+                state.shuffle ? "bg-accent/12 text-accent" : "text-fog hover:bg-white/6 hover:text-ink"
+              }`}
             >
               <ShuffleGlyph />
-            </button>            <button
+              {state.shuffle && (
+                <span className="abs-center-x absolute bottom-1 h-1 w-1 rounded-full bg-accent shadow-[0_0_6px_var(--color-accent)]" />
+              )}
+            </button>
+
+            <button
               type="button"
               onPointerDown={() => unlockAudio()}
               onClick={() => void prev()}
               aria-label={t("Previous")}
               disabled={state.queueLength <= 1 && positionMs < 3000}
-              className="transport-btn mc-press flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
+              className="mc-press flex h-12 w-12 items-center justify-center rounded-full text-ink transition hover:bg-white/8 disabled:opacity-30"
             >
               <PrevGlyph />
             </button>
+
             <button
               type="button"
               onPointerDown={() => unlockAudio()}
@@ -296,10 +572,13 @@ export function FullPlayerSheet({
                 else void resume();
               }}
               aria-label={t(playing ? "Pause" : "Play")}
-              className={`flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-accent to-accent-strong text-white shadow-lg transition-all hover:scale-105 active:scale-95 touch-manipulation ${playing ? "glow-accent-lg" : ""}`}
+              className={`flex h-[68px] w-[68px] items-center justify-center rounded-full bg-gradient-to-br from-accent via-emerald-500 to-accent-strong text-white ring-1 ring-white/25 transition-all duration-200 hover:scale-105 active:scale-95 touch-manipulation ${
+                playing ? "shadow-[0_10px_32px_rgba(16,185,129,0.48)]" : "shadow-xl"
+              }`}
             >
               {state.status === "loading" ? <SpinnerGlyph large /> : playing ? <PauseGlyph large /> : <PlayGlyph large />}
             </button>
+
             <button
               type="button"
               onPointerDown={() => unlockAudio()}
@@ -309,30 +588,38 @@ export function FullPlayerSheet({
                 state.queueLength <= 1 ||
                 (state.repeat === "off" && !state.shuffle && state.queueIndex >= 0 && state.queueIndex >= state.queueLength - 1)
               }
-              className="transport-btn mc-press flex h-11 w-11 items-center justify-center rounded-full text-ink disabled:opacity-30"
+              className="mc-press flex h-12 w-12 items-center justify-center rounded-full text-ink transition hover:bg-white/8 disabled:opacity-30"
             >
               <NextGlyph />
             </button>
+
             <button
               type="button"
               onClick={() => cycleRepeat()}
               aria-label={`Repeat: ${state.repeat === "off" ? "off" : state.repeat === "all" ? "all" : "this track"}`}
               title={state.repeat === "off" ? localizedUi("Repeat off") : state.repeat === "all" ? localizedUi("Repeat all") : localizedUi("Repeat this track")}
-              className={`transport-btn mc-press relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${state.repeat === "off" ? "text-fog" : "text-accent"}`}
+              className={`mc-press relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
+                state.repeat === "off" ? "text-fog hover:bg-white/6 hover:text-ink" : "bg-accent/12 text-accent"
+              }`}
             >
               <RepeatGlyph />
-              {state.repeat === "one" && <span className="absolute bottom-0.5 end-1 text-[9px] font-bold leading-none">1</span>}
+              {state.repeat === "one" ? (
+                <span className="absolute bottom-1 end-1.5 text-[9px] font-extrabold leading-none">1</span>
+              ) : state.repeat === "all" ? (
+                <span className="abs-center-x absolute bottom-1 h-1 w-1 rounded-full bg-accent shadow-[0_0_6px_var(--color-accent)]" />
+              ) : null}
             </button>
           </div>
 
-          <div className="mt-4 flex w-full items-center gap-2.5" data-volume-row="">
+          {/* Sleek Volume + Clean Stop Button Row */}
+          <div className="mt-4 flex w-full items-center gap-2.5 px-1" data-volume-row="">
             <button
               type="button"
               onClick={() => toggleMute()}
               aria-label={state.volume === 0 ? "Unmute" : "Mute"}
               aria-pressed={state.volume === 0}
               title={state.volume === 0 ? "Unmute" : "Mute"}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-fog transition-colors hover:bg-white/8 hover:text-ink"
             >
               {state.volume === 0 ? <MutedGlyph /> : <VolumeGlyph />}
             </button>
@@ -345,31 +632,136 @@ export function FullPlayerSheet({
               aria-label={translateStaticLabel("Volume")}
               onPointerDown={() => unlockAudio()}
               onChange={(e) => setVolume(Number(e.target.value))}
-              className="player-seek h-1.5 w-full cursor-pointer appearance-none rounded-full touch-manipulation"
+              className="player-seek h-1.5 flex-1 cursor-pointer appearance-none rounded-full touch-manipulation"
               style={{
-                background: `linear-gradient(to right, var(--color-accent, #10B981) 0%, color-mix(in srgb, var(--color-accent) 70%, #a855f7) ${state.volume * 100}%, var(--color-inset, #2a2f3a) ${state.volume * 100}%)`,
+                background: `linear-gradient(to right, rgba(255,255,255,0.85) 0%, rgba(255,255,255,0.85) ${state.volume * 100}%, rgba(255,255,255,0.14) ${state.volume * 100}%)`,
               }}
             />
-            <span className="w-9 shrink-0 text-end text-[11px] tabular-nums text-fog">
+            <span className="w-8 shrink-0 text-end text-[10px] font-medium tabular-nums text-fog">
               {Math.round(state.volume * 100)}%
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                stop();
+                onClose();
+              }}
+              aria-label={t("Stop")}
+              title={t("Stop playback")}
+              data-stop-from-full=""
+              className="mc-press flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/8 bg-white/4 text-fog transition hover:border-danger/40 hover:bg-danger/12 hover:text-danger"
+            >
+              <StopSquareGlyph />
+            </button>
           </div>
 
-          <div className="mt-4 flex w-full flex-col items-center gap-2">
-            <div className="flex items-center gap-2">
+          {/* 4-Slot Frosted Bottom Mode Dock */}
+          <div className="mt-4 grid w-full grid-cols-4 gap-1.5 rounded-2xl border border-white/10 bg-white/[0.04] p-1.5">
+            <button
+              type="button"
+              onClick={() => setShowLyrics((v) => !v)}
+              aria-expanded={showLyrics}
+              data-toggle-lyrics=""
+              className={`mc-press flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-semibold transition ${
+                showLyrics
+                  ? "bg-accent/18 text-accent shadow-sm ring-1 ring-accent/35"
+                  : "text-mist hover:bg-white/6 hover:text-ink"
+              }`}
+            >
+              <LyricsQuoteIcon size={16} />
+              <span>{t("Lyrics")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const nextKaraoke = !dsp.karaokeMode;
+                setKaraokeMode(nextKaraoke);
+                if (nextKaraoke) setShowLyrics(true);
+              }}
+              data-toggle-karaoke=""
+              className={`mc-press flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-semibold transition ${
+                dsp.karaokeMode
+                  ? "bg-fuchsia-500/20 text-fuchsia-300 shadow-sm ring-1 ring-fuchsia-400/40"
+                  : "text-mist hover:bg-white/6 hover:text-ink"
+              }`}
+            >
+              <MicVocalIcon size={16} />
+              <span>{t("Karaoke")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenQueue?.()}
+              disabled={!onOpenQueue}
+              data-open-queue=""
+              className="mc-press relative flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-semibold text-mist transition hover:bg-white/6 hover:text-ink disabled:opacity-40"
+            >
+              <span className="relative inline-flex">
+                <QueueListIcon size={16} />
+                {state.queueLength > 0 && (
+                  <span className=" -top-1.5 -end-3 absolute rounded-full bg-accent/25 px-1 text-[9px] font-bold tabular-nums text-accent">
+                    {state.queueLength}
+                  </span>
+                )}
+              </span>
+              <span>{t("Queue")}</span>
+            </button>
+
+            {canInvite ? (
               <button
                 type="button"
-                onClick={() => setShowQuality((v) => !v)}
-                className="rounded-full border border-line px-3 py-1.5 text-[11px] font-semibold text-mist hover:bg-hover hover:text-ink"
+                onClick={() => onInvite?.(track)}
+                data-listen-invite=""
+                className="mc-press flex flex-col items-center justify-center gap-1 rounded-xl bg-accent/10 py-2 text-[11px] font-semibold text-accent transition hover:bg-accent/18"
               >
-                <Trans text={"Quality:"} /> {qualityLabel(state.quality)} {state.quality === "auto" ? `→ ${qualityLabel(state.resolvedQuality)}` : ""} {showQuality ? "▲" : "▼"}
+                <HeadphonesPartyIcon size={16} />
+                <span><Trans text={"Party"} /></span>
               </button>
-              <span className="text-[10px] text-fog">{state.bufferedAheadSec > 0 ? `${Math.round(state.bufferedAheadSec)}s buffered` : ""}</span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setMoreOpen((v) => !v)}
+                className={`mc-press flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-semibold transition ${
+                  moreOpen ? "bg-white/12 text-ink" : "text-mist hover:bg-white/6 hover:text-ink"
+                }`}
+              >
+                <MoreDotsGlyph />
+                <span>{t("Studio")}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Expandable Lyrics Panel */}
+          {showLyrics && (
+            <div className="mt-3 w-full">
+              <Lyrics
+                key={`${track.provider}:${track.trackId}`}
+                track={track}
+                playing={state.status === "playing"}
+                positionMs={positionMs}
+              />
             </div>
-            {showQuality && (
-              <div className="w-full rounded-xl border border-line/60 bg-panel/80 p-2">
-                <p className="mb-1.5 text-[11px] font-semibold text-mist">Adaptive quality — 320→120 kbps on bad network</p>
-                <div className="grid grid-cols-2 gap-1.5">
+          )}
+
+          {/* Clean Bento More Actions Drawer (Replaces the old 14-button pill soup) */}
+          {moreOpen && (
+            <div className="mt-3 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3 backdrop-blur-md">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-fog">
+                  {t("Track & Studio Actions")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowQuality((v) => !v)}
+                  className="rounded-lg border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-mist hover:text-ink"
+                >
+                  <Trans text={"Quality:"} /> {qualityLabel(state.quality)}
+                </button>
+              </div>
+
+              {showQuality && (
+                <div className="mb-2.5 grid grid-cols-2 gap-1.5 rounded-xl border border-white/8 bg-black/30 p-2">
                   {qualityOptions().map((opt) => (
                     <button
                       key={opt.value}
@@ -378,187 +770,208 @@ export function FullPlayerSheet({
                         setQuality(opt.value as AudioQuality);
                         setShowQuality(false);
                       }}
-                      className={`rounded-lg border px-2.5 py-2 text-start transition-colors ${state.quality === opt.value ? "border-accent bg-accent/10 text-accent" : "border-line bg-inset text-mist hover:bg-hover hover:text-ink"}`}
+                      className={`rounded-lg border px-2.5 py-1.5 text-start transition ${
+                        state.quality === opt.value
+                          ? "border-accent/60 bg-accent/15 text-accent"
+                          : "border-white/8 bg-white/4 text-mist hover:text-ink"
+                      }`}
                     >
-                      <span className="block text-[12px] font-bold">{opt.label}</span>
-                      <span className="block text-[10px]">{opt.desc}</span>
+                      <span className="block text-[11px] font-bold">{opt.label}</span>
+                      <span className="block text-[9.5px] opacity-80">{opt.desc}</span>
                     </button>
                   ))}
                 </div>
-                <p className="mt-1.5 text-[10px] text-fog">Auto switches down when stalls detected, preloads next track, buffers 45s ahead.</p>
+              )}
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent("matchat:open-audio-studio"));
+                  }}
+                  className="mc-press flex items-center gap-2 rounded-xl border border-white/8 bg-white/4 px-3 py-2 text-start text-xs font-semibold text-ink transition hover:bg-white/10"
+                >
+                  <SlidersFxIcon size={15} className="shrink-0 text-fuchsia-300" />
+                  <span className="truncate">{t("Audio FX & EQ")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void startSmartRadio({
+                      artist: track.artist,
+                      seedTrack: track,
+                    }).then((ok) => {
+                      if (ok) toast.success(`${track.title} Radio started`);
+                      else toast.error(t("No radio tracks available"));
+                    });
+                  }}
+                  className="mc-press flex items-center gap-2 rounded-xl border border-white/8 bg-white/4 px-3 py-2 text-start text-xs font-semibold text-ink transition hover:bg-white/10"
+                >
+                  <RadioWaveIcon size={15} className="shrink-0 text-emerald-300" />
+                  <span className="truncate">{t("Track Radio")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await fetch("/api/me", {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          anthemTrack: { provider: track.provider, trackId: track.trackId },
+                        }),
+                      });
+                      if (!res.ok) throw new Error("Failed");
+                      void qc.invalidateQueries({ queryKey: ["me"] });
+                      toast.success(t("Pinned as your Profile Anthem"));
+                    } catch {
+                      toast.error(t("Could not set Profile Anthem"));
+                    }
+                  }}
+                  className="mc-press flex items-center gap-2 rounded-xl border border-white/8 bg-white/4 px-3 py-2 text-start text-xs font-semibold text-ink transition hover:bg-white/10"
+                >
+                  <SparklePrismIcon size={15} className="shrink-0 text-amber-300" />
+                  <span className="truncate">{t("Set as Anthem")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void openPipMiniPlayer()}
+                  className="mc-press flex items-center gap-2 rounded-xl border border-white/8 bg-white/4 px-3 py-2 text-start text-xs font-semibold text-ink transition hover:bg-white/10"
+                >
+                  <PipWindowIcon size={15} className="shrink-0 text-sky-300" />
+                  <span className="truncate">{t("PiP Mini Player")}</span>
+                </button>
+
+                {track.provider === "matchat" ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.dispatchEvent(
+                        new CustomEvent("matchat:add-to-playlist", {
+                          detail: { songId: track.trackId, songTitle: track.title },
+                        })
+                      );
+                    }}
+                    className="mc-press flex items-center gap-2 rounded-xl border border-white/8 bg-white/4 px-3 py-2 text-start text-xs font-semibold text-ink transition hover:bg-white/10"
+                  >
+                    <PlusSmallGlyph />
+                    <span className="truncate">{t("Add to Playlist")}</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (isTrackCachedOffline(track)) {
+                      await removeTrackOffline(track);
+                      toast(t("Removed offline download"));
+                    } else {
+                      const ok = await cacheTrackOffline(track);
+                      if (ok) toast.success(t("Saved for offline playback"));
+                      else toast.error(t("Could not cache this stream offline"));
+                    }
+                  }}
+                  className={`mc-press flex items-center gap-2 rounded-xl border px-3 py-2 text-start text-xs font-semibold transition ${
+                    isTrackCachedOffline(track)
+                      ? "border-accent/40 bg-accent/12 text-accent"
+                      : "border-white/8 bg-white/4 text-ink hover:bg-white/10"
+                  }`}
+                >
+                  {isTrackCachedOffline(track) ? (
+                    <CheckMarkIcon size={14} className="shrink-0 text-accent" />
+                  ) : (
+                    <DownloadCloudIcon size={15} className="shrink-0 text-mist" />
+                  )}
+                  <span className="truncate">
+                    {isTrackCachedOffline(track) ? t("Cached Offline") : t("Offline Cache")}
+                  </span>
+                </button>
               </div>
-            )}
-          </div>
-
-          <div className="mt-3 flex items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => void toggleSave(track, saved)}
-              aria-label={saved ? localizedUi("Remove from library") : localizedUi("Save to library")}
-              className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-colors ${saved ? "border-accent/40 bg-accent/10 text-accent" : "border-line text-ink hover:bg-hover"}`}
-              data-save-from-full=""
-            >
-              {t(saved ? "Saved" : "Save")}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                stop();
-                onClose();
-              }}
-              aria-label={t("Stop")}
-              className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-mist hover:bg-hover hover:text-ink"
-              data-stop-from-full=""
-            >
-              <Trans text={"Stop"} />
-            </button>
-          </div>
-          <p className="mt-2 text-center text-[10px] text-fog"><PersianText text={"Space pause · ←/→ seek 10s · Esc close"} /></p>
-
-          {state.error ? <p className="mt-4 text-center text-[12px] font-semibold text-danger">{state.error}</p> : null}
-
-          <p className="mt-6 max-w-sm text-center text-[11px] leading-snug text-fog">
-            {kindLabel}
-            {track.provider !== "matchat" ? <> {" · "} Streamed from the provider — MatChat never rehosts the audio.</> : null}
-          </p>
-          <p className="mt-2 max-w-sm text-center text-[10px] leading-snug text-fog/80">
-            Buffering 45s ahead · next-track prefetch · adaptive 320→120 kbps. Background playback works best from installed app.
-          </p>
-
-          <div className="mt-5 flex w-full flex-wrap items-center justify-center gap-2">
-            {onOpenQueue ? (
-              <button
-                type="button"
-                onClick={onOpenQueue}
-                className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
-                data-open-queue=""
-              >
-                {t("Queue")}{state.queueLength > 0 ? ` · ${state.queueLength}` : ""}
-              </button>
-            ) : null}
-            {onShare ? (
-              <button
-                type="button"
-                onClick={() => onShare(track)}
-                className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
-              >
-                <Trans text={"Share to chat"} />
-              </button>
-            ) : null}
-            {onInvite && (track.provider !== "matchat" || track.sourceUrl?.startsWith("/api/music/files/") || track.sourceUrl?.startsWith("/demo-audio/")) ? (
-              <button
-                type="button"
-                onClick={() => onInvite(track)}
-                className="rounded-full border border-accent/40 bg-accent/10 px-3 py-1.5 text-[12px] font-semibold text-accent hover:bg-accent/15"
-                data-listen-invite=""
-              >
-                <Trans text={"Invite to listen"} />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => {
-                window.dispatchEvent(new CustomEvent("matchat:open-audio-studio"));
-              }}
-              className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
-            >
-              {t("Audio FX & EQ")}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void startSmartRadio({
-                  artist: track.artist,
-                  seedTrack: track,
-                }).then((ok) => {
-                  if (ok) toast.success(`${track.title} Radio started`);
-                  else toast.error(t("No radio tracks available"));
-                });
-              }}
-              className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
-            >
-              {t("Track Radio")}
-            </button>
-            {track.provider === "matchat" ? (
-              <button
-                type="button"
-                onClick={() => {
-                  window.dispatchEvent(
-                    new CustomEvent("matchat:add-to-playlist", {
-                      detail: { songId: track.trackId, songTitle: track.title },
-                    })
-                  );
-                }}
-                className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
-              >
-                + {t("Playlist")}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const res = await fetch("/api/me", {
-                    method: "PATCH",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                      anthemTrack: { provider: track.provider, trackId: track.trackId },
-                    }),
-                  });
-                  if (!res.ok) throw new Error("Failed");
-                  void qc.invalidateQueries({ queryKey: ["me"] });
-                  toast.success(t("Pinned as your Profile Anthem"));
-                } catch {
-                  toast.error(t("Could not set Profile Anthem"));
-                }
-              }}
-              className="rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-hover"
-            >
-              {t("Set as Anthem")}
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                if (isTrackCachedOffline(track)) {
-                  await removeTrackOffline(track);
-                  toast(t("Removed offline download"));
-                } else {
-                  const ok = await cacheTrackOffline(track);
-                  if (ok) toast.success(t("Saved for offline playback"));
-                  else toast.error(t("Could not cache this stream offline"));
-                }
-              }}
-              className={`rounded-full border px-3 py-1.5 text-[12px] font-semibold transition ${
-                isTrackCachedOffline(track)
-                  ? "border-accent/40 bg-accent/10 text-accent"
-                  : "border-line text-ink hover:bg-hover"
-              }`}
-            >
-              {isTrackCachedOffline(track) ? t("Offline ✓") : t("Download Offline")}
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       </div>
     </div>
   );
 }
 
-function PlayGlyph({ large }: { large?: boolean }) {
-  const s = large ? 28 : 16;
+function ChevronDownHeaderGlyph() {
   return (
-    <svg className="rtl-mirror" width={s} height={s} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M8 5v14l11-7z" />
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m6 9 6 6 6-6" />
     </svg>
   );
 }
+
+function ShareHeaderGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
+      <path d="m16 6-4-4-4 4M12 2v13" />
+    </svg>
+  );
+}
+
+function MoreDotsGlyph() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx="5" cy="12" r="1.8" />
+      <circle cx="12" cy="12" r="1.8" />
+      <circle cx="19" cy="12" r="1.8" />
+    </svg>
+  );
+}
+
+function HeartSaveGlyph({ filled }: { filled: boolean }) {
+  return filled ? (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z" />
+    </svg>
+  ) : (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z" />
+    </svg>
+  );
+}
+
+function StopSquareGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="5" y="5" width="14" height="14" rx="3" />
+    </svg>
+  );
+}
+
+function PlusSmallGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-accent" aria-hidden="true">
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+function PlayGlyph({ large }: { large?: boolean }) {
+  const s = large ? 28 : 16;
+  return (
+    <svg className="rtl-mirror translate-x-[1px]" width={s} height={s} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M7.5 5.4c0-1.1 1.2-1.8 2.2-1.2l10.2 6.6c.9.6.9 1.9 0 2.4L9.7 19.8c-1 .6-2.2-.1-2.2-1.2V5.4Z" />
+    </svg>
+  );
+}
+
 function PauseGlyph({ large }: { large?: boolean }) {
   const s = large ? 28 : 16;
   return (
     <svg width={s} height={s} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M6 5h4v14H6zM14 5h4v14h-4z" />
+      <rect x="6" y="4.5" width="4.5" height="15" rx="2" />
+      <rect x="13.5" y="4.5" width="4.5" height="15" rx="2" />
     </svg>
   );
 }
+
 function SpinnerGlyph({ large }: { large?: boolean }) {
   const s = large ? 28 : 16;
   return (
@@ -568,23 +981,28 @@ function SpinnerGlyph({ large }: { large?: boolean }) {
     </svg>
   );
 }
+
 function PrevGlyph() {
   return (
     <svg className="rtl-mirror" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M6 6h2v12H6V6zm3.5 6 8.5 6V6l-8.5 6z" />
+      <rect x="5" y="5.5" width="2.5" height="13" rx="1.2" />
+      <path d="M18.4 6.2c.9-.6 2.1 0 2.1 1.1v9.4c0 1.1-1.2 1.7-2.1 1.1l-7.2-4.7a1.3 1.3 0 0 1 0-2.2l7.2-4.7Z" />
     </svg>
   );
 }
+
 function NextGlyph() {
   return (
     <svg className="rtl-mirror" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M16 6h2v12h-2V6zM5 18l8.5-6L5 6v12z" />
+      <rect x="16.5" y="5.5" width="2.5" height="13" rx="1.2" />
+      <path d="M5.6 6.2c-.9-.6-2.1 0-2.1 1.1v9.4c0 1.1 1.2 1.7 2.1 1.1l7.2-4.7a1.3 1.3 0 0 0 0-2.2L5.6 6.2Z" />
     </svg>
   );
 }
+
 function ShuffleGlyph() {
   return (
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M16 3h5v5" />
       <path d="M4 20 21 3" />
       <path d="M21 16v5h-5" />
@@ -593,9 +1011,10 @@ function ShuffleGlyph() {
     </svg>
   );
 }
+
 function RepeatGlyph() {
   return (
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="m17 2 4 4-4 4" />
       <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
       <path d="m7 22-4-4 4-4" />
@@ -603,18 +1022,20 @@ function RepeatGlyph() {
     </svg>
   );
 }
+
 function VolumeGlyph() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M11 5 6 9H2v6h4l5 4V5z" />
       <path d="M15.5 8.5a5 5 0 0 1 0 7" />
       <path d="M18.5 5.5a9 9 0 0 1 0 13" />
     </svg>
   );
 }
+
 function MutedGlyph() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M11 5 6 9H2v6h4l5 4V5z" />
       <path d="M22 9l-6 6M16 9l6 6" />
     </svg>

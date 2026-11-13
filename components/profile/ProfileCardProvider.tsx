@@ -4,7 +4,7 @@ import { DiscordProfilePopoutOverlay } from "@/components/profile/DiscordProfile
 
 export type ProfileCardContextValue = {
   /** Open the compact Discord popout card anchored next to an avatar or username. */
-  openPopout: (userId: string, anchorEl?: HTMLElement | null) => void;
+  openPopout: (userId: string, anchorEl?: HTMLElement | null, chatId?: string | null) => void;
   /** Open the full tabbed Discord profile modal. */
   openFullProfile: (userId: string) => void;
   /** Close any open popout card. */
@@ -35,13 +35,17 @@ export function ProfileCardProvider({
   const [popoutState, setPopoutState] = useState<{
     userId: string;
     rect: DOMRect | null;
+    chatId?: string | null;
   } | null>(null);
 
-  const openPopout = useCallback((userId: string, anchorEl?: HTMLElement | null) => {
-    if (!userId) return;
-    const rect = anchorEl ? anchorEl.getBoundingClientRect() : null;
-    setPopoutState({ userId, rect });
-  }, []);
+  const openPopout = useCallback(
+    (userId: string, anchorEl?: HTMLElement | null, chatId?: string | null) => {
+      if (!userId) return;
+      const rect = anchorEl ? anchorEl.getBoundingClientRect() : null;
+      setPopoutState({ userId, rect, chatId: chatId ?? null });
+    },
+    []
+  );
 
   const closePopout = useCallback(() => {
     setPopoutState(null);
@@ -65,6 +69,7 @@ export function ProfileCardProvider({
       {children}
       <DiscordProfilePopoutOverlay
         userId={popoutState?.userId ?? null}
+        chatId={popoutState?.chatId ?? null}
         anchorRect={popoutState?.rect ?? null}
         onClose={closePopout}
         onViewFullProfile={openFullProfile}

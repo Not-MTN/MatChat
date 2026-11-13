@@ -7,6 +7,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { useT } from "@/lib/i18n";
 import { toast } from "sonner";
 import type { BlendResult } from "@/lib/music/blend";
+import { BlendNodesIcon, CloseXIcon } from "@/components/ui/AppIcons";
 
 type FriendItem = {
   id: string;
@@ -111,8 +112,9 @@ export function MusicBlendModal({
       <div className="space-y-4 p-5">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-base font-extrabold text-ink">
-              🤝 {t("Friend Music Blend")}
+            <h3 className="inline-flex items-center gap-2 text-base font-extrabold text-ink">
+              <BlendNodesIcon size={17} className="text-emerald-400" />
+              <span>{t("Friend Music Blend")}</span>
             </h3>
             <p className="text-xs text-fog">
               {t("Merge your music taste with a friend and see your Taste-Match %")}
@@ -124,7 +126,7 @@ export function MusicBlendModal({
             aria-label={t("Close")}
             className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
           >
-            ✕
+            <CloseXIcon size={15} />
           </button>
         </div>
 
@@ -193,9 +195,10 @@ export function MusicBlendModal({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleCreateBlend(f.id)}
-                    className="shrink-0 rounded-full bg-accent px-3.5 py-1.5 text-xs font-bold text-white shadow transition hover:opacity-95 disabled:opacity-50"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-accent px-3.5 py-1.5 text-xs font-bold text-white shadow transition hover:opacity-95 disabled:opacity-50"
                   >
-                    {busy ? t("Blending…") : `🤝 ${t("Create Blend")}`}
+                    <BlendNodesIcon size={13} />
+                    <span>{busy ? t("Blending…") : t("Create Blend")}</span>
                   </button>
                 </div>
               );

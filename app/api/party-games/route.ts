@@ -30,7 +30,7 @@ const createSchema = z.object({
 const actSchema = z.object({
   roomId: z.uuid(),
   chatId: z.uuid(),
-  action: z.enum(["join", "guess", "draw", "next_round"]),
+  action: z.enum(["join", "guess", "draw", "clear_canvas", "next_round"]),
   guess: z.string().trim().max(80).optional(),
   stroke: z
     .object({

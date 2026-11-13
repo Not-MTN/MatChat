@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { musicTrackRefSchema, musicTrackSchema } from "@/lib/music/track-schema";
-import { AVATAR_DECORATION_IDS, PRESENCE_MODES } from "@/lib/discord-profile";
+import { AVATAR_DECORATION_IDS, PRESENCE_MODES, profileStyleSchema } from "@/lib/discord-profile";
 import {
   MAX_FORWARD_TARGETS,
   MAX_GROUP_MEMBERS,
@@ -210,6 +210,16 @@ export const musicSchema = z.object({
    * The invite alone never starts synchronized playback on the recipient device.
    */
   listenInvite: z.boolean().optional(),
+  /** Shareable 15–30s Hook Card window (milliseconds). */
+  clipStartMs: z.number().int().min(0).max(3_600_000).optional(),
+  clipEndMs: z.number().int().min(0).max(3_600_000).optional(),
+  /** Wrapped Song Dedication card ("vinyl" | "cassette" | "gift"). */
+  dedication: z
+    .object({
+      style: z.enum(["vinyl", "cassette", "gift"]),
+      note: z.string().trim().max(220).optional(),
+    })
+    .optional(),
 });
 
 /**
@@ -347,7 +357,8 @@ export const restoreMessageSchema = z.object({
 });
 
 export const reactionSchema = z.object({
-  emoji: z.string().trim().min(1, "Emoji is required").max(24, "Emoji is too long"),
+  emoji: z.string().trim().min(1, "Emoji is required").max(40, "Emoji is too long"),
+  isSuper: z.boolean().optional(),
 });
 
 export const listMessagesQuerySchema = z
@@ -714,11 +725,19 @@ export const updateProfileSchema = z
       .optional(),
     statusEmoji: z
       .union([
-        z.string().trim().max(16, "Status emoji is too long"),
+        z.string().trim().max(40, "Status emoji is too long"),
         z.literal("").transform(() => null),
         z.null(),
       ])
       .optional(),
+    emojiStatus: z
+      .union([
+        z.string().trim().max(40, "Emoji status is too long"),
+        z.literal("").transform(() => null),
+        z.null(),
+      ])
+      .optional(),
+    profileStyle: z.union([profileStyleSchema, z.null()]).optional(),
     statusExpiresAt: z
       .union([
         z

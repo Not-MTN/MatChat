@@ -31,7 +31,13 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   const parsed = await readBody(req, reactionSchema);
   if (!parsed.ok) return parsed.response;
 
-  const message = await toggleReaction(db, messageId, user.id, parsed.data.emoji);
+  const message = await toggleReaction(
+    db,
+    messageId,
+    user.id,
+    parsed.data.emoji,
+    Boolean(parsed.data.isSuper)
+  );
   if (!message) return notFound("Message");
   await notifyChat(db, message.chatId, "message-update", { message });
   return NextResponse.json(message);

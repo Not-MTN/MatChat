@@ -59,13 +59,9 @@ export function SettingsModal({
   onOpenSecurity?: () => void;
 }) {
   return (
-    <Modal open={open} onClose={onClose} size="sm">
+    <Modal open={open} onClose={onClose} size="xl">
       {/*
         Keyed on each opening so the panel remounts fresh.
-        The modal stays mounted while closed, so "go back to the home page when
-        it closes" used to be an effect that reset state on every close. A remount
-        expresses the same intent without a render-phase state write — React's own
-        recommended way to reset state when an identity changes.
       */}
       <SettingsPanel
         key={open ? "open" : "closed"}
@@ -87,7 +83,10 @@ function SettingsPanel({
   onOpenSecurity?: () => void;
 }) {
   const t = useT();
+  const { data: me } = useMe();
   const [page, setPage] = useState<Page>("home");
+
+  const activeDesktopTab: Page = page === "home" ? "chat" : page;
 
   const title =
     page === "home"
@@ -106,21 +105,99 @@ function SettingsPanel({
                   ? "Notifications"
                   : "Themes";
 
+  const desktopNavItems: { id: Page; label: string; hint: string }[] = [
+    { id: "chat", label: "Chat settings", hint: "Appearance & media" },
+    { id: "themes", label: "Themes", hint: "Palettes & bubbles" },
+    { id: "account", label: "Account", hint: "Profile & accounts" },
+    { id: "notifications", label: "Notifications", hint: "Alerts & sounds" },
+    { id: "privacy", label: "Privacy & security", hint: "2FA & recovery" },
+  ];
+
   return (
-    <>
-      <div className="flex max-h-[86vh] flex-col overflow-hidden rounded-2xl">
-        <div className="flex items-center justify-between border-b border-line/60 px-4 py-3.5">
+    <div className="flex max-h-[86dvh] overflow-hidden rounded-2xl md:h-[min(640px,84dvh)]">
+      {/* Desktop Split-Pane Studio Rail */}
+      <aside className="hidden md:flex md:w-[232px] md:shrink-0 md:flex-col md:border-e md:border-line/60 md:bg-inset/25 md:p-3">
+        <button
+          type="button"
+          onClick={onOpenEditProfile}
+          className="mb-3 flex w-full items-center gap-2.5 rounded-2xl border border-line/60 bg-panel-2/80 p-2.5 text-start transition hover:bg-hover"
+        >
+          <Avatar
+            label={me ? userLabel(me) : "me"}
+            src={me?.image}
+            size={40}
+            online={me?.isOnline}
+            presence={me?.presenceStatus === "invisible" ? "invisible" : me?.presenceStatus}
+            showOfflinePresence
+            decoration={me?.avatarDecoration}
+          />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] font-bold text-ink">
+              {me ? userLabel(me) : "…"}
+            </span>
+            <span className="block truncate text-[11px] text-accent">
+              {me ? `@${me.username}` : ""}
+            </span>
+          </span>
+        </button>
+
+        <div className="mb-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider text-fog">
+          {t("Settings Studio")}
+        </div>
+        <nav className="flex-1 space-y-1 overflow-y-auto">
+          {desktopNavItems.map((item) => {
+            const selected =
+              activeDesktopTab === item.id ||
+              (item.id === "privacy" &&
+                (activeDesktopTab === "blocked" || activeDesktopTab === "devices"));
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setPage(item.id)}
+                className={`flex w-full flex-col rounded-xl px-3 py-2 text-start transition ${
+                  selected
+                    ? "bg-accent/15 text-accent ring-1 ring-accent/30"
+                    : "text-ink hover:bg-hover"
+                }`}
+              >
+                <span className="text-[13px] font-semibold">{t(item.label)}</span>
+                <span className="truncate text-[10.5px] text-mist">{t(item.hint)}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </aside>
+
+      {/* Main Content Pane (Compact single-column drill-down on phones, live detail pane on desktop) */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="flex items-center justify-between border-b border-line/60 px-4 py-3">
           <div className="flex items-center gap-2">
             {page !== "home" && (
               <button
-                onClick={() => setPage(page === "blocked" || page === "devices" ? "privacy" : page === "themes" ? "chat" : "home")}
-                className="flex h-8 w-8 items-center justify-center rounded-full text-mist hover:bg-hover-2 hover:text-ink"
+                onClick={() =>
+                  setPage(
+                    page === "blocked" || page === "devices"
+                      ? "privacy"
+                      : page === "themes"
+                        ? "chat"
+                        : "home"
+                  )
+                }
+                className={`flex h-8 w-8 items-center justify-center rounded-full text-mist hover:bg-hover-2 hover:text-ink ${
+                  page !== "blocked" && page !== "devices" ? "md:hidden" : ""
+                }`}
                 aria-label={t("Back")}
               >
                 <BackGlyph />
               </button>
             )}
-            <h2 className="text-[16px] font-bold text-ink">{t(title)}</h2>
+            <h2 className="text-[15px] font-bold text-ink sm:text-[16px]">
+              <span className="md:hidden">{t(title)}</span>
+              <span className="hidden md:inline">
+                {t(page === "home" ? "Chat settings" : title)}
+              </span>
+            </h2>
           </div>
           <button
             onClick={onClose}
@@ -130,15 +207,23 @@ function SettingsPanel({
             <XGlyph />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto p-4">
+
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-4">
           {page === "home" && (
-            <HomePage
-              onAccount={() => setPage("account")}
-              onChat={() => setPage("chat")}
-              onPrivacy={() => setPage("privacy")}
-              onNotifications={() => setPage("notifications")}
-              onOpenEditProfile={onOpenEditProfile}
-            />
+            <>
+              <div className="md:hidden">
+                <HomePage
+                  onAccount={() => setPage("account")}
+                  onChat={() => setPage("chat")}
+                  onPrivacy={() => setPage("privacy")}
+                  onNotifications={() => setPage("notifications")}
+                  onOpenEditProfile={onOpenEditProfile}
+                />
+              </div>
+              <div className="hidden md:block">
+                <ChatSettingsPage onThemes={() => setPage("themes")} />
+              </div>
+            </>
           )}
           {page === "account" && (
             <AccountPage onOpenEditProfile={onOpenEditProfile} onOpenSecurity={onOpenSecurity} />
@@ -157,7 +242,7 @@ function SettingsPanel({
           {page === "devices" && <DevicesPage />}
         </div>
       </div>
-    </>
+    </div>
   );
 }
 

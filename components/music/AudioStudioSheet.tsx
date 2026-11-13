@@ -3,6 +3,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { useT } from "@/lib/i18n";
+import {
+  CloseXIcon,
+  HeadphonesPartyIcon,
+  MicVocalIcon,
+  SlidersFxIcon,
+  WaveShaderIcon,
+} from "@/components/ui/AppIcons";
 import { usePlayerState } from "@/lib/player";
 import {
   EQ_FREQUENCIES,
@@ -11,9 +18,12 @@ import {
   setAutoplayRadio,
   setBroadcastProfileActivity,
   setCrossfadeSec,
+  setCustomSpeed,
+  setDjAutomix,
   setEqBandGain,
   setEqPreset,
   setKaraokeMode,
+  setPitchSemitones,
   setShaderTheme,
   setSleepTimer,
   setVibeMode,
@@ -169,7 +179,7 @@ export function AudioStudioSheet({
             aria-label={t("Close")}
             className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
           >
-            ✕
+            <CloseXIcon size={15} />
           </button>
         </div>
         {/* Live Spectrum Visualizer */}
@@ -267,6 +277,84 @@ export function AudioStudioSheet({
           </div>
         </div>
 
+        {/* #5 Decoupled Speed & Pitch Shift + #4 DJ Automix */}
+        <div className="rounded-2xl border border-line bg-inset/40 p-3.5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink">
+              <SlidersFxIcon size={14} className="text-accent" />
+              <span>{t("Decoupled Speed, Pitch & DJ Automix")}</span>
+            </h4>
+            {(dsp.customSpeed !== 1 || dsp.pitchSemitones !== 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomSpeed(1);
+                  setPitchSemitones(0);
+                }}
+                className="rounded-lg bg-panel px-2 py-0.5 text-[11px] font-semibold text-accent hover:underline"
+              >
+                Reset 1.0× / 0 st
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <div className="flex justify-between text-xs">
+                <span className="font-medium text-mist">Playback Speed</span>
+                <span className="font-mono font-bold text-accent">
+                  {dsp.customSpeed.toFixed(2)}×
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.5}
+                max={1.5}
+                step={0.05}
+                value={dsp.customSpeed}
+                onChange={(e) => setCustomSpeed(Number(e.target.value))}
+                className="mt-1.5 w-full cursor-pointer accent-emerald-500"
+              />
+            </div>
+
+            <div>
+              <div className="flex justify-between text-xs">
+                <span className="font-medium text-mist">Pitch Shift (Semitones)</span>
+                <span className="font-mono font-bold text-fuchsia-300">
+                  {dsp.pitchSemitones > 0 ? `+${dsp.pitchSemitones}` : dsp.pitchSemitones} st
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-6}
+                max={6}
+                step={1}
+                value={dsp.pitchSemitones}
+                onChange={(e) => setPitchSemitones(Number(e.target.value))}
+                className="mt-1.5 w-full cursor-pointer accent-fuchsia-500"
+              />
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-line/60 pt-2.5">
+            <div>
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-ink">
+                <HeadphonesPartyIcon size={14} className="text-emerald-400" />
+                <span>DJ Automix Transitions</span>
+              </div>
+              <div className="text-[11px] text-fog">
+                Trims dead-air silence and sweeps an EQ crossfade blend into the next song
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={dsp.djAutomix}
+              onChange={(e) => setDjAutomix(e.target.checked)}
+              className="h-4 w-4 accent-emerald-500"
+            />
+          </label>
+        </div>
+
         {/* Crossfade + Sleep Timer */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="rounded-xl border border-line bg-inset/40 p-3">
@@ -341,7 +429,10 @@ export function AudioStudioSheet({
             }`}
           >
             <div>
-              <div className="text-xs font-bold text-ink">🎤 {t("Karaoke Vocal-Cancel")}</div>
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-ink">
+                <MicVocalIcon size={14} className="text-fuchsia-300" />
+                <span>{t("Karaoke Vocal-Cancel")}</span>
+              </div>
               <div className="mt-0.5 text-[11px] text-fog">
                 {t("Isolate instrumental backing via Mid/Side phase cancel")}
               </div>
@@ -356,8 +447,9 @@ export function AudioStudioSheet({
           </button>
 
           <div className="rounded-xl border border-line bg-inset/40 p-3">
-            <div className="mb-1.5 text-xs font-bold text-ink">
-              🌈 {t("Bass-Reactive Shader")}
+            <div className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-bold text-ink">
+              <WaveShaderIcon size={14} className="text-accent" />
+              <span>{t("Bass-Reactive Shader")}</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {(["aurora", "cyber", "pulse", "off"] as ShaderTheme[]).map((th) => (

@@ -13,22 +13,31 @@ import {
   unauthorized,
 } from "@/lib/api";
 import {
-  assertGroupVoiceAccess,
+  assertChatCallAccess,
   broadcastVoiceRoomEffect,
   pollVoiceSignals,
   sendVoiceSignal,
 } from "@/lib/voice-rooms";
 
 /**
- * Ephemeral SDP/ICE signaling mailbox + soundboard/reaction broadcasts for free P2P group voice rooms:
+ * Ephemeral SDP/ICE signaling mailbox + ring/camera/soundboard/reaction broadcasts for P2P calls:
  * - GET  /api/groups/[chatId]/voice/signals?after=<id> — read signals addressed to caller.
- * - POST /api/groups/[chatId]/voice/signals — send offer/answer/ice to a peer OR broadcast soundboard/reaction.
+ * - POST /api/groups/[chatId]/voice/signals — send offer/answer/ice/ring/decline to a peer OR broadcast camera/soundboard/reaction.
  */
 export const dynamic = "force-dynamic";
 
 const signalBodySchema = z.object({
   recipientId: z.uuid().optional(),
-  kind: z.enum(["offer", "answer", "ice", "soundboard", "reaction"]),
+  kind: z.enum([
+    "offer",
+    "answer",
+    "ice",
+    "soundboard",
+    "reaction",
+    "ring",
+    "decline",
+    "camera",
+  ]),
   payload: z
     .record(z.string(), z.unknown())
     .refine(
@@ -57,8 +66,8 @@ export async function GET(
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid chat id");
 
-  const access = await assertGroupVoiceAccess(db, chatId, user.id);
-  if (access === "not-found") return notFound("Group");
+  const access = await assertChatCallAccess(db, chatId, user.id);
+  if (access === "not-found") return notFound("Chat");
   if (access === "forbidden") return forbidden();
 
   const rawAfter = Number(req.nextUrl.searchParams.get("after") ?? "0");
@@ -83,14 +92,18 @@ export async function POST(
   const chatId = await chatIdParam(await params);
   if (!chatId) return badRequest("Invalid chat id");
 
-  const access = await assertGroupVoiceAccess(db, chatId, user.id);
-  if (access === "not-found") return notFound("Group");
+  const access = await assertChatCallAccess(db, chatId, user.id);
+  if (access === "not-found") return notFound("Chat");
   if (access === "forbidden") return forbidden();
 
   const parsed = await readBody(req, signalBodySchema);
   if (!parsed.ok) return parsed.response;
 
-  if (parsed.data.kind === "soundboard" || parsed.data.kind === "reaction") {
+  if (
+    parsed.data.kind === "soundboard" ||
+    parsed.data.kind === "reaction" ||
+    parsed.data.kind === "camera"
+  ) {
     const res = await broadcastVoiceRoomEffect(db, {
       chatId,
       senderId: user.id,

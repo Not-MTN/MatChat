@@ -69,6 +69,10 @@ export type DspState = {
   karaokeMode: boolean;
   shaderTheme: ShaderTheme;
   crossfadeSec: number;
+  djAutomix: boolean;
+  customSpeed: number;
+  pitchSemitones: number;
+  muffledQuizMode: boolean;
   autoplayRadio: boolean;
   broadcastProfileActivity: boolean;
   sleepTimerEndsAt: number | null;
@@ -84,6 +88,10 @@ let state: DspState = {
   karaokeMode: false,
   shaderTheme: "aurora",
   crossfadeSec: 0,
+  djAutomix: false,
+  customSpeed: 1,
+  pitchSemitones: 0,
+  muffledQuizMode: false,
   autoplayRadio: true,
   broadcastProfileActivity: true,
   sleepTimerEndsAt: null,
@@ -97,6 +105,10 @@ const SERVER_DSP_STATE: DspState = {
   karaokeMode: false,
   shaderTheme: "aurora",
   crossfadeSec: 0,
+  djAutomix: false,
+  customSpeed: 1,
+  pitchSemitones: 0,
+  muffledQuizMode: false,
   autoplayRadio: true,
   broadcastProfileActivity: true,
   sleepTimerEndsAt: null,
@@ -145,6 +157,15 @@ function hydrate() {
     if (typeof parsed.crossfadeSec === "number") {
       state.crossfadeSec = Math.max(0, Math.min(12, Math.round(parsed.crossfadeSec)));
     }
+    if (typeof parsed.djAutomix === "boolean") {
+      state.djAutomix = parsed.djAutomix;
+    }
+    if (typeof parsed.customSpeed === "number" && Number.isFinite(parsed.customSpeed)) {
+      state.customSpeed = Math.max(0.5, Math.min(1.5, Number(parsed.customSpeed.toFixed(2))));
+    }
+    if (typeof parsed.pitchSemitones === "number" && Number.isFinite(parsed.pitchSemitones)) {
+      state.pitchSemitones = Math.max(-6, Math.min(6, Math.round(parsed.pitchSemitones)));
+    }
     if (typeof parsed.autoplayRadio === "boolean") {
       state.autoplayRadio = parsed.autoplayRadio;
     }
@@ -166,6 +187,9 @@ function persist() {
         karaokeMode: state.karaokeMode,
         shaderTheme: state.shaderTheme,
         crossfadeSec: state.crossfadeSec,
+        djAutomix: state.djAutomix,
+        customSpeed: state.customSpeed,
+        pitchSemitones: state.pitchSemitones,
         autoplayRadio: state.autoplayRadio,
         broadcastProfileActivity: state.broadcastProfileActivity,
       })
@@ -227,10 +251,14 @@ export function applyElementPlaybackVibe(el: HTMLAudioElement | null): void {
       mozPreservesPitch?: boolean;
       webkitPreservesPitch?: boolean;
     };
-    if ("preservesPitch" in elAny) elAny.preservesPitch = spec.preservePitch;
-    if ("mozPreservesPitch" in elAny) elAny.mozPreservesPitch = spec.preservePitch;
-    if ("webkitPreservesPitch" in elAny) elAny.webkitPreservesPitch = spec.preservePitch;
-    el.playbackRate = spec.rate;
+    const hasPitchShift = state.pitchSemitones !== 0;
+    const pitchRatio = hasPitchShift ? Math.pow(2, state.pitchSemitones / 12) : 1;
+    const preserve = hasPitchShift ? false : state.vibe === "normal" ? true : spec.preservePitch;
+    if ("preservesPitch" in elAny) elAny.preservesPitch = preserve;
+    if ("mozPreservesPitch" in elAny) elAny.mozPreservesPitch = preserve;
+    if ("webkitPreservesPitch" in elAny) elAny.webkitPreservesPitch = preserve;
+    const effectiveRate = Math.max(0.35, Math.min(2.2, spec.rate * state.customSpeed * pitchRatio));
+    el.playbackRate = effectiveRate;
   } catch {}
 }
 
@@ -247,13 +275,24 @@ function syncAudioGraphParams() {
             ? 2.5
             : 0
         : 0;
+    // Formant warmth compensation when shifting pitch
+    const pitchWarmth =
+      state.pitchSemitones > 0 && i <= 2
+        ? state.pitchSemitones * 0.55
+        : state.pitchSemitones < 0 && i >= 6
+          ? Math.abs(state.pitchSemitones) * 0.5
+          : 0;
     if (node) {
-      node.gain.value = Math.max(-15, Math.min(15, baseGain + cinemaBoost));
+      node.gain.value = Math.max(-15, Math.min(15, baseGain + cinemaBoost + pitchWarmth));
     }
   }
   if (lofiFilter) {
-    lofiFilter.frequency.value = state.vibe === "lofi" ? 3100 : 20000;
-    lofiFilter.Q.value = state.vibe === "lofi" ? 0.9 : 0.5;
+    lofiFilter.frequency.value = state.muffledQuizMode
+      ? 430
+      : state.vibe === "lofi"
+        ? 3100
+        : 20000;
+    lofiFilter.Q.value = state.muffledQuizMode ? 1.3 : state.vibe === "lofi" ? 0.9 : 0.5;
   }
   if (stereoBypassGain && karaokeOutGain) {
     stereoBypassGain.gain.value = state.karaokeMode ? 0 : 1;
@@ -493,6 +532,46 @@ export function setCrossfadeRamp(gain: number): void {
   if (masterGain && audioCtx) {
     masterGain.gain.value = Math.max(0, Math.min(1, gain));
   }
+  if (state.djAutomix && lofiFilter && audioCtx && !state.muffledQuizMode && state.vibe !== "lofi") {
+    // Gentle DJ low-pass filter sweep during crossfade transitions
+    const clamped = Math.max(0.15, Math.min(1, gain));
+    lofiFilter.frequency.value = clamped >= 0.98 ? 20000 : Math.round(900 + clamped * 18000);
+  }
+}
+
+export function setDjAutomix(enabled: boolean): void {
+  hydrate();
+  state.djAutomix = enabled;
+  if (enabled && state.crossfadeSec < 4) {
+    state.crossfadeSec = 5;
+  }
+  syncAudioGraphParams();
+  persist();
+  emit();
+}
+
+export function setCustomSpeed(speed: number): void {
+  hydrate();
+  state.customSpeed = Math.max(0.5, Math.min(1.5, Number(speed.toFixed(2))));
+  applyElementPlaybackVibe(currentBoundAudio);
+  persist();
+  emit();
+}
+
+export function setPitchSemitones(semitones: number): void {
+  hydrate();
+  state.pitchSemitones = Math.max(-6, Math.min(6, Math.round(semitones)));
+  applyElementPlaybackVibe(currentBoundAudio);
+  syncAudioGraphParams();
+  persist();
+  emit();
+}
+
+export function setMuffledQuizMode(active: boolean): void {
+  hydrate();
+  state.muffledQuizMode = active;
+  syncAudioGraphParams();
+  emit();
 }
 
 export function setAutoplayRadio(enabled: boolean): void {

@@ -1,9 +1,19 @@
 "use client";
 
 import React, { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { Modal } from "@/components/ui/Modal";
 import { useT } from "@/lib/i18n";
+import { useChats } from "@/lib/chat-queries";
+import { chatTitle } from "@/lib/chat-format";
 import { playMusicTrack, useMusicStats } from "@/lib/music/client";
+import {
+  CameraStoryIcon,
+  CloseXIcon,
+  CommentBubbleIcon,
+  SparklePrismIcon,
+} from "@/components/ui/AppIcons";
 import { Artwork } from "./MiniPlayerBar";
 
 export function MusicStatsSheet({
@@ -16,12 +26,85 @@ export function MusicStatsSheet({
   onOpenArtist?: (artist: string) => void;
 }) {
   const t = useT();
+  const qc = useQueryClient();
   const [range, setRange] = useState<"7d" | "30d" | "all">("30d");
+  const [sharePickerOpen, setSharePickerOpen] = useState(false);
+  const [sharingBusy, setSharingBusy] = useState(false);
   const { data, isLoading } = useMusicStats(range, open);
+  const { data: chats = [] } = useChats();
 
   if (!open) return null;
   const stats = data?.stats;
   const maxHour = Math.max(1, ...(stats?.hourlyDistribution ?? [1]));
+
+  const postWrappedToStory = async () => {
+    if (!stats || sharingBusy) return;
+    setSharingBusy(true);
+    try {
+      const topSong = stats.topTracks[0]?.track;
+      const topArtist = stats.topArtists[0]?.artist;
+      const caption = `${stats.personality.title} · ${stats.estimatedMinutes.toLocaleString()} mins listened${
+        topArtist ? ` · Top Artist: ${topArtist}` : ""
+      }`;
+      const res = await fetch("/api/stories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: topSong ? "music" : "text",
+          caption: caption.slice(0, 200),
+          bgGradient: "linear-gradient(135deg, #0f172a 0%, #312e81 55%, #06b6d4 100%)",
+          ...(topSong
+            ? {
+                trackRef: {
+                  provider: topSong.provider,
+                  trackId: topSong.trackId,
+                },
+              }
+            : {}),
+        }),
+      });
+      if (!res.ok) {
+        toast.error(t("Could not publish Story"));
+        return;
+      }
+      toast.success(t("Sound Aura card posted to your 24h Story!"));
+      void qc.invalidateQueries({ queryKey: ["stories"] });
+    } finally {
+      setSharingBusy(false);
+    }
+  };
+
+  const shareWrappedToChat = async (chatId: string) => {
+    if (!stats || sharingBusy) return;
+    setSharingBusy(true);
+    try {
+      const topSong = stats.topTracks[0]?.track;
+      const topArtist = stats.topArtists[0]?.artist;
+      const lines = [
+        `**My MatChat Sound Aura (${range === "7d" ? "7 Days" : range === "30d" ? "30 Days" : "All Time"})**`,
+        `> **${stats.personality.title}** — ${stats.personality.subtitle}`,
+        `• **${stats.estimatedMinutes.toLocaleString()}** mins · **${stats.totalPlays}** plays · **${stats.currentStreakDays}d** streak`,
+        ...(topArtist ? [`• #1 Artist: **${topArtist}**`] : []),
+        ...(topSong ? [`• #1 Track: **${topSong.title}** — ${topSong.artist}`] : []),
+      ];
+      const res = await fetch("/api/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId,
+          content: lines.join("\n"),
+        }),
+      });
+      if (!res.ok) {
+        toast.error(t("Could not share card"));
+        return;
+      }
+      toast.success(t("Shared Sound Aura card to chat!"));
+      setSharePickerOpen(false);
+    } finally {
+      setSharingBusy(false);
+    }
+  };
 
   return (
     <Modal
@@ -31,41 +114,95 @@ export function MusicStatsSheet({
       abovePlayer
       size="lg"
     >
-      <div className="space-y-5 p-5">
+      <div className="max-h-[86dvh] space-y-4 overflow-y-auto p-4 sm:space-y-5 sm:p-5">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-base font-bold text-ink">{t("Your Listening Insights")}</h3>
+          <h3 className="inline-flex items-center gap-2 text-base font-bold text-ink">
+            <SparklePrismIcon size={16} className="text-emerald-400" />
+            <span>{t("Your Listening Insights")}</span>
+          </h3>
           <button
             type="button"
             onClick={onClose}
             aria-label={t("Close")}
             className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
           >
-            ✕
+            <CloseXIcon size={14} />
           </button>
         </div>
+
         {/* Range Switcher */}
-        <div className="flex items-center gap-1.5">
-          {(
-            [
-              { id: "7d", label: "Last 7 Days" },
-              { id: "30d", label: "Last 30 Days" },
-              { id: "all", label: "All Time" },
-            ] as const
-          ).map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              onClick={() => setRange(r.id)}
-              className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
-                range === r.id
-                  ? "bg-accent text-white"
-                  : "border border-line bg-inset/40 text-mist hover:text-ink"
-              }`}
-            >
-              {t(r.label)}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            {(
+              [
+                { id: "7d", label: "Last 7 Days" },
+                { id: "30d", label: "Last 30 Days" },
+                { id: "all", label: "All Time" },
+              ] as const
+            ).map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => setRange(r.id)}
+                className={`rounded-full px-3 py-1.5 text-xs font-bold transition sm:px-3.5 ${
+                  range === r.id
+                    ? "bg-accent text-white"
+                    : "border border-line bg-inset/40 text-mist hover:text-ink"
+                }`}
+              >
+                {t(r.label)}
+              </button>
+            ))}
+          </div>
+
+          {stats && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={sharingBusy}
+                onClick={() => void postWrappedToStory()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-fuchsia-500/20 px-3 py-1.5 text-xs font-bold text-fuchsia-200 hover:bg-fuchsia-500/30 disabled:opacity-50"
+              >
+                <CameraStoryIcon size={13} />
+                <span>{t("Post to Story")}</span>
+              </button>
+              <button
+                type="button"
+                disabled={sharingBusy}
+                onClick={() => setSharePickerOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-accent/20 px-3 py-1.5 text-xs font-bold text-accent hover:bg-accent/30 disabled:opacity-50"
+              >
+                <CommentBubbleIcon size={13} />
+                <span>{t("Share to Chat")}</span>
+              </button>
+            </div>
+          )}
         </div>
+
+        {/* Inline Share-to-Chat Picker */}
+        {sharePickerOpen && stats && (
+          <div className="rounded-2xl border border-accent/30 bg-inset/50 p-3">
+            <div className="mb-2 text-[11px] font-bold uppercase tracking-wider text-mist">
+              {t("Send your Wrapped Aura card to:")}
+            </div>
+            <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
+              {chats
+                .filter((c) => c.type !== "secret" && c.type !== "channel")
+                .slice(0, 12)
+                .map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    disabled={sharingBusy}
+                    onClick={() => void shareWrappedToChat(c.id)}
+                    className="rounded-xl border border-line bg-panel px-3 py-1.5 text-xs font-semibold text-ink hover:border-accent hover:bg-hover"
+                  >
+                    {chatTitle(c)}
+                  </button>
+                ))}
+            </div>
+          </div>
+        )}
 
         {isLoading || !stats ? (
           <div className="py-12 text-center text-sm text-fog">
@@ -75,41 +212,44 @@ export function MusicStatsSheet({
           <>
             {/* Wrapped Sound Personality Card */}
             <div
-              className="rounded-3xl border border-white/15 p-5 text-white shadow-lg"
+              className="relative overflow-hidden rounded-3xl border border-white/15 p-4 text-white shadow-lg sm:p-5"
               style={{
                 background:
                   "linear-gradient(135deg, #065f46 0%, #0f172a 55%, #312e81 100%)",
               }}
             >
+              <div className="pointer-events-none absolute -end-8 -top-8 h-36 w-36 rounded-full bg-fuchsia-500/20 blur-2xl" />
               <div className="text-[11px] font-bold uppercase tracking-widest text-emerald-300">
                 {t("MatChat Sound Persona")}
               </div>
-              <div className="mt-1 text-2xl font-black">{stats.personality.title}</div>
+              <div className="mt-1 text-xl font-black sm:text-2xl">
+                {stats.personality.title}
+              </div>
               <p className="mt-1 text-xs text-white/80">{stats.personality.subtitle}</p>
 
-              <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <div className="rounded-2xl bg-black/30 p-3">
-                  <div className="text-xl font-black text-emerald-300">
+              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-2.5">
+                <div className="rounded-2xl bg-black/30 p-2.5 sm:p-3">
+                  <div className="text-lg font-black text-emerald-300 sm:text-xl">
                     {stats.estimatedMinutes.toLocaleString()}
                   </div>
                   <div className="text-[11px] text-white/75">{t("Minutes Listened")}</div>
                 </div>
-                <div className="rounded-2xl bg-black/30 p-3">
-                  <div className="text-xl font-black text-cyan-300">
+                <div className="rounded-2xl bg-black/30 p-2.5 sm:p-3">
+                  <div className="text-lg font-black text-cyan-300 sm:text-xl">
                     {stats.totalPlays.toLocaleString()}
                   </div>
                   <div className="text-[11px] text-white/75">{t("Songs Played")}</div>
                 </div>
-                <div className="rounded-2xl bg-black/30 p-3">
-                  <div className="text-xl font-black text-amber-300">
+                <div className="rounded-2xl bg-black/30 p-2.5 sm:p-3">
+                  <div className="text-lg font-black text-amber-300 sm:text-xl">
                     {stats.currentStreakDays}d
                   </div>
                   <div className="text-[11px] text-white/75">
                     {t("Streak")} ({t("Best")} {stats.bestStreakDays}d)
                   </div>
                 </div>
-                <div className="rounded-2xl bg-black/30 p-3">
-                  <div className="text-xl font-black text-purple-300">
+                <div className="rounded-2xl bg-black/30 p-2.5 sm:p-3">
+                  <div className="text-lg font-black text-purple-300 sm:text-xl">
                     {stats.uniqueArtists}
                   </div>
                   <div className="text-[11px] text-white/75">{t("Unique Artists")}</div>
@@ -118,7 +258,7 @@ export function MusicStatsSheet({
             </div>
 
             {/* 24-Hour Listening Rhythm */}
-            <div className="rounded-2xl border border-line bg-inset/40 p-4">
+            <div className="rounded-2xl border border-line bg-inset/40 p-3.5 sm:p-4">
               <div className="mb-2 flex items-center justify-between text-xs">
                 <span className="font-bold uppercase tracking-wider text-mist">
                   {t("24-Hour Listening Rhythm (UTC)")}
@@ -127,7 +267,7 @@ export function MusicStatsSheet({
                   {stats.savedCount} {t("liked songs")}
                 </span>
               </div>
-              <div className="flex h-20 items-end gap-1 pt-2">
+              <div className="flex h-16 items-end gap-0.5 pt-2 sm:h-20 sm:gap-1">
                 {stats.hourlyDistribution.map((count, hr) => {
                   const pct = Math.max(8, Math.round((count / maxHour) * 100));
                   return (

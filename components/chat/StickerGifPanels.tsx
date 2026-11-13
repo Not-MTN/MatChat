@@ -9,19 +9,14 @@ import {
   type Sticker,
 } from "@/lib/sticker-packs";
 import { clearRecent, recordRecent, useRecent } from "@/lib/recent-picks";
-
-/**
- * The Stickers and GIFs tabs of the composer picker.
- *
- * Stickers: built-in animated packs with a pack strip (like Telegram's sticker
- * bar), a "Frequently used" section at the top and keyword search.
- *
- * GIFs: a masonry grid fed by /api/gifs — trending when the search box is
- * empty, results as you type (debounced). "Frequently used" GIFs come first.
- *
- * Both record picks in localStorage through lib/recent-picks so the recent
- * sections reflect what this person actually sends.
- */
+import { PackMakerModal, useCustomEmojiPacks } from "./CustomEmoji";
+import {
+  OfflineSignalGraphic,
+  PackEmblemIcon,
+  PickerCategoryIcon,
+  SearchEmptyGraphic,
+  SparklePrismIcon,
+} from "@/components/ui/AppIcons";
 
 export interface StickerPick {
   url: string;
@@ -52,18 +47,22 @@ const StickerTile = React.memo(function StickerTile({
       type="button"
       onClick={() => onPick(s)}
       title={s.label}
-      aria-label={`Send ${s.emoji} sticker`}
-      className={`sticker-tile relative flex w-full items-center justify-center p-1.5 ${loaded ? "" : "tile-loading"}`}
+      aria-label={`Send ${s.label} sticker`}
+      className={`sticker-tile group relative flex aspect-square w-full items-center justify-center rounded-2xl p-2 transition-all duration-150 hover:scale-105 hover:bg-hover-2/70 active:scale-95 ${
+        loaded ? "" : "tile-loading"
+      }`}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={s.url}
-        alt={s.emoji}
+        alt={s.label}
         loading="lazy"
         decoding="async"
         draggable={false}
         onLoad={() => setLoaded(true)}
-        className={`h-full w-full select-none object-contain transition-opacity ${loaded ? "opacity-100" : "opacity-0"}`}
+        className={`h-full w-full select-none object-contain drop-shadow-sm transition-opacity ${
+          loaded ? "opacity-100" : "opacity-0"
+        }`}
       />
     </button>
   );
@@ -71,7 +70,7 @@ const StickerTile = React.memo(function StickerTile({
 
 function StickerGrid({ items, onPick }: { items: Sticker[]; onPick: (s: Sticker) => void }) {
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(68px,1fr))] gap-1">
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(72px,1fr))] gap-1.5">
       {items.map((s) => (
         <StickerTile key={s.id} s={s} onPick={onPick} />
       ))}
@@ -81,7 +80,7 @@ function StickerGrid({ items, onPick }: { items: Sticker[]; onPick: (s: Sticker)
 
 function SectionTitle({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
-    <div className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-pop/95 px-1 py-1 text-[11px] font-semibold uppercase tracking-wide text-fog backdrop-blur-sm">
+    <div className="sticky -top-1.5 z-[1] mb-1.5 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10.5px] font-bold uppercase tracking-wider text-fog backdrop-blur-md">
       <span>{children}</span>
       {action}
     </div>
@@ -100,7 +99,37 @@ export function StickerPanel({
   const recent = useRecent("sticker");
   const bodyRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState<string>("recent");
+  const [packMakerOpen, setPackMakerOpen] = useState(false);
+  const customPacks = useCustomEmojiPacks();
   const rafRef = useRef<number | null>(null);
+
+  const dynamicStickerPacks = useMemo(
+    () =>
+      customPacks
+        .filter((p) => p.kind === "sticker" && p.items.some((it) => it.imageUrl))
+        .map((p) => ({
+          id: p.id,
+          name: p.title,
+          cover: p.icon || "",
+          badge: "COMMUNITY · FREE",
+          stickers: p.items
+            .filter((it) => it.imageUrl)
+            .map((it) => ({
+              id: `${p.id}-${it.shortcode}`,
+              emoji: it.glyph || "",
+              label: it.label,
+              url: it.imageUrl!,
+              width: 512,
+              height: 512,
+            })),
+        })),
+    [customPacks]
+  );
+
+  const allStickerPacks = useMemo(
+    () => [...dynamicStickerPacks, ...STICKER_PACKS],
+    [dynamicStickerPacks]
+  );
 
   const searching = query.trim().length > 0;
   const results = useMemo(() => (searching ? searchStickers(query) : []), [query, searching]);
@@ -110,29 +139,43 @@ export function StickerPanel({
       recent.flatMap((e) => {
         const m = (e.meta ?? {}) as Partial<Sticker>;
         if (!m.url) return [];
-        return [{
-          id: e.id,
-          emoji: m.emoji ?? "",
-          label: m.label ?? "sticker",
-          url: m.url,
-          width: m.width ?? 512,
-          height: m.height ?? 512,
-        }];
+        return [
+          {
+            id: e.id,
+            emoji: m.emoji ?? "",
+            label: m.label ?? "sticker",
+            url: m.url,
+            width: m.width ?? 512,
+            height: m.height ?? 512,
+          },
+        ];
       }),
     [recent]
   );
 
   const pick = (s: Sticker) => {
-    recordRecent("sticker", s.id, { url: s.url, emoji: s.emoji, label: s.label, width: s.width, height: s.height });
+    recordRecent("sticker", s.id, {
+      url: s.url,
+      emoji: s.emoji,
+      label: s.label,
+      width: s.width,
+      height: s.height,
+    });
     onPick({ url: s.url, width: s.width, height: s.height, label: s.label });
   };
 
   const tabs = useMemo(
     () => [
-      ...(recentStickers.length ? [{ id: "recent", name: "Frequently used", cover: "🕘" }] : []),
-      ...STICKER_PACKS.map((p) => ({ id: p.id, name: p.name, cover: p.cover })),
+      ...(recentStickers.length
+        ? [{ id: "recent", name: "Frequently used", thumbUrl: null as string | null }]
+        : []),
+      ...allStickerPacks.map((p) => ({
+        id: p.id,
+        name: p.name,
+        thumbUrl: p.stickers[0]?.url ?? null,
+      })),
     ],
-    [recentStickers.length]
+    [recentStickers.length, allStickerPacks]
   );
 
   const scrollTo = (id: string) => {
@@ -166,55 +209,83 @@ export function StickerPanel({
 
   return (
     <>
+      {/* Telegram-Style Pack Thumbnail Strip */}
       {!searching && (
-        <div className="flex gap-1 overflow-x-auto px-2 pb-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {tabs.map((t) => {
-            const isActive = active === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                title={t.name}
-                aria-label={t.name}
-                onClick={() => scrollTo(t.id)}
-                className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[20px] transition-colors ${
-                  isActive ? "bg-hover-2" : "hover:bg-hover-2"
-                }`}
-              >
-                <span className="leading-none">{t.cover}</span>
-                {isActive && (
-                  <span className="abs-center-x tab-indicator-anim absolute -bottom-[3px] h-[3px] w-5 rounded-full bg-accent" />
-                )}
-              </button>
-            );
-          })}
+        <div className="flex items-center gap-1 border-b border-line/50 bg-inset/25 px-2 py-1.5">
+          <div className="flex flex-1 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {tabs.map((t) => {
+              const isActive = active === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  title={t.name}
+                  aria-label={t.name}
+                  onClick={() => scrollTo(t.id)}
+                  className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+                    isActive
+                      ? "bg-accent/15 text-accent ring-1 ring-accent/35"
+                      : "text-fog hover:bg-hover-2 hover:text-ink"
+                  }`}
+                >
+                  {t.id === "recent" ? (
+                    <PickerCategoryIcon id="recent" size={17} />
+                  ) : t.thumbUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={t.thumbUrl}
+                      alt={t.name}
+                      loading="lazy"
+                      className="h-6 w-6 object-contain"
+                    />
+                  ) : (
+                    <PackEmblemIcon packId={t.id} size={16} />
+                  )}
+                  {isActive && (
+                    <span className="abs-center-x tab-indicator-anim absolute -bottom-[2px] h-[2.5px] w-4 rounded-full bg-accent" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPackMakerOpen(true)}
+            className="mc-press shrink-0 rounded-xl bg-accent/15 px-2.5 py-1.5 text-[10.5px] font-bold text-accent transition hover:bg-accent/25"
+          >
+            + Studio
+          </button>
         </div>
       )}
+
       <div
         ref={bodyRef}
         onScroll={handleScroll}
-        className="emoji-scroll overflow-y-auto overscroll-contain px-2 py-1.5 [touch-action:pan-y]"
-        style={{ maxHeight: bodyHeight, minHeight: 180 }}
+        className="emoji-scroll overflow-y-auto overscroll-contain px-2.5 py-2 [touch-action:pan-y]"
+        style={{ maxHeight: bodyHeight, minHeight: 190 }}
       >
         {searching ? (
           results.length === 0 ? (
-            <Empty glyph="🔎" text={`No stickers for “${query}”`} />
+            <Empty kind="search" text={`No stickers for “${query}”`} />
           ) : (
             <>
-              <SectionTitle><PersianText text={"Results"} /></SectionTitle>
+              <SectionTitle>
+                <PersianText text={"Results"} />
+              </SectionTitle>
               <StickerGrid items={results} onPick={pick} />
             </>
           )
         ) : (
           <>
             {recentStickers.length > 0 && (
-              <section data-pack="recent" className="mb-2">
+              <section data-pack="recent" className="mb-3">
                 <SectionTitle
                   action={
                     <button
                       type="button"
                       onClick={() => clearRecent("sticker")}
-                      className="rounded px-1 text-[10px] font-medium normal-case tracking-normal text-fog hover:text-ink"
+                      className="rounded px-1.5 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-fog hover:bg-hover-2 hover:text-ink"
                     >
                       Clear
                     </button>
@@ -225,25 +296,50 @@ export function StickerPanel({
                 <StickerGrid items={recentStickers} onPick={pick} />
               </section>
             )}
-            {STICKER_PACKS.map((p) => (
+
+            {allStickerPacks.map((p) => (
               <section
                 key={p.id}
                 data-pack={p.id}
-                className="mb-2 last:mb-0"
-                style={{ contentVisibility: "auto", containIntrinsicSize: "auto 300px" }}
+                className="mb-3 last:mb-0"
+                style={{ contentVisibility: "auto", containIntrinsicSize: "auto 290px" }}
               >
-                <SectionTitle>{p.name}</SectionTitle>
+                <SectionTitle
+                  action={
+                    p.badge ? (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-accent/12 px-1.5 py-0.5 text-[9px] font-bold text-accent">
+                        <SparklePrismIcon size={10} />
+                        <span>{p.badge}</span>
+                      </span>
+                    ) : undefined
+                  }
+                >
+                  {p.name}
+                </SectionTitle>
                 <StickerGrid items={p.stickers} onPick={pick} />
               </section>
             ))}
           </>
         )}
       </div>
+
+      <PackMakerModal open={packMakerOpen} onClose={() => setPackMakerOpen(false)} />
     </>
   );
 }
 
 /* ────────────────────────────── GIFs ─────────────────────────────── */
+
+const GIF_REACTION_CHIPS = [
+  { id: "", label: "Trending" },
+  { id: "laugh", label: "Laugh" },
+  { id: "love", label: "Love" },
+  { id: "hype", label: "Hype" },
+  { id: "dance", label: "Vibing" },
+  { id: "mind blown", label: "Shocked" },
+  { id: "applause", label: "Clap" },
+  { id: "cat", label: "Cats" },
+] as const;
 
 function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
@@ -264,7 +360,6 @@ async function fetchGifs(q: string, signal: AbortSignal): Promise<GifResponse> {
   return res.json();
 }
 
-/** Small in-memory cache so flipping tabs / retyping a query is instant. */
 const gifCache = new Map<string, GifResponse>();
 
 function useGifs(q: string) {
@@ -314,7 +409,9 @@ const GifTile = React.memo(function GifTile({
       onClick={() => onPick(g)}
       title={g.title}
       aria-label={`Send GIF: ${g.title}`}
-      className={`gif-tile mc-press mb-1 block w-full ${loaded ? "" : "tile-loading"}`}
+      className={`gif-tile group mc-press relative mb-1.5 block w-full overflow-hidden rounded-xl ring-1 ring-white/8 transition hover:ring-accent/60 ${
+        loaded ? "" : "tile-loading"
+      }`}
       style={{ aspectRatio: String(ratio) }}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -326,8 +423,15 @@ const GifTile = React.memo(function GifTile({
         draggable={false}
         onLoad={() => setLoaded(true)}
         onError={() => onBroken(g.id)}
-        className={`h-full w-full object-cover transition-opacity ${loaded ? "opacity-100" : "opacity-0"}`}
+        className={`h-full w-full object-cover transition-all duration-200 group-hover:scale-103 ${
+          loaded ? "opacity-100" : "opacity-0"
+        }`}
       />
+      {g.title && (
+        <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 via-black/35 to-transparent px-2 pb-1 pt-3 text-start text-[10px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
+          {g.title}
+        </span>
+      )}
     </button>
   );
 });
@@ -342,7 +446,10 @@ export function GifPanel({
   bodyHeight: string;
 }) {
   const localizedUi = useUiText();
-  const debounced = useDebounced(query.trim(), 350);
+  const [chipTopic, setChipTopic] = useState("");
+  const typedQuery = query.trim();
+  const effectiveQuery = typedQuery || chipTopic;
+  const debounced = useDebounced(effectiveQuery, typedQuery ? 320 : 40);
   const recent = useRecent("gif");
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
 
@@ -353,15 +460,17 @@ export function GifPanel({
       recent.flatMap((e) => {
         const m = (e.meta ?? {}) as Partial<GifItem>;
         if (!m.url) return [];
-        return [{
-          id: e.id,
-          title: m.title ?? "GIF",
-          previewUrl: m.previewUrl ?? m.url,
-          url: m.url,
-          width: m.width ?? 480,
-          height: m.height ?? 270,
-          provider: m.provider ?? "curated",
-        }];
+        return [
+          {
+            id: e.id,
+            title: m.title ?? "GIF",
+            previewUrl: m.previewUrl ?? m.url,
+            url: m.url,
+            width: m.width ?? 480,
+            height: m.height ?? 270,
+            provider: m.provider ?? "curated",
+          },
+        ];
       }),
     [recent]
   );
@@ -390,73 +499,102 @@ export function GifPanel({
     });
 
   return (
-    <div
-      className="emoji-scroll overflow-y-auto overscroll-contain px-2 py-1.5 [touch-action:pan-y]"
-      style={{ maxHeight: bodyHeight, minHeight: 180 }}
-    >
-      {showRecent && (
-        <section className="mb-2">
-          <SectionTitle
-            action={
+    <>
+      {/* 1-Tap Quick Reaction Topic Chips */}
+      {!typedQuery && (
+        <div className="flex gap-1.5 overflow-x-auto border-b border-line/50 bg-inset/25 px-2.5 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {GIF_REACTION_CHIPS.map((chip) => {
+            const selected = chipTopic === chip.id;
+            return (
               <button
+                key={chip.label}
                 type="button"
-                onClick={() => clearRecent("gif")}
-                className="rounded px-1 text-[10px] font-medium normal-case tracking-normal text-fog hover:text-ink"
+                onClick={() => setChipTopic((prev) => (prev === chip.id && chip.id !== "" ? "" : chip.id))}
+                className={`mc-press shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                  selected
+                    ? "bg-accent text-white shadow-sm"
+                    : "border border-line/60 bg-panel/70 text-mist hover:border-accent/40 hover:text-ink"
+                }`}
               >
-                Clear
+                {chip.label}
               </button>
-            }
-          >
-            <PersianText text={"Frequently used"} />
-          </SectionTitle>
-          <div className="columns-2 gap-1 sm:columns-3">
-            {recentGifs.map((g) => (
-              <GifTile key={`r-${g.id}`} g={g} onPick={pick} onBroken={markBroken} />
+            );
+          })}
+        </div>
+      )}
+
+      <div
+        className="emoji-scroll overflow-y-auto overscroll-contain px-2.5 py-2 [touch-action:pan-y]"
+        style={{ maxHeight: bodyHeight, minHeight: 190 }}
+      >
+        {showRecent && (
+          <section className="mb-3">
+            <SectionTitle
+              action={
+                <button
+                  type="button"
+                  onClick={() => clearRecent("gif")}
+                  className="rounded px-1.5 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-fog hover:bg-hover-2 hover:text-ink"
+                >
+                  Clear
+                </button>
+              }
+            >
+              <PersianText text={"Frequently used"} />
+            </SectionTitle>
+            <div className="columns-2 gap-1.5 sm:columns-3">
+              {recentGifs.map((g) => (
+                <GifTile key={`r-${g.id}`} g={g} onPick={pick} onBroken={markBroken} />
+              ))}
+            </div>
+          </section>
+        )}
+
+        <SectionTitle>
+          {debounced ? `Results · ${debounced}` : data?.live ? localizedUi("Trending") : localizedUi("Popular")}
+        </SectionTitle>
+
+        {isLoading && !data ? (
+          <div className="columns-2 gap-1.5 sm:columns-3">
+            {Array.from({ length: 9 }).map((_, i) => (
+              <div
+                key={i}
+                className="tile-loading mb-1.5 rounded-xl"
+                style={{ aspectRatio: i % 3 === 0 ? "1 / 1" : "16 / 10" }}
+              />
             ))}
           </div>
-        </section>
-      )}
+        ) : isError ? (
+          <Empty kind="offline" text="Couldn't load GIFs. Check your connection and try again." />
+        ) : items.length === 0 ? (
+          <Empty kind="search" text={debounced ? `No GIFs for “${debounced}”` : "No GIFs right now"} />
+        ) : (
+          <div className="columns-2 gap-1.5 sm:columns-3">
+            {items.map((g) => (
+              <GifTile key={g.id} g={g} onPick={pick} onBroken={markBroken} />
+            ))}
+          </div>
+        )}
 
-      <SectionTitle>
-        {debounced ? "Results" : data?.live ? localizedUi("Trending") : localizedUi("Popular")}
-      </SectionTitle>
-
-      {isLoading && !data ? (
-        <div className="columns-2 gap-1 sm:columns-3">
-          {Array.from({ length: 9 }).map((_, i) => (
-            <div key={i} className="tile-loading mb-1 rounded-[10px]" style={{ aspectRatio: i % 3 === 0 ? "1 / 1" : "16 / 10" }} />
-          ))}
-        </div>
-      ) : isError ? (
-        <Empty glyph="📡" text="Couldn't load GIFs. Check your connection and try again." />
-      ) : items.length === 0 ? (
-        <Empty glyph="🔎" text={debounced ? `No GIFs for “${debounced}”` : "No GIFs right now"} />
-      ) : (
-        <div className="columns-2 gap-1 sm:columns-3">
-          {items.map((g) => (
-            <GifTile key={g.id} g={g} onPick={pick} onBroken={markBroken} />
-          ))}
-        </div>
-      )}
-
-      {!debounced && (
-        <p className="mt-2 px-1 text-center text-[10px] text-fog">
-          {data?.provider === "giphy"
-            ? localizedUi("Powered by GIPHY")
-            : data?.provider === "tenor"
-              ? localizedUi("Powered by Tenor")
-              : "Famous GIFs · add GIPHY_API_KEY or TENOR_API_KEY for live trending & search"}
-        </p>
-      )}
-    </div>
+        {!debounced && (
+          <p className="mt-2 px-1 text-center text-[10px] text-fog">
+            {data?.provider === "giphy"
+              ? localizedUi("Powered by GIPHY")
+              : data?.provider === "tenor"
+                ? localizedUi("Powered by Tenor")
+                : "Curated Reaction GIFs · connect GIPHY or Tenor API for live search"}
+          </p>
+        )}
+      </div>
+    </>
   );
 }
 
-function Empty({ glyph, text }: { glyph: string; text: string }) {
+function Empty({ kind, text }: { kind: "search" | "offline"; text: string }) {
   return (
-    <div className="flex flex-col items-center gap-1 px-2 py-8 text-center">
-      <span className="text-3xl">{glyph}</span>
-      <p className="text-sm text-fog">{text}</p>
+    <div className="flex flex-col items-center gap-2 px-3 py-9 text-center text-fog">
+      {kind === "offline" ? <OfflineSignalGraphic size={38} /> : <SearchEmptyGraphic size={38} />}
+      <p className="text-xs font-medium text-fog">{text}</p>
     </div>
   );
 }

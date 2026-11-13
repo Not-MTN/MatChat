@@ -44,6 +44,7 @@ import {
   type StatusExpiryPreset,
 } from "@/lib/discord-profile";
 import { Avatar, PresenceGlyph } from "@/components/ui/Avatar";
+import { AnimatedEmoji } from "@/components/chat/AnimatedEmoji";
 import { EmojiStatusBadge, CustomEmojiInline, useCustomEmojiPacks } from "@/components/chat/CustomEmoji";
 import {
   CameraStoryIcon,
@@ -652,12 +653,17 @@ function Editor({
                 </div>
               </div>
 
-              {/* Pillar B #3 Free Animated Emoji Status Badge */}
-              <div className="rounded-xl border border-fuchsia-500/25 bg-fuchsia-500/5 p-3 space-y-2">
+              {/*
+                Emoji status. The fuchsia panel and the "(Free)" shout are gone:
+                it is a normal profile field, it renders as a real animation, and
+                announcing that something is free on every profile edit is the
+                kind of label that dates an interface.
+              */}
+              <div className="rounded-[var(--radius-md)] border border-line bg-panel-2 p-3 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-fuchsia-300">
+                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
                     <CustomEmojiInline shortcode="tg_diamond" size={15} />
-                    <span>Animated Emoji Status (Free)</span>
+                    <span><PersianText text="Emoji status" /></span>
                   </span>
                   {emojiStatus && (
                     <button
@@ -675,16 +681,22 @@ function Editor({
                       key={tok}
                       type="button"
                       onClick={() => setEmojiStatus(emojiStatus === tok ? "" : tok)}
-                      className={`flex h-9 w-9 items-center justify-center rounded-xl border transition ${
+                      aria-label={
+                        tok.startsWith(":") && tok.endsWith(":")
+                          ? `Set status to :${tok.slice(1, -1)}:`
+                          : `Set status to ${tok}`
+                      }
+                      aria-pressed={emojiStatus === tok}
+                      className={`flex h-9 w-9 items-center justify-center rounded-[var(--radius-sm)] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${
                         emojiStatus === tok
-                          ? "border-accent bg-accent/20 scale-105"
+                          ? "border-accent bg-accent/15"
                           : "border-line bg-panel hover:bg-hover"
                       }`}
                     >
                       {tok.startsWith(":") && tok.endsWith(":") ? (
                         <CustomEmojiInline shortcode={tok.slice(1, -1)} size={22} />
                       ) : (
-                        <span>{tok}</span>
+                        <AnimatedEmoji emoji={tok} size={22} />
                       )}
                     </button>
                   ))}

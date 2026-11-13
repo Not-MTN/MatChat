@@ -19198,6 +19198,23 @@ async function main() {
     await act(async () => { retry?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); await new Promise((resolve) => setTimeout(resolve, 40)); });
     check(attempts === 2 && listQueuedSends(storage, item.userId).length === 0, "successful retry removes the queued entry after acknowledgement", `attempts=${attempts} queue=${JSON.stringify(listQueuedSends(storage, item.userId))}`);
     await act(async () => { view.root.unmount(); });
+    // A late response from a previous account must not mutate the next
+    // session's cache or retire the original account's durable send.
+    saveQueuedSend(storage, item);
+    let finishRequest: ((response: Response) => void) | undefined;
+    let requestSignal: AbortSignal | undefined;
+    g.fetch = ((url: string, options?: RequestInit) => {
+      if (String(url) !== "/api/messages") return (realFetch as typeof fetch)(url, options);
+      requestSignal = options?.signal ?? undefined;
+      return new Promise<Response>((resolve) => { finishRequest = resolve; });
+    }) as unknown as typeof fetch;
+    const boundaryClient = new QueryClient();
+    const boundary = await render(el(QueryClientProvider, { client: boundaryClient }, el(CurrentUserProvider, { userId: item.userId }, el(OfflineSendQueue, null))));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    await act(async () => { boundary.root.unmount(); });
+    check(requestSignal?.aborted === true, "sign-out aborts a pending replay request");
+    await act(async () => { finishRequest?.(new Response(JSON.stringify({ id: "late-id", chatId: item.chatId, senderId: item.userId, clientKey: item.clientKey }), { status: 200 })); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    check(listQueuedSends(storage, item.userId).length === 1 && !boundaryClient.getQueryData(chatKeys.messages(item.chatId)), "late responses do not retire a queue entry or update a later session's cache");
     g.fetch = realFetch;
     removeQueuedSend(storage, item);
     const route = readFileSync(join(process.cwd(), "app/api/messages/route.ts"), "utf8");

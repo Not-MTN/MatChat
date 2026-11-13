@@ -30,6 +30,7 @@ export function OfflineSendQueue() {
   useEffect(() => {
     if (!userId) return;
     let stopped = false;
+    let inFlight: AbortController | null = null;
     const replay = async () => {
       if (replaying.current || !navigator.onLine || stopped) return;
       replaying.current = true;
@@ -42,15 +43,18 @@ export function OfflineSendQueue() {
           if (!listQueuedSends(window.localStorage, userId).some((q) => q.clientKey === item.clientKey)) continue;
           let response: Response;
           const controller = new AbortController();
+          inFlight = controller;
           const timeout = window.setTimeout(() => controller.abort(), 15_000);
           try {
             response = await fetch("/api/messages", {
               method: "POST", headers: { "Content-Type": "application/json", "X-MatChat-Expected-User": userId },
               body: JSON.stringify(item.body), signal: controller.signal,
             });
-          } catch { break; } finally { window.clearTimeout(timeout); }
+          } catch { break; } finally { window.clearTimeout(timeout); inFlight = null; }
+          if (stopped) break;
           if (response.ok) {
             const message = await response.json().catch(() => null) as MessageRow | null;
+            if (stopped) break;
             // Only retire after a valid acknowledgement. An ambiguous response
             // stays queued and retries with the same idempotency key.
             if (!message?.id || message.chatId !== item.chatId || message.senderId !== userId) break;
@@ -64,6 +68,7 @@ export function OfflineSendQueue() {
             break; // temporary: preserve ordering and retry later
           } else {
             const result = await response.json().catch(() => null) as { error?: unknown } | null;
+            if (stopped) break;
             const error = typeof result?.error === "string" ? result.error.slice(0, 200) : `Send failed (${response.status}).`;
             if (listQueuedSends(window.localStorage, userId).some((q) => q.clientKey === item.clientKey)) {
               saveQueuedSend(window.localStorage, { ...item, error });
@@ -74,7 +79,7 @@ export function OfflineSendQueue() {
           }
         }
       } catch { /* storage unavailable; preserve any items we could not update */ }
-      finally { replaying.current = false; refresh(); }
+      finally { replaying.current = false; if (!stopped) refresh(); }
     };
     const changed = () => { refresh(); void replay(); };
     const initial = window.setTimeout(changed, 0);
@@ -84,6 +89,7 @@ export function OfflineSendQueue() {
     const interval = window.setInterval(() => void replay(), 15_000);
     return () => {
       stopped = true;
+      inFlight?.abort();
       window.clearTimeout(initial);
       window.clearInterval(interval);
       window.removeEventListener("online", changed);

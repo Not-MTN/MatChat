@@ -160,7 +160,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.19 | Read-by panel exists (`ReadByPanel`) and the bubble footer reports it (**done**) | **done** |
 | 4.20 | One attachment card already renders icon, name, size and download (`MessageMedia`) (**done**) | **done** |
 | 4.21 | Upload progress ring with cancel, everywhere | AI |
-| 4.22 | Playful but minimal illustration set for the ~15 bespoke "No X yet" states, built on one `EmptyState` component | AI |
+| 4.22 | Playful but minimal illustration set for the bespoke "No X yet" states — one `EmptyState` + seven line drawings in `currentColor` (no requests), adopted by the chat list, first-run sidebar, channel discovery and games hub (**done**) | **done**
 | 4.23 | Message hover: react + reply + ⋮ only (receiver too, on desktop) | D |
 
 ### Emoji / stickers / GIFs

@@ -18721,6 +18721,50 @@ async function main() {
     );
   }
 
+  // ══ 4.22 · ONE EMPTY STATE ══════════════════════════════════════════════════
+  section("63k. Every 'nothing here' looks like the same product");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const empty = read("components/ui/EmptyState.tsx");
+
+    check(
+      /export function EmptyState\(/.test(empty) && empty.includes("export type EmptyArt"),
+      "there is one EmptyState, and a named set of drawings for it"
+    );
+    check(
+      /stroke:\s*"currentColor"/.test(empty) && empty.includes("strokeLinecap"),
+      "…every drawing is line art in currentColor, so it takes the theme with no second palette"
+    );
+    check(
+      !/src=|url\(/.test(empty),
+      "…and needs no request: an empty screen is the last place to download an illustration"
+    );
+
+    /*
+     * The consumers matter more than the component: a shared component that two
+     * screens use while five others keep their hand-rolled version is not a
+     * design system. These are the four that had their own.
+     */
+    for (const [file, label] of [
+      ["components/chat/ChatList.tsx", "the chat list"],
+      ["components/chat/ChatListSidebar.tsx", "the first-run sidebar"],
+      ["components/channels/DiscoverChannelsModal.tsx", "channel discovery"],
+      ["components/games/GameLibraryHub.tsx", "the games hub"],
+    ] as const) {
+      check(read(file).includes("<EmptyState"), `${label} uses it`);
+    }
+    check(
+      !read("components/games/GameLibraryHub.tsx").includes("text-[48px]"),
+      "…and the games hub no longer illustrates 'nothing here' with one giant emoji"
+    );
+    check(
+      !read("components/chat/ChatListSidebar.tsx").includes("ChatBubbleGlyph"),
+      "…and the sidebar's second copy of the chat bubble is gone"
+    );
+  }
+
   // ══ 6.11 / 6.13 · TRANSITIONS, AND THE HUD THAT SAYS WHY ═══════════════════
   section("63j. Urgent taps first, and a way to see the frame budget");
   {

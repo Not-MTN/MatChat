@@ -17,6 +17,7 @@ import {
 import { MIN_SEARCH_QUERY, SAVED_CHAT_TYPE } from "@/lib/constants";
 import { StoriesBar } from "@/components/stories/StoriesBar";
 import { Avatar } from "@/components/ui/Avatar";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { DiscordUserBar } from "@/components/profile/DiscordUserBar";
 import { ChatList } from "@/components/chat/ChatList";
 import { useChatListKeys } from "@/components/use-list-keys";
@@ -743,38 +744,20 @@ function ChatListEmptyState({
   onNewChat: () => void;
   onFindPeople: () => void;
 }) {
+  /*
+   * 4.22 — this used to be its own drawing, its own glow, its own two buttons
+   * and its own spacing. It is the same component every other empty screen uses
+   * now, with the chat drawing and the two paths; what is left here is the
+   * wording, because this is the one state that has to teach the product.
+   */
   return (
-    <div className="flex flex-col items-center px-6 py-10 text-center">
-      <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-accent/15 to-accent/5 text-accent">
-        <ChatBubbleGlyph />
-      </span>
-      <p className="mt-4 text-[15px] font-semibold text-ink"><Trans text={"No chats yet"} /></p>
-      <p className="mt-1 max-w-[220px] text-[13px] leading-relaxed text-fog">
-        Start a conversation with the pencil, or save notes to yourself in
-        {" "}Saved Messages above.
-      </p>
-      <button
-        onClick={onNewChat}
-        className="mc-press mt-5 rounded-full bg-gradient-to-r from-accent to-accent-strong px-6 py-2.5 text-[13px] font-semibold text-white shadow-md hover:shadow-lg glow-accent"
-      >
-        <Trans text={"New chat"} />
-      </button>
-      <button
-        onClick={onFindPeople}
-        className="mt-2.5 rounded-full px-4 py-1.5 text-[13px] font-semibold text-accent transition-colors hover:bg-accent/10"
-      >
-        <Trans text={"Find people in Contacts"} />
-      </button>
-    </div>
-  );
-}
-
-/** A rounded chat bubble, for the empty state's badge. */
-function ChatBubbleGlyph() {
-  return (
-    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21 11.5a8.38 8.38 0 0 1-9 8.4 9 9 0 0 1-3.6-.7L3 21l1.8-5.1a8.5 8.5 0 0 1-.8-3.7 8.38 8.38 0 0 1 8.4-9 8.38 8.38 0 0 1 8.6 8.3Z" />
-    </svg>
+    <EmptyState
+      art="chats"
+      title="No chats yet"
+      body="Start a conversation with the pencil, or save notes to yourself in Saved Messages above."
+      action={{ label: "New chat", onClick: onNewChat }}
+      secondary={{ label: "Find people in Contacts", onClick: onFindPeople }}
+    />
   );
 }
 

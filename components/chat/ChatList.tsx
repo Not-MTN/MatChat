@@ -23,6 +23,7 @@ import {
 } from "@/lib/chat-queries";
 import { useChatActivityMap, activityLabel, type ActivityPerson } from "@/lib/use-typing";
 import { Popover, type RectLike } from "@/components/chat/Popover";
+import { EmptyState } from "@/components/ui/EmptyState";
 import type { SwipeAction } from "@/lib/app-prefs";
 import {
   ROW_HEIGHT_THREE_LINE,
@@ -126,6 +127,7 @@ export function ChatList({
   const reorderPinnedChats = useReorderPinnedChats();
   const leaveChat = useLeaveChatList();
   const restoreChat = useRestoreChatToList();
+  const t = usePersianText();
   const [menu, setMenu] = useState<{ chat: ChatSummary; anchor: RectLike } | null>(null);
   const [pendingAction, setPendingAction] = useState<{ chat: ChatSummary; kind: "folder" } | null>(null);
   const [folderName, setFolderName] = useState("");
@@ -207,16 +209,13 @@ export function ChatList({
   );
 
   if (chats.length === 0) {
+    // 4.22 — the same empty state every screen uses, with the chat drawing.
     return (
-      <div className="flex flex-col items-center gap-3 px-6 py-14 text-center">
-        <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-elev text-mist">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M21 11.5a8.38 8.38 0 0 1-9 8.4 9 9 0 0 1-3.6-.7L3 21l1.8-5.1a8.5 8.5 0 0 1-.8-3.7 8.38 8.38 0 0 1 8.4-9 8.38 8.38 0 0 1 8.6 8.3Z" />
-          </svg>
-        </span>
-        <p className="text-sm font-medium text-ink"><Trans text={"No conversations yet"} /></p>
-        <p className="text-[13px] text-fog"><Trans text={"Tap the pencil above to message someone."} /></p>
-      </div>
+      <EmptyState
+        art="chats"
+        title={t("No conversations yet")}
+        body={t("Tap the pencil above to message someone.")}
+      />
     );
   }
 

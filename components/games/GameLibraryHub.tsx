@@ -4,6 +4,7 @@ import React, { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ArrowBack } from "@/components/chat/icons";
 import { Modal } from "@/components/ui/Modal";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { useOverlayBack } from "@/components/use-back-navigation";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { userLabel, type ChatSummary } from "@/lib/chat-format";
@@ -335,13 +336,18 @@ export function GameLibraryHub({
             waiting.length === 0 &&
             invites.length === 0 &&
             recent.length === 0 ? (
-              <div className="mt-8 flex flex-col items-center text-center">
-                <div className="float text-[48px]">🎱</div>
-                <p className="mt-2 text-[15px] font-bold text-white"><PersianText text={"No games yet"} /></p>
-                <p className="mt-1 max-w-[260px] text-[12.5px] text-white/60">
-                  <PersianText text={"Pick a game from the library above and challenge someone to the first match."} />
-                </p>
-              </div>
+              /*
+               * 4.22 — same component as every other empty screen, wearing the
+               * gamepad. A 48 px 🎱 was the loudest thing on a screen with
+               * nothing on it, and it was the only place in the app that used a
+               * giant emoji as an illustration.
+               */
+              <EmptyState
+                art="games"
+                className="mt-8 [&_p]:text-white [&_p:last-of-type]:text-white/60"
+                title="No games yet"
+                body="Pick a game from the library above and challenge someone to the first match."
+              />
             ) : null}
           </>
         )}

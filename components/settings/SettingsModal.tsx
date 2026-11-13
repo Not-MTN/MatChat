@@ -52,11 +52,14 @@ export function SettingsModal({
   onClose,
   onOpenEditProfile,
   onOpenSecurity,
+  initialPage,
 }: {
   open: boolean;
   onClose: () => void;
   onOpenEditProfile?: () => void;
   onOpenSecurity?: () => void;
+  /** Section to land on — the command palette names a section, so it opens one. */
+  initialPage?: Page;
 }) {
   return (
     <Modal open={open} onClose={onClose} size="xl">
@@ -65,6 +68,7 @@ export function SettingsModal({
       */}
       <SettingsPanel
         key={open ? "open" : "closed"}
+        initialPage={initialPage}
         onClose={onClose}
         onOpenEditProfile={onOpenEditProfile}
         onOpenSecurity={onOpenSecurity}
@@ -77,14 +81,16 @@ function SettingsPanel({
   onClose,
   onOpenEditProfile,
   onOpenSecurity,
+  initialPage,
 }: {
   onClose: () => void;
   onOpenEditProfile?: () => void;
   onOpenSecurity?: () => void;
+  initialPage?: Page;
 }) {
   const t = useT();
   const { data: me } = useMe();
-  const [page, setPage] = useState<Page>("home");
+  const [page, setPage] = useState<Page>(initialPage ?? "home");
 
   const activeDesktopTab: Page = page === "home" ? "chat" : page;
 

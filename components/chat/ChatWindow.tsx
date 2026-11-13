@@ -1903,6 +1903,7 @@ export function ChatWindow({
 
           <textarea
             ref={inputRef}
+            data-composer={chatId}
             dir="auto"
             value={draft}
             onChange={(e) => {

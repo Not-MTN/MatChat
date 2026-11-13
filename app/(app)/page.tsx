@@ -23,6 +23,7 @@ import { chatTitle, userLabel } from "@/lib/chat-format";
 import { useChatTheme } from "@/lib/chat-themes";
 import { startDirectCall } from "@/lib/voice-room-rtc";
 import { SettingsModal } from "@/components/settings/SettingsModal";
+import { CommandPaletteHost } from "@/components/chat/CommandPalette";
 import { SecurityModal } from "@/components/settings/SecurityModal";
 import { EditProfileModal } from "@/components/profile/EditProfileModal";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
@@ -122,6 +123,13 @@ export default function ChatApp() {
   const [staffOpen, setStaffOpen] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /**
+   * Which settings section the palette (or any other jump) asked for. Null means
+   * "wherever settings was last time".
+   */
+  const [settingsPage, setSettingsPage] = useState<
+    "home" | "account" | "chat" | "privacy" | "blocked" | "devices" | "themes" | "notifications" | null
+  >(null);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
   const [groupSidebarOpen, setGroupSidebarOpen] = useState(true);
@@ -221,6 +229,39 @@ export default function ChatApp() {
       "matchat:open-chat-theme",
       onOpenChatTheme as EventListener
     );
+    /*
+     * The jump switchboard, for the command palette and keyboard shortcuts.
+     * These are the same window events the composer, the header and the drawer
+     * already dispatch; the palette only needs a typed way to pull the lever.
+     */
+    const onOpenSettings = (e: Event) => {
+      const page = (e as CustomEvent<{ page?: string }>).detail?.page;
+      setSettingsPage((page as typeof settingsPage) ?? null);
+      setSettingsOpen(true);
+    };
+    const onOpenContacts = () => setContactsOpen(true);
+    const onOpenDiscover = () => setDiscoverOpen(true);
+    const onOpenProfileEdit = () => setEditProfile(true);
+    const onNewChat = () => setShowNew(true);
+    const onOpenMusic = () => {
+      setActiveChatId(null);
+      setGamesOpen(false);
+      setInitialGameId(null);
+      setMusicOpen(true);
+    };
+    const onOpenGames = () => {
+      setActiveChatId(null);
+      setMusicOpen(false);
+      setInitialGameId(null);
+      setGamesOpen(true);
+    };
+    window.addEventListener("matchat:open-settings", onOpenSettings as EventListener);
+    window.addEventListener("matchat:open-contacts", onOpenContacts);
+    window.addEventListener("matchat:open-discover", onOpenDiscover);
+    window.addEventListener("matchat:open-profile-edit", onOpenProfileEdit);
+    window.addEventListener("matchat:new-chat", onNewChat);
+    window.addEventListener("matchat:open-music", onOpenMusic);
+    window.addEventListener("matchat:open-games", onOpenGames);
     const onToggleSidebar = () => setGroupSidebarOpen((v) => !v);
     const onToggleVoice = () => setVoiceLoungeExpanded((v) => !v);
     window.addEventListener("matchat:toggle-group-sidebar", onToggleSidebar);
@@ -233,6 +274,13 @@ export default function ChatApp() {
         "matchat:open-chat-theme",
         onOpenChatTheme as EventListener
       );
+      window.removeEventListener("matchat:open-settings", onOpenSettings as EventListener);
+      window.removeEventListener("matchat:open-contacts", onOpenContacts);
+      window.removeEventListener("matchat:open-discover", onOpenDiscover);
+      window.removeEventListener("matchat:open-profile-edit", onOpenProfileEdit);
+      window.removeEventListener("matchat:new-chat", onNewChat);
+      window.removeEventListener("matchat:open-music", onOpenMusic);
+      window.removeEventListener("matchat:open-games", onOpenGames);
       window.removeEventListener("matchat:toggle-group-sidebar", onToggleSidebar);
       window.removeEventListener("matchat:toggle-voice-lounge", onToggleVoice);
     };
@@ -544,6 +592,9 @@ export default function ChatApp() {
         onClose={() => setThemeSheetChatId(null)}
       />
 
+      {/* ⌘K: mounted once, renders nothing until asked. */}
+      <CommandPaletteHost />
+
       {/* Overlays */}
       <NewChatModal
         open={showNew}
@@ -582,7 +633,11 @@ export default function ChatApp() {
 
       <SettingsModal
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        initialPage={settingsPage ?? undefined}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsPage(null);
+        }}
         onOpenEditProfile={() => {
           setSettingsOpen(false);
           setEditProfile(true);

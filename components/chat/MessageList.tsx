@@ -82,6 +82,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   onToggleMoreMenu,
   onReact,
   onShowReactors,
+  translations,
   onJumpToMessage,
   onRetryMessage,
   showActions,
@@ -121,6 +122,8 @@ export const MessageGroup = React.memo(function MessageGroup({
   onReact: (messageId: string, emoji: string, isSuper?: boolean) => void;
   /** Long-press / right-click on a reaction pill: who reacted. */
   onShowReactors?: (messageId: string) => void;
+  /** On-device translations for this thread, keyed by message id (7.14). */
+  translations?: Record<string, string>;
   onJumpToMessage: (messageId: string) => void;
   onRetryMessage: (messageId: string) => void;
   /**
@@ -276,7 +279,8 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onToggleReactionPicker={onToggleReactionPicker}
                 onToggleMoreMenu={onToggleMoreMenu}
                 onReact={onReact}
-          onShowReactors={onShowReactors}
+                onShowReactors={onShowReactors}
+                translated={translations?.[m.id]}
                 onJumpToMessage={onJumpToMessage}
                 onRetry={onRetryMessage}
                 showActions={showActions}
@@ -426,6 +430,7 @@ export const Bubble = React.memo(function Bubble({
   onToggleMoreMenu,
   onReact,
   onShowReactors,
+  translated,
   onJumpToMessage,
   onRetry,
   showActions = true,
@@ -462,6 +467,8 @@ export const Bubble = React.memo(function Bubble({
   onReact: (messageId: string, emoji: string, isSuper?: boolean) => void;
   /** Long-press / right-click on a reaction pill: who reacted. */
   onShowReactors?: (messageId: string) => void;
+  /** A translated body shown instead of the original (7.14). */
+  translated?: string;
   onJumpToMessage: (messageId: string) => void;
   onRetry: (messageId: string) => void;
   /** False hides the hover action cluster; see MessageGroup's prop of the same name. */
@@ -1067,14 +1074,34 @@ export const Bubble = React.memo(function Bubble({
                         : ""
                   }`}
                 >
-                  {deleted ? "" : effectiveContent ? (
-                    <MessageText
-                      text={effectiveContent}
-                      memberUsernames={memberUsernames}
-                      onMention={onMention}
-                      onHashtag={onHashtag}
-                    />
-                  ) : message.secretLocked ? (
+                  {deleted ? "" : (
+                    /*
+                     * 7.14 — a translated body replaces the text IN PLACE, with
+                     * the original one tap away (the menu item toggles). It is
+                     * marked so the reader is never in doubt: a small, quiet
+                     * chip above the words saying which language they are
+                     * reading, because an unlabelled replacement is a bubble
+                     * that lies about what the sender wrote.
+                     */
+                    (translated ?? effectiveContent) ? (
+                      <>
+                        {translated ? (
+                          <span
+                            data-translated
+                            className="mb-1 flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wide opacity-60"
+                          >
+                            <TranslateGlyph />
+                            <Trans text="Translated" />
+                          </span>
+                        ) : null}
+                        <MessageText
+                          text={translated ?? effectiveContent ?? ""}
+                          memberUsernames={memberUsernames}
+                          onMention={onMention}
+                          onHashtag={onHashtag}
+                        />
+                      </>
+                    ) : message.secretLocked ? (
                     <span
                       data-secret-locked
                       className="italic opacity-75"
@@ -1082,7 +1109,8 @@ export const Bubble = React.memo(function Bubble({
                     >
                       {SECRET_LOCKED_LABEL}
                     </span>
-                  ) : null}
+                    ) : null
+                  )}
                   <TimeRow
                     inline
                     mine={mine}
@@ -1899,6 +1927,17 @@ function VideoMini() {
     <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect x="2" y="6" width="13" height="12" rx="2" />
       <path d="m15 11 7-4v10l-7-4" />
+    </svg>
+  );
+}
+
+/** 11 px translate mark for the "Translated" chip on a bubble. */
+function TranslateGlyph() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.5 5.5h8M7.5 3.8v1.7M10 5.5c0 3.2-2.4 6.1-5.8 7.3" />
+      <path d="M4.6 9.2c1.2 2 3.1 3.5 5.4 4.3" />
+      <path d="M13.2 20.2 17 10.6l3.8 9.6M14.5 17h5" />
     </svg>
   );
 }

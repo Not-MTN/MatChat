@@ -290,7 +290,7 @@ Ranked by likely impact.
 | 7.11 | Snooze chat from long-press (1 h / tomorrow) | AI |
 | 7.12 | Copy link to message (`?chat=&m=` deep link the shell now jumps to) (**done**) | **done** |
 | 7.13 | Swipe/tap to reply with no menu at all | AI |
-| 7.14 | "Translate message" tap (high value for the Persian audience) | AI |
+| 7.14 | "Translate message" tap — on-device `Translator` API in `lib/on-device-translate.ts` (no request ever leaves the browser), `useMessageTranslations`, a "Translated" chip on the bubble, toggle back to the original (**done**) | **done** |
 
 ---
 

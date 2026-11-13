@@ -455,3 +455,14 @@ export function LinkIcon() {
     </svg>
   );
 }
+
+/** Translate: an "A" beside its other-script twin, the standard glyph for it. */
+export function TranslateIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.5 5.5h8M7.5 3.8v1.7M10 5.5c0 3.2-2.4 6.1-5.8 7.3" />
+      <path d="M4.6 9.2c1.2 2 3.1 3.5 5.4 4.3" />
+      <path d="M13.2 20.2 17 10.6l3.8 9.6M14.5 17h5" />
+    </svg>
+  );
+}

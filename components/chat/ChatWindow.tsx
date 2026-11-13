@@ -64,6 +64,7 @@ import { useComposerCaret } from "./use-composer-caret";
 import { ComposerActions } from "./ComposerActions";
 import { CreatePollModal } from "./CreatePollModal";
 import { ReactionRosterSheet, useReactionRoster } from "./ReactionRosterSheet";
+import { useMessageTranslations } from "./use-message-translations";
 import { AttachMenu } from "./AttachMenu";
 import { StartGameModal } from "@/components/games/StartGameModal";
 import {
@@ -88,6 +89,7 @@ import {
   TrashIcon,
   XMini,
   LinkIcon,
+  TranslateIcon,
   } from "./icons";
 
 import { RecorderBar } from "./RecorderBar";
@@ -449,6 +451,10 @@ export function ChatWindow({
     [markReadMutate]
   );
   const reactionRoster = useReactionRoster();
+  const { translations, translatingId, requestTranslate } = useMessageTranslations(
+    prefs.language === "fa" ? "en" : "fa"
+  );
+
   useThreadMarks({
     chatId,
     chatType: chat?.type,
@@ -1353,6 +1359,7 @@ export function ChatWindow({
           onToggleMoreMenu={openMore}
           onReact={reactToMessage}
           onShowReactors={reactionRoster.open}
+          translations={translations}
           onJumpToMessage={jumpToMessage}
           onRetryMessage={retryMessage}
           onOpenTimed={openTimed}
@@ -1442,6 +1449,26 @@ export function ChatWindow({
                   {moreMessage.timedSeconds ? "Timed media can't be forwarded or copied" : "Secret messages can't be forwarded"}
                 </div>
               )}
+              {/*
+               * 7.14 — translate the one message you cannot read, in place.
+               * Only for real text (no deleted bodies, no timed media), and only
+               * for somebody else's: your own words need no translation.
+               */}
+              {!moreMsgDeleted && !isSecret && !!moreMessage.content && !moreMessage.timedSeconds &&
+                moreMessage.senderId !== currentUserId && (
+                  <MenuItem
+                    icon={<TranslateIcon />}
+                    onClick={() => moreMessage && void requestTranslate(moreMessage)}
+                  >
+                    {translations[moreMessage.id] ? (
+                      <Trans text="Show original" />
+                    ) : translatingId === moreMessage.id ? (
+                      <Trans text="Translating…" />
+                    ) : (
+                      <Trans text="Translate" />
+                    )}
+                  </MenuItem>
+                )}
               {!moreMsgDeleted && moreMessage.content && !moreMessage.timedSeconds && (
                 <MenuItem icon={<CopyIcon />} onClick={() => moreMessage && copyMessage(moreMessage)}>
                   <Trans text={"Copy text"} />

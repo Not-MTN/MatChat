@@ -18684,6 +18684,52 @@ async function main() {
     }
   }
 
+  // ══ 7.14 · TRANSLATE ON THE DEVICE, NEVER IN THE CLOUD ══════════════════════
+  section("63e. Translate a message without shipping it anywhere");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const lib = read("lib/on-device-translate.ts");
+
+    /*
+     * The whole point of this feature is the constraint: a chat with sealed and
+     * secret bodies cannot grow a translate button that posts plaintext to a
+     * translation API. So the check is not "does it translate" — it is "is there
+     * anything in here that could send the text away".
+     */
+    check(lib.includes("Translator") && lib.includes("translate(text"), "translation uses the browser's on-device model");
+    check(
+      !/fetch\(|XMLHttpRequest|axios|\/api\//.test(lib),
+      "…and the module has no way to send the text anywhere — no fetch, no route"
+    );
+    check(lib.includes('"unsupported"'), "…and it can say the browser cannot do it, instead of failing silently");
+    check(
+      lib.includes("translators.delete(key)"),
+      "…a failed model creation is not cached, so one download error does not disable the button for the session"
+    );
+
+    const hook = read("components/chat/use-message-translations.ts");
+    check(
+      hook.includes("useState<Record<string, string>>({})") && !/localStorage|sessionStorage/.test(hook),
+      "the translation lives in mounted state only, never on disk"
+    );
+    check(
+      /delete next\[message\.id\]/.test(hook),
+      "a second tap puts the original back"
+    );
+
+    const list = read("components/chat/MessageList.tsx");
+    check(
+      list.includes("translated ?? effectiveContent") && list.includes("data-translated"),
+      "a translated bubble is labelled as translated, not silently swapped"
+    );
+    check(
+      read("components/chat/ChatWindow.tsx").includes("requestTranslate(moreMessage)"),
+      "…reached from the message's own menu"
+    );
+  }
+
   // ══ THE STYLESHEET MUST PARSE ═══════════════════════════════════════════════
   section("70b. the stylesheet parses — the sheet a type checker never looks at");
   {

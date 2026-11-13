@@ -62,6 +62,7 @@ import {
 import { undoLabelFor, undoWindowMs, useUndoGate } from "@/lib/undo-send";
 import { useCurrentUserId, useOfflineCacheEnabled } from "@/lib/current-user";
 import { loadOfflineMessages, saveOfflineMessages } from "@/lib/offline-messages";
+import { listQueuedSends, saveQueuedSend, removeQueuedSend, notifyQueueChanged } from "@/lib/offline-send-queue";
 
 /**
  * Client data layer — this is what makes conversations live.
@@ -1207,19 +1208,44 @@ export function useSendMessage(
    * only text is restorable, only into an empty box — belong with the send, not
    * at every call site that could ever make one.
    */
-  hooks?: { restoreTo?: Dispatch<SetStateAction<string>> }
+  hooks?: { restoreTo?: Dispatch<SetStateAction<string>>; allowOfflineQueue?: boolean }
 ) {
   const queryClient = useQueryClient();
+  const userId = useCurrentUserId();
 
   const mutation = useMutation({
-    mutationFn: (input: SendMessageInput) =>
-      postSend(chatId, input, () => {
-        // The other person's devices changed under this chat. The banner's
-        // identity check would notice on its own within minutes; it is asked now
-        // because "they are on a new device" is news the sender should not get
-        // later than the message that found it out.
-        if (chatId) void queryClient.invalidateQueries({ queryKey: chatKeys.secretIdentity(chatId) });
-      }),
+    // React Query normally pauses offline mutations in memory. Run this mutation
+    // even offline so the send is durably saved before the UI reports it queued.
+    networkMode: "always",
+    mutationFn: async (input: SendMessageInput): Promise<MessageRow | null> => {
+      const queue = () => {
+        const draft = typeof input === "string" ? { content: input } : input;
+        if (!hooks?.allowOfflineQueue || !chatId || !userId || !draft.clientKey || draft.secretText != null || draft.timedSeconds || draft.attachments?.some((attachment) => attachment.url.startsWith("blob:"))) {
+          throw new Error("This message cannot be queued offline. Reconnect and retry.");
+        }
+        const body = sendPayload(chatId, input);
+        saveQueuedSend(window.localStorage, { userId, chatId, clientKey: draft.clientKey, createdAt: Date.now(), body, error: null });
+        notifyQueueChanged();
+        return null;
+      };
+      if (typeof navigator !== "undefined" && !navigator.onLine) return queue();
+      // Do not overtake a queued earlier message in the same account.
+      let hasQueuedSends = false;
+      if (hooks?.allowOfflineQueue && userId) {
+        try { hasQueuedSends = listQueuedSends(window.localStorage, userId).length > 0; } catch { /* online sends still work without storage */ }
+      }
+      if (hasQueuedSends) return queue();
+      try {
+        return await postSend(chatId, input, () => {
+          if (chatId) void queryClient.invalidateQueries({ queryKey: chatKeys.secretIdentity(chatId) });
+        });
+      } catch (error) {
+        // A network failure can happen after the server accepted the request.
+        // Replaying the same clientKey is safe; HTTP failures remain visible.
+        if (error instanceof TypeError) return queue();
+        throw error;
+      }
+    },
     onMutate: async (input) => {
       if (!chatId) return { tempId: undefined as string | undefined, previous: undefined };
       const key = chatKeys.messages(chatId);
@@ -1323,7 +1349,8 @@ export function useSendMessage(
       );
     },
     onSuccess: async (message, input, context) => {
-      if (!chatId) return;
+      // Null means durably queued, not delivered. Keep the optimistic clock.
+      if (!chatId || !message) return;
       // Where the row lands is decided by the SERVER's answer: if the sender quoted a
       // reply inside a thread, the server flattened that to the root, and the message
       // belongs on the root's page rather than on a page for the id the client guessed.
@@ -1370,7 +1397,16 @@ export function useSendMessage(
     windowMs,
     dispatch: (entry) => mutateRef.current(entry.input, entry.options),
     flush: (entry) => {
-      void flushMessageSend(chatId, entry.input);
+      const input = entry.input;
+      const draft = typeof input === "string" ? { content: input } : input;
+      if (!navigator.onLine && hooks?.allowOfflineQueue && chatId && userId && draft.clientKey && draft.secretText == null && !draft.timedSeconds) {
+        try {
+          saveQueuedSend(window.localStorage, { userId, chatId, clientKey: draft.clientKey, createdAt: Date.now(), body: sendPayload(chatId, input), error: null });
+          notifyQueueChanged();
+          return;
+        } catch { /* fall through to keepalive if storage is unavailable */ }
+      }
+      void flushMessageSend(chatId, input);
     },
     onUndo: ({ input }) => {
       // For a secret chat the undo must hand back the WORDS (secretText), never
@@ -1384,11 +1420,14 @@ export function useSendMessage(
       undoLabelFor(
         typeof input === "string" ? { content: input } : { ...input, content: input.secretText ?? input.content }
       ),
-    skip: ({ input }) => typeof input === "object" && !!input.noUndo,
+    skip: ({ input }) => (typeof input === "object" && !!input.noUndo) || (typeof navigator !== "undefined" && !navigator.onLine),
   });
 
   const mutate = useCallback(
-    (input: SendMessageInput, options?: HeldSend["options"]) => arm({ input, options }),
+    (input: SendMessageInput, options?: HeldSend["options"]) => {
+      const draft = typeof input === "string" ? { content: input } : input;
+      arm({ input: { ...draft, clientKey: draft.clientKey || crypto.randomUUID() }, options });
+    },
     [arm]
   );
 
@@ -1409,9 +1448,14 @@ export function useSendMessage(
  */
 export function useDiscardMessage(chatId: string | null) {
   const queryClient = useQueryClient();
+  const userId = useCurrentUserId();
   return useCallback(
     (messageId: string) => {
       if (!chatId) return;
+      const row = queryClient.getQueryData<MessageRow[]>(chatKeys.messages(chatId))?.find((m) => m.id === messageId);
+      if (userId && row?.senderId === userId && row.clientKey) {
+        try { removeQueuedSend(window.localStorage, { userId, clientKey: row.clientKey }); notifyQueueChanged(); } catch { /* storage unavailable */ }
+      }
       queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
         (prev ?? []).filter((m) => m.id !== messageId)
       );
@@ -1425,7 +1469,7 @@ export function useDiscardMessage(chatId: string | null) {
           page ? { ...page, replies: page.replies.filter((m) => m.id !== messageId) } : page
       );
     },
-    [queryClient, chatId]
+    [queryClient, chatId, userId]
   );
 }
 

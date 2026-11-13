@@ -87,6 +87,14 @@ export async function POST(req: NextRequest) {
   if (!gate.ok) return gate.response;
   const user = gate.user;
 
+  // A durable offline send belongs to the account that composed it. Cookies
+  // can change in another tab between reconnect and replay; never post that
+  // account's queued text under the newly signed-in account.
+  const expectedUser = req.headers.get("x-matchat-expected-user");
+  if (expectedUser && expectedUser !== user.id) {
+    return NextResponse.json({ error: "The signed-in account changed; this queued message was not sent." }, { status: 409 });
+  }
+
   // Per-user send ceiling: comfortably above human typing speed, far below what
   // a script needs to flood a chat.
   const limited = await enforceLimit(db, "messageSend", `user:${user.id}`);

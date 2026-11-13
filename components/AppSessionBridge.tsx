@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRealtimeSync } from "@/lib/realtime-client";
 import { ListeningBridge } from "@/components/music/ListeningBridge";
 import { useAccountChangeGuard } from "@/lib/auth-boundary";
+import { OfflineSendQueue } from "@/components/OfflineSendQueue";
 
 /**
  * Everything that must exist exactly while somebody is signed in. Renders
@@ -30,5 +31,5 @@ export function AppSessionBridge() {
   const queryClient = useQueryClient();
   useRealtimeSync(queryClient);
   useAccountChangeGuard();
-  return <ListeningBridge />;
+  return <><ListeningBridge /><OfflineSendQueue /></>;
 }

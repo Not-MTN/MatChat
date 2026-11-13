@@ -242,7 +242,7 @@ export function ChatWindow({
   );
   // The undo window lives on the send mutation (lib/undo-send), so the chat
   // composer and the thread panel's both get it without either one knowing.
-  const sendMessage = useSendMessage(chatId, sender, { restoreTo: setDraft });
+  const sendMessage = useSendMessage(chatId, sender, { restoreTo: setDraft, allowOfflineQueue: !!chat && chat.type !== "secret" });
   /** The same handshake, aimed at a chat that is not on screen (deliver-upload.ts). */
   const postMessageToChat = usePostMessageToChat();
 

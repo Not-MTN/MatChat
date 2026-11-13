@@ -5795,7 +5795,7 @@ async function main() {
     // ── the wiring the strip depends on ──
     const queries = readFileSync("lib/chat-queries.ts", "utf8");
     check(
-      /const mutate = useCallback\(\s*\(input: SendMessageInput, options\?: HeldSend\["options"\]\) => arm\(\{ input, options \}\)/.test(
+      /const mutate = useCallback\([\s\S]{0,500}arm\(\{ input: \{ \.\.\.draft, clientKey: draft.clientKey \|\| crypto.randomUUID\(\) \}, options \}\)/.test(
         queries
       ),
       "the mutation's own `mutate` is the gate: every caller became undoable without changing",
@@ -19003,6 +19003,58 @@ async function main() {
     check(!storage.getItem(OFFLINE_CACHE_PREFIX + "offline-user-a"), "sign-out can clear all local message snapshots");
     const source = readFileSync(join(process.cwd(), "lib/chat-queries.ts"), "utf8");
     check(source.includes("ordinaryChat && userId && !activeTopicId") && source.includes("hadOfflineSnapshot ? allCurrent.filter"), "only ordinary non-topic chats persist and a server refresh replaces stale snapshots");
+  }
+
+  section("63zp. Durable offline send queue");
+  {
+    const { listQueuedSends, saveQueuedSend, removeQueuedSend } = await import("../lib/offline-send-queue");
+    const { OfflineSendQueue } = await import("../components/OfflineSendQueue");
+    const { CurrentUserProvider } = await import("../lib/current-user");
+    const storage = dom.window.localStorage;
+    const { useSendMessage, chatKeys } = await import("../lib/chat-queries");
+    const offlineClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    let send: ReturnType<typeof useSendMessage> | null = null;
+    const SenderProbe = () => { send = useSendMessage("queue-chat", { id: "queue-user", username: null, name: "Sender", image: null }, { allowOfflineQueue: true }); return null; };
+    Object.defineProperty(dom.window.navigator, "onLine", { configurable: true, value: false });
+    const senderView = await render(el(QueryClientProvider, { client: offlineClient }, el(CurrentUserProvider, { userId: "queue-user" }, el(SenderProbe, null))));
+    await act(async () => { send!.mutate({ content: "offline from composer", clientKey: "composer-key", noUndo: true }); await new Promise((resolve) => setTimeout(resolve, 30)); });
+    const queuedFromComposer = listQueuedSends(storage, "queue-user");
+    const optimistic = offlineClient.getQueryData<import("../lib/chat-format").MessageRow[]>(chatKeys.messages("queue-chat")) ?? [];
+    check(queuedFromComposer.length === 1 && queuedFromComposer[0].body.content === "offline from composer", "an offline composer send is stored before being acknowledged");
+    check(optimistic.length === 1 && optimistic[0].pending === true && !optimistic[0].failed, "a queued send remains visibly pending, not delivered");
+    removeQueuedSend(storage, queuedFromComposer[0]);
+    await act(async () => { senderView.root.unmount(); });
+    delete (dom.window.navigator as unknown as { onLine?: boolean }).onLine;
+    const item = { userId: "queue-user", chatId: "queue-chat", clientKey: "key-one", createdAt: 1, body: { chatId: "queue-chat", clientKey: "key-one", content: "hello offline" }, error: null };
+    saveQueuedSend(storage, item);
+    check(listQueuedSends(storage, "queue-user").length === 1 && listQueuedSends(storage, "another-user").length === 0, "durable sends are scoped to the composing account");
+    let attempts = 0;
+    let expectedUser = "";
+    let posted: Record<string, unknown> | null = null;
+    const realFetch = g.fetch;
+    g.fetch = (async (url: string, options?: RequestInit) => {
+      if (String(url) !== "/api/messages") return (realFetch as typeof fetch)(url, options);
+      attempts++;
+      expectedUser = (options?.headers as Record<string, string>)["X-MatChat-Expected-User"];
+      posted = JSON.parse(options?.body as string) as Record<string, unknown>;
+      if (attempts === 1) return { ok: false, status: 403, json: async () => ({ error: "No permission" }) };
+      return { ok: true, status: 200, json: async () => ({ id: "server-id", chatId: item.chatId, senderId: item.userId, clientKey: item.clientKey }) };
+    }) as unknown as typeof fetch;
+    const view = await render(el(QueryClientProvider, { client: new QueryClient() }, el(CurrentUserProvider, { userId: item.userId }, el(OfflineSendQueue, null))));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); });
+    check(listQueuedSends(storage, item.userId)[0]?.error === "No permission", "permanent errors preserve the send for explicit retry or removal");
+    check(expectedUser === item.userId && (posted as Record<string, unknown> | null)?.clientKey === item.clientKey, "replay binds account and reuses the idempotency key");
+    const toggle = view.host.querySelector("button")!;
+    await act(async () => { toggle.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); });
+    const retry = [...view.host.querySelectorAll("button")].find((button) => button.textContent === "Retry");
+    check(!!retry && (view.host.textContent ?? "").includes("No permission"), "failed sends have visible feedback and a retry control");
+    await act(async () => { retry?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })); await new Promise((resolve) => setTimeout(resolve, 40)); });
+    check(attempts === 2 && listQueuedSends(storage, item.userId).length === 0, "successful retry removes the queued entry after acknowledgement", `attempts=${attempts} queue=${JSON.stringify(listQueuedSends(storage, item.userId))}`);
+    await act(async () => { view.root.unmount(); });
+    g.fetch = realFetch;
+    removeQueuedSend(storage, item);
+    const route = readFileSync(join(process.cwd(), "app/api/messages/route.ts"), "utf8");
+    check(route.includes('req.headers.get("x-matchat-expected-user")') && route.includes("expectedUser !== user.id"), "server refuses replay under a different signed-in account");
   }
 
   section("63zn. Media album touch navigation");

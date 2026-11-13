@@ -19050,6 +19050,7 @@ async function main() {
     check(reconstructReplay("uno", { moves: [{ action: "draw" }] }, 2, null, 0).length === 0, "random games without a stored seed are not invented");
     const source = readFileSync(join(process.cwd(), "components/games/GameBoardSurface.tsx"), "utf8");
     check(source.includes("Replay is unavailable for this game") && source.includes('aria-label={translateStaticLabel("Replay move")}'), "unavailable replay and scrubber have explicit feedback and labels");
+    check(source.includes('<GameBoard view={effectiveBoardView ?? view}') && source.includes('{replayOpen && <div className="flex shrink-0 justify-center px-3 pb-2">{replayControls}</div>}'), "fullscreen boards show the selected replay frame and its controls");
   }
 
   section("63zp. Durable offline send queue");

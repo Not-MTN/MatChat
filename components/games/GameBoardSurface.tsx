@@ -160,6 +160,71 @@ export function GameBoardSurface({
     rematchNote: dark ? "mt-3 text-[13px] font-medium text-white/60" : "mt-3 text-[13px] font-medium text-mist",
   };
 
+  const replayControls = <>
+            {replayOpen && spectateQ.isPending && <p role="status" className={t.loading}>Loading replay…</p>}
+            {replayOpen && spectateQ.isError && <p role="alert" className={t.noBoard}>Replay could not be loaded. Close and reopen it to retry.</p>}
+            {replayOpen && spectateQ.isSuccess && replayFrames.length === 0 && <p role="status" className={t.noBoard}>Replay is unavailable for this game.</p>}
+            {replayOpen && replayFrames.length > 0 && (
+              <div
+                data-replay-scrubber=""
+                className="mt-3 flex w-full max-w-md flex-col gap-2 rounded-2xl border border-white/15 bg-black/35 p-3 backdrop-blur-sm"
+              >
+                <div className="flex items-center justify-between text-xs font-bold">
+                  <span>
+                    📼 {localizedUi("Move")} {replayPly ?? 0} / {replayFrames.length - 1}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReplayPly(0)}
+                    aria-label={translateStaticLabel("First move")}
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ⏮
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReplayPly((p) => Math.max(0, (p ?? 0) - 1))}
+                    aria-label={translateStaticLabel("Previous move")}
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ◀
+                  </button>
+                  <input
+                    type="range"
+                    aria-label={translateStaticLabel("Replay move")}
+                    min={0}
+                    max={Math.max(0, replayFrames.length - 1)}
+                    value={replayPly ?? 0}
+                    onChange={(e) => setReplayPly(Number(e.target.value))}
+                    className="flex-1 accent-emerald-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReplayPly((p) =>
+                        Math.min(replayFrames.length - 1, (p ?? 0) + 1)
+                      )
+                    }
+                    aria-label={translateStaticLabel("Next move")}
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ▶
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReplayPly(replayFrames.length - 1)}
+                    aria-label={translateStaticLabel("Last move")}
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ⏭
+                  </button>
+                </div>
+              </div>
+            )}
+  </>;
+
   return (
     <div className={t.root} data-game-board="">
       {/* Aurora glows — subtle, like the hub, but tucked behind the header. */}
@@ -242,11 +307,12 @@ export function GameBoardSurface({
         <div className="games-sheet-fs relative z-10 flex min-h-0 flex-1 flex-col">
           <div className="games-sheet-fs-board min-h-0 w-full text-white">
             {engineFor(view.kind) ? (
-              <GameBoard view={view} actions={actions} size="full" />
+              <GameBoard view={effectiveBoardView ?? view} actions={actions} size="full" />
             ) : (
               <p className="p-4 text-[13px] text-white/60"><PersianText text={"No board to draw for this game."} /></p>
             )}
           </div>
+          {replayOpen && <div className="flex shrink-0 justify-center px-3 pb-2">{replayControls}</div>}
           {view.status === "active" && !actions.isInvitee && !actions.isInviter && (
             <div className="flex shrink-0 justify-center pb-1">
               <ResignButton pending={actions.resign.isPending} onResign={actions.giveUp} dark={dark} />
@@ -297,68 +363,7 @@ export function GameBoardSurface({
               <p className={t.noBoard}><PersianText text={"No board to draw for this game."} /></p>
             )}
 
-            {replayOpen && spectateQ.isPending && <p role="status" className={t.loading}>Loading replay…</p>}
-            {replayOpen && spectateQ.isError && <p role="alert" className={t.noBoard}>Replay could not be loaded. Close and reopen it to retry.</p>}
-            {replayOpen && spectateQ.isSuccess && replayFrames.length === 0 && <p role="status" className={t.noBoard}>Replay is unavailable for this game.</p>}
-            {replayOpen && replayFrames.length > 0 && (
-              <div
-                data-replay-scrubber=""
-                className="mt-3 flex w-full max-w-md flex-col gap-2 rounded-2xl border border-white/15 bg-black/35 p-3 backdrop-blur-sm"
-              >
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span>
-                    📼 {localizedUi("Move")} {replayPly ?? 0} / {replayFrames.length - 1}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setReplayPly(0)}
-                    aria-label={translateStaticLabel("First move")}
-                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
-                  >
-                    ⏮
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReplayPly((p) => Math.max(0, (p ?? 0) - 1))}
-                    aria-label={translateStaticLabel("Previous move")}
-                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
-                  >
-                    ◀
-                  </button>
-                  <input
-                    type="range"
-                    aria-label={translateStaticLabel("Replay move")}
-                    min={0}
-                    max={Math.max(0, replayFrames.length - 1)}
-                    value={replayPly ?? 0}
-                    onChange={(e) => setReplayPly(Number(e.target.value))}
-                    className="flex-1 accent-emerald-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setReplayPly((p) =>
-                        Math.min(replayFrames.length - 1, (p ?? 0) + 1)
-                      )
-                    }
-                    aria-label={translateStaticLabel("Next move")}
-                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
-                  >
-                    ▶
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReplayPly(replayFrames.length - 1)}
-                    aria-label={translateStaticLabel("Last move")}
-                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
-                  >
-                    ⏭
-                  </button>
-                </div>
-              </div>
-            )}
+            {replayControls}
 
             <p className={t.status} data-game-status="" aria-live="polite">
               {statusLine(view)}

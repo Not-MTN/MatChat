@@ -39,7 +39,7 @@ export function MusicShareSheet({
       <div className="mc-backdrop absolute inset-0 backdrop-blur-[2px]" onClick={close} />
       <div className="relative z-10 mb-4 w-full max-w-sm px-3 sm:mb-0">
         {submenu === "choose" ? (
-          <div className="modal-in overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-xl">
+          <div className="modal-in overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-sm">
             <div className="border-b border-line/60 px-4 py-3">
               <p className="text-[15px] font-semibold text-ink"><PersianText text={"Share music"} /></p>
               <p className="text-[12px] text-mist"><PersianText text={"Send a file, or find a track to share"} /></p>

@@ -124,7 +124,15 @@ export function ChatListSidebar({
     searchFrom.trim() || searchHas || searchAfter || searchBefore
   );
 
-  const q = query.trim().toLowerCase();
+  /*
+   * The box stays fully responsive (its own state is the value in the input),
+   * while the FILTER runs against a deferred copy: typing "paris" no longer
+   * re-filters and re-renders every row on each of five keystrokes, because
+   * React is allowed to drop an intermediate value when it is behind. This is
+   * the cheapest large win in a list that is re-rendered by every poll tick.
+   */
+  const deferredQuery = React.useDeferredValue(query);
+  const q = deferredQuery.trim().toLowerCase();
 
   // Saved Messages: a dedicated, always-available row above the list, so the
   // chat itself is excluded from the regular list (it never has to compete for
@@ -397,7 +405,7 @@ export function ChatListSidebar({
 
       {/* Search */}
       <div className="px-3 pb-2 pt-0">
-        <label className="flex items-center gap-2.5 rounded-2xl bg-panel-2 px-3.5 py-2.5 transition-all focus-within:bg-panel-2/80 focus-within:ring-2 focus-within:ring-accent/40 focus-within:shadow-sm">
+        <label className="flex items-center gap-2.5 rounded-2xl bg-panel-2 px-3.5 py-2.5 transition-colors focus-within:bg-panel-2/80 focus-within:ring-2 focus-within:ring-accent/40 focus-within:shadow-sm">
           <SearchIcon className="h-[18px] w-[18px] shrink-0 text-fog transition-colors focus-within:text-accent" />
           <input
             value={query}
@@ -892,7 +900,7 @@ function TabButton({
       onClick={onClick}
       aria-pressed={active}
       style={{ minHeight: CHIP_MIN_HEIGHT }}
-      className={`inline-flex items-center rounded-full px-3.5 text-xs font-semibold transition-all ${
+      className={`inline-flex items-center rounded-full px-3.5 text-xs font-semibold transition-colors ${
         active ? "bg-accent text-white shadow-sm" : "text-mist hover:text-ink hover:bg-hover"
       }`}
     >

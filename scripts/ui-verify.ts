@@ -2454,16 +2454,24 @@ async function main() {
       listSrc.includes("viewCount !== null && viewCount > 0"),
       "the eye is drawn only when there is a real count to show"
     );
+    const marksSrc = await (async () => {
+      const fs = await import("node:fs");
+      const path = await import("node:path");
+      return fs.readFileSync(
+        path.join(path.resolve(__dirname, ".."), "components/chat/use-thread-marks.ts"),
+        "utf8"
+      );
+    })();
     check(
-      windowSrc.includes('chat?.type !== "channel") return'),
+      marksSrc.includes('chatType !== "channel") return'),
       "views are reported for channels only, never for groups or DMs"
     );
     check(
-      windowSrc.includes("viewedIds") && windowSrc.includes("seen.has(m.id)"),
+      marksSrc.includes("viewedIds") && marksSrc.includes("seen.has(m.id)"),
       "already-reported posts are not re-reported on every poll"
     );
     check(
-      windowSrc.includes('document.visibilityState !== "visible"'),
+      marksSrc.includes('document.visibilityState !== "visible"'),
       "a backgrounded tab does not register views"
     );
   }

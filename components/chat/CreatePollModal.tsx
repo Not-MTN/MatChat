@@ -172,7 +172,7 @@ function Body({
         <button
           onClick={submit}
           disabled={!canSend}
-          className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-3 text-[15px] font-semibold text-white shadow-md transition-all hover:shadow-lg active:scale-[0.99] disabled:opacity-50"
+          className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-3 text-[15px] font-semibold text-white shadow-md transition-colors hover:shadow-lg active:scale-[0.99] disabled:opacity-50"
         >
           {translateStaticLabel(create.isPending ? "Creating…" : "Create poll")}
         </button>

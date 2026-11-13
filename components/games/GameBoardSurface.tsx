@@ -119,16 +119,16 @@ export function GameBoardSurface({
       ? "relative flex h-full min-h-0 flex-1 flex-col bg-gradient-to-b from-[#0a0f1f] via-[#0c1225] to-[#0a0f1f] text-white"
       : "flex h-full min-h-0 flex-1 flex-col bg-canvas",
     header: dark
-      ? "shrink-0 border-b border-white/10 bg-white/5 px-3 pb-2.5 pt-2.5 backdrop-blur-2xl"
-      : "shrink-0 border-b border-line/60 bg-panel/70 px-3 pb-2.5 pt-2.5 backdrop-blur-2xl",
+      ? "shrink-0 border-b border-white/10 bg-white/5 px-3 pb-2.5 pt-2.5 backdrop-blur-sm"
+      : "shrink-0 border-b border-line/60 bg-panel/70 px-3 pb-2.5 pt-2.5 backdrop-blur-sm",
     back: dark
-      ? "flex h-9 w-9 items-center justify-center rounded-full text-white/60 transition-all hover:bg-white/10 hover:text-white active:scale-95"
-      : "flex h-9 w-9 items-center justify-center rounded-full text-mist transition-all hover:bg-hover hover:text-ink active:scale-95",
+      ? "flex h-9 w-9 items-center justify-center rounded-full text-white/60 transition-colors hover:bg-white/10 hover:text-white active:scale-95"
+      : "flex h-9 w-9 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink active:scale-95",
     h1: dark ? "text-white" : "text-ink",
     sub: dark ? "text-white/50" : "text-fog",
     openChat: dark
-      ? "flex h-8 items-center rounded-full bg-white/10 px-3 text-[12px] font-bold text-white/80 transition-all hover:bg-white/20 hover:text-white active:scale-95"
-      : "flex h-8 items-center rounded-full bg-inset px-3 text-[12px] font-bold text-mist transition-all hover:bg-hover hover:text-ink active:scale-95",
+      ? "flex h-8 items-center rounded-full bg-white/10 px-3 text-[12px] font-bold text-white/80 transition-colors hover:bg-white/20 hover:text-white active:scale-95"
+      : "flex h-8 items-center rounded-full bg-inset px-3 text-[12px] font-bold text-mist transition-colors hover:bg-hover hover:text-ink active:scale-95",
     errorBox: dark
       ? "rounded-lg border border-white/10 bg-white/5 px-4 py-3 text-center"
       : "rounded-lg border border-line bg-panel px-4 py-3 text-center",
@@ -300,7 +300,7 @@ export function GameBoardSurface({
             {replayOpen && replayFrames.length > 0 && (
               <div
                 data-replay-scrubber=""
-                className="mt-3 flex w-full max-w-md flex-col gap-2 rounded-2xl border border-white/15 bg-black/35 p-3 backdrop-blur-md"
+                className="mt-3 flex w-full max-w-md flex-col gap-2 rounded-2xl border border-white/15 bg-black/35 p-3 backdrop-blur-sm"
               >
                 <div className="flex items-center justify-between text-xs font-bold">
                   <span>

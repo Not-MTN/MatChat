@@ -133,7 +133,7 @@ export function ChatSearchPanel({
 
   return (
     <div
-      className="z-10 flex max-h-[60%] shrink-0 flex-col border-b border-line/60 bg-panel/80 backdrop-blur-2xl"
+      className="z-10 flex max-h-[60%] shrink-0 flex-col border-b border-line/60 bg-panel/80 backdrop-blur-sm"
       role="search"
       aria-label={translateStaticLabel("Search in this chat")}
     >

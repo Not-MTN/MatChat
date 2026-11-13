@@ -77,7 +77,7 @@ export function AttachmentComposer({
       : null;
 
   return (
-    <div className="absolute inset-x-0 bottom-0 z-40 border-t border-line bg-panel/97 px-3 pb-3 pt-2.5 backdrop-blur-xl sm:px-4">
+    <div className="absolute inset-x-0 bottom-0 z-40 border-t border-line bg-panel/97 px-3 pb-3 pt-2.5 backdrop-blur-sm sm:px-4">
       {trimmingFile ? (
         <VideoTrimmer
           file={trimmingFile}

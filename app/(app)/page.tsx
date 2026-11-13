@@ -339,6 +339,11 @@ export default function ChatApp() {
     if (!wanted) return;
     deepLinked.current = true;
     const wantsFocus = params.get("focus") === "1";
+    // A message-level deep link (`/?chat=<id>&m=<messageId>`) lands on the
+    // bubble and flashes it, not merely at the top of the thread: this is what
+    // "Copy link to message" produces, and a link that opens the conversation
+    // but not the message is not a link to the message.
+    const wantedMessage = params.get("m");
     /*
      * Drop the query string, keep the ENTRY's state.
      *
@@ -354,6 +359,9 @@ export default function ChatApp() {
     if (chats.some((c) => c.id === wanted)) {
       queueMicrotask(() => {
         setActiveChatId(wanted);
+        if (wantedMessage) {
+          setJumpRequest({ chatId: wanted, messageId: wantedMessage, token: Date.now() });
+        }
         if (wantsFocus) setFocusRequest((prev) => ({ chatId: wanted, token: (prev?.token ?? 0) + 1 }));
       });
     }
@@ -784,7 +792,7 @@ function TwoStepGate({ enabled }: { enabled: boolean }) {
   if (!enabled || !needed) return null;
   return (
     <div className="fixed inset-0 z-[85] flex items-center justify-center bg-canvas/95 p-6 backdrop-blur-sm">
-      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel/90 p-5 shadow-modal backdrop-blur-xl">
+      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel/90 p-5 shadow-modal backdrop-blur-sm">
         <h2 className="text-lg font-bold text-ink"><PersianText text={"Two-step verification"} /></h2>
         <p className="mt-1 text-sm text-mist"><PersianText text={"Enter your extra password to unlock MatChat on this device."} /></p>
         {error && <p className="mt-2 text-sm text-danger">{error}</p>}

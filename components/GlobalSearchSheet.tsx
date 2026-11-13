@@ -1,6 +1,6 @@
 "use client";
 import { Trans, useT } from "@/lib/i18n";
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Sheet } from "@/components/ui/Sheet";
 import { Avatar } from "@/components/ui/Avatar";
 import {
@@ -78,13 +78,19 @@ function SearchBody({
   const messages = useSearchMessages(settled);
   const people = useSearchUsers(settled);
 
+  /*
+   * The chat filter runs against a deferred copy of the settled term: it is a
+   * pure in-memory filter over a cached list, and letting React drop an
+   * intermediate value keeps the field ahead of the list while it catches up.
+   */
+  const deferredSettled = useDeferredValue(settled);
   const chatHits = useMemo(() => {
-    const q = settled.toLowerCase();
+    const q = deferredSettled.toLowerCase();
     if (!q) return [];
     return (chats.data ?? [])
       .filter((c) => chatTitle(c).toLowerCase().includes(q) || c.peer?.username.toLowerCase().includes(q))
       .slice(0, 8);
-  }, [chats.data, settled]);
+  }, [chats.data, deferredSettled]);
 
   const messageHits = messages.data ?? [];
   const peopleHits = people.data ?? [];

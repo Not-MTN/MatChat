@@ -66,7 +66,7 @@ function SubmitButton({ phase, label, busy }: { phase: Phase; label: string; bus
     <button
       type="submit"
       disabled={phase === "busy"}
-      className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-all hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
+      className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
     >
       {phase === "busy" ? busy : label}
     </button>

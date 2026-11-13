@@ -97,7 +97,7 @@ export function MenuDrawer({
             onEditProfile();
             onClose();
           }}
-          className="group flex items-center gap-3 border-b border-line/60 px-4 py-4 text-start transition-all hover:bg-hover"
+          className="group flex items-center gap-3 border-b border-line/60 px-4 py-4 text-start transition-colors hover:bg-hover"
         >
           <Avatar
             label={me ? userLabel(me) : "me"}
@@ -220,7 +220,7 @@ function MenuRow({
   return (
     <button
       onClick={onClick}
-      className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-start transition-all hover:bg-hover active:bg-hover-2 active:scale-[0.98]"
+      className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-start transition-colors hover:bg-hover active:bg-hover-2 active:scale-[0.98]"
     >
       <span
         className={`flex h-9 w-9 items-center justify-center rounded-xl ${

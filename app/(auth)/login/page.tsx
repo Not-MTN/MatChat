@@ -190,7 +190,7 @@ export default function LoginPage({
         <button
           type="submit"
           disabled={loading}
-          className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-all hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
+          className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
         >
           {loading ? localizedUi("Signing in…") : "Sign in"}
         </button>

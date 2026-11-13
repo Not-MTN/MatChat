@@ -105,14 +105,14 @@ export function GamesSurface({
     <div className="flex h-full min-h-0 flex-1 flex-col bg-canvas" data-games-surface="">
       <header
         ref={topbarRef}
-        className="shrink-0 border-b border-line/60 bg-panel/70 px-3 pb-0 pt-2.5 backdrop-blur-2xl"
+        className="shrink-0 border-b border-line/60 bg-panel/70 px-3 pb-0 pt-2.5 backdrop-blur-sm"
       >
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onBack}
             aria-label={translateStaticLabel("Back")}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-all hover:bg-hover hover:text-ink active:scale-95"
+            className="flex h-9 w-9 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink active:scale-95"
           >
             <ArrowBack />
           </button>

@@ -214,7 +214,7 @@ export const MessageGroup = React.memo(function MessageGroup({
             {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
             <div
               data-message-id={m.id}
-              className={`message-enter w-full transition-all ${
+              className={`message-enter w-full transition-colors ${
                 isBurst ? "mt-2.5" : "mt-[3px]"
               } ${highlightedMessageId === m.id ? "rounded-2xl bg-accent/10 py-1 ring-1 ring-accent/40" : ""}`}
             >

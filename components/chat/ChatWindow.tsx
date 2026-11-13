@@ -14,7 +14,6 @@ import {
   useGroupDetail,
   useLoadMessageContext,
   useMarkChatRead,
-  useRecordViews,
   useMe,
   usePinnedMessage,
   useMessages,
@@ -29,7 +28,6 @@ import {
 } from "@/lib/chat-queries";
 import {
   MAX_MESSAGE_LENGTH,
-  MAX_MESSAGES_PER_PAGE,
   TIMED_MEDIA_OPTIONS,
   } from "@/lib/constants";
 import { QUICK_REACTIONS } from "@/lib/emoji-data";
@@ -41,6 +39,8 @@ import { DraftAttachmentChips } from "@/components/chat/DraftAttachmentChips";
 import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
 import { ThreadSkeleton } from "@/components/chat/ThreadSkeleton";
 import { JumpToLatest } from "@/components/chat/JumpToLatest";
+import { useThreadScroll } from "@/components/chat/use-thread-scroll";
+import { useThreadMarks } from "@/components/chat/use-thread-marks";
 import { ComposerQuote } from "./ComposerQuote";
 import { encodeMessageWithEffect, type MessageSendEffectId } from "@/lib/chat-themes";
 import { UndoSendBar } from "./UndoSendBar";
@@ -85,6 +85,7 @@ import {
   TimerIcon,
   TrashIcon,
   XMini,
+  LinkIcon,
   } from "./icons";
 
 import { RecorderBar } from "./RecorderBar";
@@ -247,7 +248,6 @@ export function ChatWindow({
    * countdown would be theatre, and the send route refuses it.
    */
 
-  const [atBottom, setAtBottom] = useState(true);
   /** Messages queued for the "forward to…" picker. */
   const [forwarding, setForwarding] = useState<MessageRow[] | null>(null);
   /** Message whose edit history is open in the modal. */
@@ -382,10 +382,6 @@ export function ChatWindow({
     selectFromHold,
   } = useMessageSelection(chatId, messages);
 
-  const stickToBottom = useCallback(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, []);
 
 
   /**
@@ -431,6 +427,11 @@ export function ChatWindow({
   // The in-chat search box under the header.
   const { open: searchOpen, toggle: toggleSearch, close: closeSearch } = useChatSearchPanel();
 
+  const { atBottom, nearTop, onScroll, stickToBottom, jumpToLatest } = useThreadScroll({
+    chatId,
+    scrollRef,
+  });
+
   // Auto-scroll on load and when a new message arrives, but only if the user
   // hasn't scrolled up to read history. The typing row is the same height as a
   // short bubble, so it is included — otherwise the indicator would hide below
@@ -439,86 +440,19 @@ export function ChatWindow({
     if (atBottom) stickToBottom();
   }, [messages.length, typingPeople.length, stickToBottom, atBottom]);
 
-  /**
-   * Mark the thread read — but only when it is genuinely being looked at.
-   *
-   * "Open" is not the same as "read": a chat left open in a background tab, or
-   * scrolled up in history while new messages land below, has not been seen. So
-   * this requires the tab to be visible AND the view to be at the bottom, and
-   * it marks up to the newest message actually rendered rather than to
-   * wall-clock now (which would silently swallow anything that arrived between
-   * the last render and the request).
-   *
-   * `markedUpTo` keeps the request from firing on every poll: it only re-marks
-   * when a genuinely newer message has been seen.
-   */
-  const markedUpTo = useRef<string | null>(null);
+  // Read marker and channel views — see components/chat/use-thread-marks.ts.
   const markReadMutate = markRead.mutate;
-
-  useEffect(() => {
-    markedUpTo.current = null;
-  }, [chatId]);
-
-  useEffect(() => {
-    if (!chatId || !atBottom) return;
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-
-    // Newest non-optimistic message: a temp row has no server timestamp to
-    // anchor the marker to.
-    let newest: MessageRow | undefined;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (!isTempId(messages[i].id)) {
-        newest = messages[i];
-        break;
-      }
-    }
-    if (!newest) return;
-    if (markedUpTo.current && markedUpTo.current >= newest.createdAt) return;
-
-    markedUpTo.current = newest.createdAt;
-    markReadMutate({ chatId, readAt: newest.createdAt });
-  }, [chatId, atBottom, messages, markReadMutate]);
-
-  /**
-   * Channel posts additionally report a view, which is what lets the author see
-   * how many people read each broadcast. Mirrors the read-marking rule above:
-   * only while the tab is visible, and `viewedIds` stops the same posts being
-   * re-reported on every poll. Failures are ignored by the hook — a missed view
-   * is not worth interrupting the reader for.
-   */
-  const viewedIds = useRef<Set<string>>(new Set());
-  const recordViews = useRecordViews(chatId);
-  const recordViewsMutate = recordViews.mutate;
-
-  useEffect(() => {
-    // A new thread starts with nothing recorded — and this has to run before the
-    // reporting effect below for the first render of that thread.
-    viewedIds.current = new Set();
-    if (!chatId || chat?.type !== "channel") return;
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-
-    const seen = viewedIds.current;
-    const fresh = messages
-      .filter((m) => !isTempId(m.id) && !m.deletedAt && !seen.has(m.id))
-      .map((m) => m.id);
-    if (fresh.length === 0) return;
-
-    for (const id of fresh) seen.add(id);
-    recordViewsMutate(fresh.slice(0, MAX_MESSAGES_PER_PAGE));
-  }, [chatId, chat?.type, messages, recordViewsMutate]);
-
-  // Returning to the tab with the thread already at the bottom counts as
-  // reading it, so re-run the check when visibility changes.
-  const [, forceVisibilityCheck] = useState(0);
-  useEffect(() => {
-    const onVisible = () => forceVisibilityCheck((n) => n + 1);
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("focus", onVisible);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("focus", onVisible);
-    };
-  }, []);
+  const markReadStable = useCallback(
+    (input: { chatId: string; readAt: string }) => markReadMutate(input),
+    [markReadMutate]
+  );
+  useThreadMarks({
+    chatId,
+    chatType: chat?.type,
+    messages,
+    atBottom,
+    markRead: markReadStable,
+  });
 
   const toggleAttach = () => toggleAttachAt(attachBtnRef.current);
 
@@ -558,6 +492,12 @@ export function ChatWindow({
     }
   }, [loadOlder, loadingOlder, hasMoreOlder]);
 
+  // Near the top: pull the next page. The guard inside `fetchOlder` makes this
+  // idempotent, so a scroll that stays near the top costs nothing.
+  useEffect(() => {
+    if (nearTop) void fetchOlder();
+  }, [nearTop, fetchOlder]);
+
   /**
    * Restore the anchor in a layout effect rather than a rAF: this runs after
    * React has committed the prepended rows but before the browser paints, so
@@ -570,15 +510,6 @@ export function ChatWindow({
     pendingAnchor.current = null;
     el.scrollTop = el.scrollHeight - anchor.height + anchor.top;
   }, [messages]);
-
-  const onScroll = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-    setAtBottom((prev) => (prev === near ? prev : near));
-    // Start fetching a screen early so history is usually already there.
-    if (el.scrollTop < 240) void fetchOlder();
-  }, [fetchOlder]);
 
   const toggleEmoji = () => toggleEmojiAt(emojiBtnRef.current);
 
@@ -1029,6 +960,27 @@ export function ChatWindow({
     return () => onActivity("recording", false);
   }, [recording, onActivity]);
 
+  /**
+   * Copy a link to one message — no visible UI beyond the menu row.
+   *
+   * The link is the app's own deep link (`/?chat=…&m=…`), which the shell
+   * already understands and now jumps to the bubble. Sealed content is excluded
+   * by the caller, not here: a link to a message whose body the server cannot
+   * read is a link to something the recipient may not be able to open.
+   */
+  const copyMessageLink = async (message: MessageRow) => {
+    closeAllPopovers();
+    const url = new URL(window.location.origin + "/");
+    url.searchParams.set("chat", chatId);
+    url.searchParams.set("m", message.id);
+    try {
+      await navigator.clipboard.writeText(url.toString());
+      toast("Link copied", { description: "Anyone in this chat can open it." });
+    } catch {
+      toast.error("Couldn't copy the link");
+    }
+  };
+
   const copyMessage = async (message: MessageRow) => {
     closeAllPopovers();
     if (!message.content || message.deletedAt) return;
@@ -1283,7 +1235,7 @@ export function ChatWindow({
 
       {/* Bulk-selection bar, replacing the pinned banner while it is active. */}
       {selectable && (
-        <div className="flex items-center gap-2 border-b border-line/60 bg-panel/80 px-3 py-1.5 backdrop-blur-2xl sm:px-6">
+        <div className="flex items-center gap-2 border-b border-line/60 bg-panel/80 px-3 py-1.5 backdrop-blur-sm sm:px-6">
           <IconButton label={t("Cancel selection")} onClick={clearSelection}>
             <XMini />
           </IconButton>
@@ -1411,7 +1363,7 @@ export function ChatWindow({
         ) : null}
       </div>
 
-      {!atBottom && hasVisibleMessages ? <JumpToLatest onJump={() => { stickToBottom(); setAtBottom(true); }} /> : null}
+      {!atBottom && hasVisibleMessages ? <JumpToLatest onJump={jumpToLatest} /> : null}
 
       {/* Reaction picker — portal, viewport clamped (never overflows) */}
       <Popover
@@ -1449,7 +1401,7 @@ export function ChatWindow({
         width={200}
         zIndex={70}
       >
-        <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-2xl">
+        <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-sm">
           {moreMessage && (
             <MenuGroup>
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
@@ -1481,6 +1433,13 @@ export function ChatWindow({
               {!moreMsgDeleted && moreMessage.content && !moreMessage.timedSeconds && (
                 <MenuItem icon={<CopyIcon />} onClick={() => moreMessage && copyMessage(moreMessage)}>
                   <Trans text={"Copy text"} />
+                </MenuItem>
+              )}
+              {/* Timed media and secret content get no link: their body is
+                  either sealed or does not outlive the viewer. */}
+              {!moreMsgDeleted && !moreMessage.timedSeconds && !isSecret && (
+                <MenuItem icon={<LinkIcon />} onClick={() => moreMessage && copyMessageLink(moreMessage)}>
+                  <Trans text={"Copy link"} />
                 </MenuItem>
               )}
               {!moreMsgDeleted && moreMessage.content && !!moreMessage.editedAt && !moreMessage.timedSeconds && (
@@ -1539,8 +1498,8 @@ export function ChatWindow({
 
       {/* Drag-and-drop target hint */}
       {dragging && !readOnlyChannel && (
-        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-md">
-          <span className="rounded-full bg-panel/90 px-5 py-2.5 text-[14px] font-semibold text-ink shadow-modal backdrop-blur-xl">
+        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-sm">
+          <span className="rounded-full bg-panel/90 px-5 py-2.5 text-[14px] font-semibold text-ink shadow-modal backdrop-blur-sm">
             <Trans text={"Drop files to attach"} />
           </span>
         </div>
@@ -1630,7 +1589,7 @@ export function ChatWindow({
         <button
           onClick={stickToBottom}
           aria-label={t("Jump to latest message")}
-          className="abs-center-x absolute z-10 flex h-10 w-10 items-center justify-center rounded-full border border-line/60 bg-panel/90 text-mist shadow-lg backdrop-blur-xl transition-all hover:text-ink hover:shadow-xl hover:scale-105 active:scale-95"
+          className="abs-center-x absolute z-10 flex h-10 w-10 items-center justify-center rounded-full border border-line/60 bg-panel/90 text-mist shadow-lg backdrop-blur-sm transition-colors hover:text-ink hover:shadow-xl hover:scale-105 active:scale-95"
           style={{ bottom: "96px" }}
         >
           <Down />
@@ -1663,7 +1622,7 @@ export function ChatWindow({
           <ul
             role="listbox"
             aria-label={t("Mention someone")}
-            className="mb-1 overflow-hidden rounded-2xl border border-line/60 bg-pop/90 shadow-pop backdrop-blur-2xl"
+            className="mb-1 overflow-hidden rounded-2xl border border-line/60 bg-pop/90 shadow-pop backdrop-blur-sm"
           >
             {mentionSuggestions.map((m, i) => (
               <li key={m.userId}>
@@ -1694,7 +1653,7 @@ export function ChatWindow({
         }`}
       >
         {mediaProgress && (
-          <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line/60 bg-pop/90 px-3 py-2 shadow-sm backdrop-blur-xl">
+          <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line/60 bg-pop/90 px-3 py-2 shadow-sm backdrop-blur-sm">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
               <Spinner className="h-4 w-4" />
             </span>
@@ -1782,7 +1741,7 @@ export function ChatWindow({
         )}
         {!recording && pendingMode && (
           <div className="mb-1.5">
-            <div className="modal-in flex items-center gap-2 rounded-full border border-line bg-pop/95 px-3 py-1.5 shadow-lg backdrop-blur-xl">
+            <div className="modal-in flex items-center gap-2 rounded-full border border-line bg-pop/95 px-3 py-1.5 shadow-lg backdrop-blur-sm">
               <span className="relative flex h-2 w-2">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-danger" />
@@ -1855,7 +1814,7 @@ export function ChatWindow({
           />
         )}
 
-        <div className="flex items-center gap-1.5 rounded-[24px] border border-line/80 bg-panel-2/90 px-2 py-1.5 shadow-composer backdrop-blur-sm transition-all focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20 focus-within:shadow-lg">
+        <div className="flex items-center gap-1.5 rounded-[24px] border border-line/80 bg-panel-2/90 px-2 py-1.5 shadow-composer backdrop-blur-sm transition-colors focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20 focus-within:shadow-lg">
           {isSecret ? (
             <button
               type="button"

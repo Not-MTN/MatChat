@@ -454,7 +454,7 @@ function TabButton({
   return (
     <button
       onClick={onClick}
-      className={`rounded-full px-3 py-1 text-xs font-semibold transition-all ${
+      className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
         active ? "bg-accent text-white shadow-sm" : "text-mist hover:text-ink hover:bg-hover"
       }`}
     >

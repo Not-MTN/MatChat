@@ -30,7 +30,7 @@ import { setSleepTimer, useDspState } from "@/lib/audio-dsp";
  * ── WHY IT SHRANK ────────────────────────────────────────────────────────────
  * The bar used to be eleven controls in one strip: open-full, heart, share,
  * queue, seek, shuffle, prev, play/pause, next, mute and volume. On a phone it
- * wrapped onto a second row, wore a `backdrop-blur-2xl` and a blurred copy of
+ * wrapped onto a second row, wore a `backdrop-blur-sm` and a blurred copy of
  * the artwork — a floating panel the size of a message bubble that you could not
  * get rid of, because **stop was only reachable by right-clicking play/pause**.
  *

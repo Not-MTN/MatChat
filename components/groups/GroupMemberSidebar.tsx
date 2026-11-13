@@ -88,7 +88,7 @@ export function GroupMemberSidebar({
   return (
     <>
       <aside
-        className="flex h-full w-64 shrink-0 flex-col border-s border-line bg-panel/80 backdrop-blur-xl"
+        className="flex h-full w-64 shrink-0 flex-col border-s border-line bg-panel/80 backdrop-blur-sm"
         aria-label={t("Group Members")}
         data-group-member-sidebar=""
       >

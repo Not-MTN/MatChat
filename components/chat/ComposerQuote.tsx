@@ -25,7 +25,7 @@ export function ComposerQuote({
   onCancel: () => void;
 }) {
   return (
-    <div className="mb-1.5 flex items-center gap-2 rounded-2xl border border-line/60 bg-pop/90 px-3 py-2 text-start shadow-sm backdrop-blur-xl">
+    <div className="mb-1.5 flex items-center gap-2 rounded-2xl border border-line/60 bg-pop/90 px-3 py-2 text-start shadow-sm backdrop-blur-sm">
       <span className="h-8 w-1 rounded-full bg-accent" />
       <span className="min-w-0 flex-1">
         <span className="block text-xs font-semibold text-accent">{label}</span>

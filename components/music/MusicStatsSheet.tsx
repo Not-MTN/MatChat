@@ -274,7 +274,7 @@ export function MusicStatsSheet({
                     <div
                       key={hr}
                       title={`${String(hr).padStart(2, "0")}:00 — ${count} plays`}
-                      className="flex-1 rounded-t bg-accent/75 transition-all hover:bg-accent"
+                      className="flex-1 rounded-t bg-accent/75 transition-colors hover:bg-accent"
                       style={{ height: `${pct}%`, opacity: count > 0 ? 1 : 0.2 }}
                     />
                   );

@@ -243,7 +243,7 @@ export function DiscordBanner({
             onToggleAnthemMute();
           }}
           title={anthemMuted ? "Unmute anthem preview" : "Mute anthem preview"}
-          className="absolute start-2.5 top-2.5 z-20 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-1 text-[10px] font-semibold text-white/90 backdrop-blur-md transition hover:bg-black/75"
+          className="absolute start-2.5 top-2.5 z-20 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-1 text-[10px] font-semibold text-white/90 backdrop-blur-sm transition hover:bg-black/75"
         >
           {anthemMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3 text-emerald-400" />}
           <span>{anthemPreviewActive && !anthemMuted ? "Anthem playing" : "Anthem"}</span>
@@ -296,8 +296,8 @@ export function DiscordThoughtBubble({
       : bubbleStyle === "speech"
         ? "rounded-2xl rounded-bl-xs border shadow-md"
         : bubbleStyle === "glass"
-          ? "rounded-2xl border backdrop-blur-xl shadow-lg"
-          : "rounded-2xl border shadow-md backdrop-blur-md";
+          ? "rounded-2xl border backdrop-blur-sm shadow-lg"
+          : "rounded-2xl border shadow-md backdrop-blur-sm";
 
   return (
     <div className="relative inline-flex max-w-full items-center" data-discord-thought-bubble="">

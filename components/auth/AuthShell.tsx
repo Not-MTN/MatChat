@@ -42,7 +42,7 @@ export function AuthShell({
 
         {/* Form card */}
         <div
-          className="fade-up mt-9 rounded-3xl border border-line bg-panel/85 p-6 shadow-modal backdrop-blur-xl sm:p-8"
+          className="fade-up mt-9 rounded-3xl border border-line bg-panel/85 p-6 shadow-modal backdrop-blur-sm sm:p-8"
           style={{ animationDelay: "180ms" }}
         >
           {children}

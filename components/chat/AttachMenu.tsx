@@ -78,7 +78,7 @@ export function AttachMenu({
           composer on every keystroke, and a closed Popover discards its
           children anyway. */}
       {open && anchor && (
-        <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-2xl">
+        <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-sm">
           <MenuGroup>
             <MenuItem icon={<PhotoIcon />} onClick={run(onPhoto)}>
               <PersianText text={"Photo or video"} />

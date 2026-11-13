@@ -66,7 +66,7 @@ export function ReadByPanel({
         role="dialog"
         aria-modal="true"
         aria-label={translateStaticLabel("Who has seen this message")}
-        className="mc-modal mx-auto my-auto w-full max-w-sm overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-xl"
+        className="mc-modal mx-auto my-auto w-full max-w-sm overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-sm"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="p-4">

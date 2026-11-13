@@ -140,7 +140,7 @@ export function IncomingCallBanner({
   return (
     <div
       data-incoming-call=""
-      className="fixed inset-x-3 top-3 z-[90] mx-auto flex max-w-md items-center justify-between gap-2.5 rounded-2xl border border-emerald-400/40 bg-panel/95 px-3.5 py-2.5 shadow-2xl backdrop-blur-2xl sm:inset-x-auto sm:end-5 sm:top-4 sm:w-[380px]"
+      className="fixed inset-x-3 top-3 z-[90] mx-auto flex max-w-md items-center justify-between gap-2.5 rounded-2xl border border-emerald-400/40 bg-panel/95 px-3.5 py-2.5 shadow-2xl backdrop-blur-sm sm:inset-x-auto sm:end-5 sm:top-4 sm:w-[380px]"
     >
       <div className="flex min-w-0 items-center gap-2.5">
         <div className="relative shrink-0">
@@ -368,7 +368,7 @@ export function GroupVoiceLounge({
 
   return (
     <div
-      className="relative border-b border-line bg-panel-2/95 px-2.5 py-2 backdrop-blur-xl sm:px-3.5 sm:py-3"
+      className="relative border-b border-line bg-panel-2/95 px-2.5 py-2 backdrop-blur-sm sm:px-3.5 sm:py-3"
       data-voice-lounge=""
     >
       {/* Floating Spatial Reactions */}

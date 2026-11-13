@@ -272,7 +272,7 @@ function HomePage({
     <div className="space-y-3">
       <button
         onClick={onOpenEditProfile}
-        className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-3 py-3 text-start transition-all hover:bg-hover hover:shadow-sm"
+        className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-3 py-3 text-start transition-colors hover:bg-hover hover:shadow-sm"
       >
         <Avatar
           label={me ? userLabel(me) : "me"}
@@ -490,7 +490,7 @@ function AccountForm({
           <button
             onClick={saveProfile}
             disabled={update.isPending}
-            className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-2.5 text-sm font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
+            className="w-full rounded-xl bg-gradient-to-r from-accent to-accent-strong py-2.5 text-sm font-semibold text-white shadow-md transition-colors hover:shadow-lg disabled:opacity-50"
           >
             {update.isPending ? localizedUi("Saving…") : localizedUi("Save profile")}
           </button>
@@ -1505,7 +1505,7 @@ function DevicesPage() {
 function NavRow({ label, hint, onClick }: { label: string; hint: string; onClick: () => void }) {
   const t = useT();
   return (
-    <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-4 py-3 text-start transition-all hover:bg-hover hover:shadow-sm">
+    <button onClick={onClick} className="flex w-full items-center gap-3 rounded-2xl border border-line/60 bg-panel-2/80 px-4 py-3 text-start transition-colors hover:bg-hover hover:shadow-sm">
       <span className="min-w-0 flex-1">
         <span className="block text-[15px] font-medium text-ink">{t(label)}</span>
         <span className="block text-xs text-fog">{t(hint)}</span>
@@ -1670,7 +1670,7 @@ function NotificationsPage() {
               }`}
             >
               <span
-                className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
+                className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-colors ${
                   subscribed ? "start-[22px]" : "start-0.5"
                 }`}
               />
@@ -1707,7 +1707,7 @@ function ToggleRow({
         aria-label={t(title)}
         className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-pressed"}`}
       >
-        <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? "start-[22px]" : "start-0.5"}`} />
+        <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-colors ${checked ? "start-[22px]" : "start-0.5"}`} />
       </button>
     </div>
   );

@@ -1576,7 +1576,7 @@ function GroupTray({
 }) {
   return (
     <div
-      className={`flex items-center gap-1 rounded-full px-2 py-1 transition-all ${
+      className={`flex items-center gap-1 rounded-full px-2 py-1 transition-colors ${
         active ? "bg-white/10 ring-1 ring-white/25" : "bg-white/[0.03]"
       }`}
       title={label}
@@ -1594,7 +1594,7 @@ function MiniBall({ id, sunk, active }: { id: number; sunk: boolean; active: boo
   return (
     <span
       aria-hidden
-      className="inline-block rounded-full transition-all duration-300"
+      className="inline-block rounded-full transition-colors duration-300"
       style={{
         width: 15,
         height: 15,

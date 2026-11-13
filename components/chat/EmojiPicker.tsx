@@ -1,6 +1,6 @@
 "use client";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState , useDeferredValue } from "react";
 import { EMOJI_CATEGORIES, searchEmojis } from "@/lib/emoji-data";
 import { clearRecent, mergeQuickReactions, recordRecent, useRecent, type RecentKind } from "@/lib/recent-picks";
 import { GifPanel, StickerPanel, type GifPick, type StickerPick } from "./StickerGifPanels";
@@ -87,7 +87,7 @@ const EmojiSection = React.memo(function EmojiSection({
       className="mb-2.5 last:mb-0"
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 240px" }}
     >
-      <h3 className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10.5px] font-bold uppercase tracking-wider text-fog backdrop-blur-md">
+      <h3 className="sticky -top-1.5 z-[1] mb-1 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10.5px] font-bold uppercase tracking-wider text-fog backdrop-blur-sm">
         <span>{name}</span>
         {onClear && (
           <button
@@ -170,8 +170,19 @@ export function EmojiPickerPanel({
     [onPick, onPickSuper, recentKind, superMode]
   );
 
-  const searching = query.trim().length > 0;
-  const results = useMemo(() => (searching ? searchTerms(query) : []), [query, searching]);
+  /*
+   * The picker has one expensive consumer — search over the whole emoji table —
+   * and it runs on every keystroke. Deferring the value the SEARCH sees lets the
+   * input paint immediately and React drop intermediate queries when it is
+   * behind, which on a mid-range phone is the difference between typing and
+   * waiting. The input itself still renders `query`, so nothing lags visibly.
+   */
+  const deferredQuery = useDeferredValue(query);
+  const searching = deferredQuery.trim().length > 0;
+  const results = useMemo(
+    () => (searching ? searchTerms(deferredQuery) : []),
+    [deferredQuery, searching]
+  );
 
   const baseSections = useMemo(
     () => EMOJI_CATEGORIES.map((cat) => ({ id: cat.id, name: cat.name, emojis: uniqueEmojis(cat.emojis) })),
@@ -261,7 +272,7 @@ export function EmojiPickerPanel({
   }, []);
 
   return (
-    <div className="w-full select-none overflow-hidden rounded-2xl border border-line/70 bg-pop/96 shadow-pop backdrop-blur-2xl">
+    <div className="w-full select-none overflow-hidden rounded-2xl border border-line/70 bg-pop/96 shadow-pop backdrop-blur-sm">
       {/* Segmented Glass Top Switcher: Emoji · Stickers · GIFs */}
       {hasTabs && (
         <div
@@ -280,7 +291,7 @@ export function EmojiPickerPanel({
                   role="tab"
                   aria-selected={isSelected}
                   onClick={() => switchTab(t)}
-                  className={`relative flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-[12px] font-bold transition-all ${
+                  className={`relative flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-[12px] font-bold transition-colors ${
                     isSelected
                       ? "bg-panel text-ink shadow-sm ring-1 ring-line/60"
                       : "text-fog hover:bg-hover-2/60 hover:text-ink"

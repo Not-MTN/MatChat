@@ -137,7 +137,7 @@ export function GameLibraryHub({
             type="button"
             onClick={onBack}
             aria-label={translateStaticLabel("Back")}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5 text-white/70 transition-all hover:bg-white/10 hover:text-white active:scale-95"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/5 text-white/70 transition-colors hover:bg-white/10 hover:text-white active:scale-95"
           >
             <ArrowBack />
           </button>
@@ -225,7 +225,7 @@ export function GameLibraryHub({
                       key={kind}
                       type="button"
                       onClick={() => setNewGameKind(kind)}
-                      className="card-sheen group relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-white/[0.06] to-white/[0.02] p-4 text-start transition-all hover:-translate-y-0.5 hover:border-white/20 hover:from-white/[0.1]"
+                      className="card-sheen group relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-white/[0.06] to-white/[0.02] p-4 text-start transition-colors hover:-translate-y-0.5 hover:border-white/20 hover:from-white/[0.1]"
                       style={{ ["--sheen-delay" as string]: `${kindIdx * 640}ms` }}
                     >
                       <div
@@ -451,7 +451,7 @@ function Row({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
     <button
       type="button"
       onClick={onOpen}
-      className="group flex w-full items-center gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2.5 text-start transition-all hover:-translate-y-0.5 hover:border-white/15 hover:bg-white/[0.07]"
+      className="group flex w-full items-center gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2.5 text-start transition-colors hover:-translate-y-0.5 hover:border-white/15 hover:bg-white/[0.07]"
     >
       <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/40 text-[22px] shadow-inner">
         {kindIcon(game.kind)}
@@ -478,7 +478,7 @@ function HotRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
     <button
       type="button"
       onClick={onOpen}
-      className="hot-sweep group relative flex w-full items-center gap-3 overflow-hidden rounded-xl border border-emerald-400/30 bg-gradient-to-r from-emerald-500/15 via-emerald-400/5 to-transparent px-3 py-3 text-start transition-all hover:-translate-y-0.5 hover:border-emerald-400/60"
+      className="hot-sweep group relative flex w-full items-center gap-3 overflow-hidden rounded-xl border border-emerald-400/30 bg-gradient-to-r from-emerald-500/15 via-emerald-400/5 to-transparent px-3 py-3 text-start transition-colors hover:-translate-y-0.5 hover:border-emerald-400/60"
     >
       <span
         aria-hidden

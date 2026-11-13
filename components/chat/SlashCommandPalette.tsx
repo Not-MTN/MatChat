@@ -139,7 +139,7 @@ export function SlashCommandPalette({
 
   return (
     <div
-      className="mb-2 overflow-hidden rounded-2xl border border-line bg-panel/95 p-1.5 shadow-xl backdrop-blur-xl"
+      className="mb-2 overflow-hidden rounded-2xl border border-line bg-panel/95 p-1.5 shadow-xl backdrop-blur-sm"
       role="listbox"
       aria-label={t("Slash commands")}
       data-slash-commands=""

@@ -24,7 +24,7 @@ export function DraftAttachmentChips({
       {attachments.map((a, i) => (
         <div
           key={`${a.key || a.url}-${i}`}
-          className="modal-in flex items-center gap-1.5 rounded-full border border-line bg-pop/95 py-1 ps-1 pe-1 shadow-sm backdrop-blur-xl"
+          className="modal-in flex items-center gap-1.5 rounded-full border border-line bg-pop/95 py-1 ps-1 pe-1 shadow-sm backdrop-blur-sm"
         >
           {a.type === "photo" || a.type === "video" || a.type === "gif" ? (
             // eslint-disable-next-line @next/next/no-img-element

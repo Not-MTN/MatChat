@@ -320,7 +320,7 @@ export function ChatCollabBar({
   return (
     <>
       <div
-        className="flex items-center gap-1.5 overflow-x-auto border-b border-line/50 bg-panel/60 px-3 py-1 backdrop-blur-lg [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="flex items-center gap-1.5 overflow-x-auto border-b border-line/50 bg-panel/60 px-3 py-1 backdrop-blur-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         data-chat-collab-bar=""
       >
         <button

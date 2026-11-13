@@ -395,7 +395,7 @@ export function StoriesBar({
                   className="max-h-48 rounded-2xl object-contain sm:max-h-56" loading="lazy" decoding="async" />
               )}
               {kind === "music" && pickedTrack && (
-                <div className="flex items-center gap-3 rounded-2xl bg-black/45 p-3 text-start backdrop-blur-md">
+                <div className="flex items-center gap-3 rounded-2xl bg-black/45 p-3 text-start backdrop-blur-sm">
                   <Artwork track={pickedTrack} size={50} />
                   <div className="min-w-0">
                     <div className="truncate text-sm font-bold text-white">
@@ -669,7 +669,7 @@ export function StoriesBar({
                   className="max-h-56 rounded-2xl object-contain shadow-xl sm:max-h-64" loading="lazy" decoding="async" />
               )}
               {activeStory.musicTrack && (
-                <div className="flex max-w-full items-center gap-3 rounded-2xl bg-black/50 p-3 text-start backdrop-blur-md">
+                <div className="flex max-w-full items-center gap-3 rounded-2xl bg-black/50 p-3 text-start backdrop-blur-sm">
                   <Artwork track={activeStory.musicTrack} size={48} />
                   <div className="min-w-0">
                     <div className="truncate text-sm font-bold text-white">
@@ -699,7 +699,7 @@ export function StoriesBar({
                   ← {t("Prev")}
                 </button>
                 {activeStory.userId !== currentUserId && (
-                  <div className="flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 backdrop-blur-md">
+                  <div className="flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 backdrop-blur-sm">
                     {STORY_REACTIONS.map((em) => (
                       <button
                         key={em}
@@ -724,7 +724,7 @@ export function StoriesBar({
               </div>
 
               {activeStory.userId !== currentUserId && (
-                <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1.5 backdrop-blur-md">
+                <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1.5 backdrop-blur-sm">
                   <input
                     value={replyDraft}
                     onChange={(e) => setReplyDraft(e.target.value.slice(0, 240))}

@@ -98,7 +98,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
         aria-modal="true"
         aria-label={translateStaticLabel("Play queue")}
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[86dvh] w-full max-w-lg flex-col rounded-t-3xl border border-line/60 bg-panel/95 pb-[env(safe-area-inset-bottom)] shadow-modal backdrop-blur-2xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(600px,86vh)] sm:-translate-y-1/2 sm:rounded-3xl"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[86dvh] w-full max-w-lg flex-col rounded-t-3xl border border-line/60 bg-panel/95 pb-[env(safe-area-inset-bottom)] shadow-modal backdrop-blur-sm sm:bottom-auto sm:top-1/2 sm:max-h-[min(600px,86vh)] sm:-translate-y-1/2 sm:rounded-3xl"
       >
         {/* Header + Smart Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/60 px-4 py-3">
@@ -257,7 +257,7 @@ function QueueRow({
 }) {
   return (
     <li
-      className={`flex items-center gap-2 rounded-xl px-2 py-1.5 transition-all ${
+      className={`flex items-center gap-2 rounded-xl px-2 py-1.5 transition-colors ${
         active ? "bg-accent/[0.08] now-playing-ring" : "hover:bg-hover"
       }`}
     >

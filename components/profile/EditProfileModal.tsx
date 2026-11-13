@@ -2015,7 +2015,7 @@ function Editor({
             type="button"
             onClick={save}
             disabled={saving || !hasChanges}
-            className="rounded-xl bg-gradient-to-r from-accent to-accent-strong px-5 py-2.5 text-[13px] font-semibold text-white shadow-md transition-all hover:shadow-lg active:scale-[0.99] disabled:opacity-55"
+            className="rounded-xl bg-gradient-to-r from-accent to-accent-strong px-5 py-2.5 text-[13px] font-semibold text-white shadow-md transition-colors hover:shadow-lg active:scale-[0.99] disabled:opacity-55"
           >
             {saving
               ? localizedUi("Saving…")
@@ -2179,7 +2179,7 @@ function SectionPill({
     <button
       type="button"
       onClick={onClick}
-      className={`rounded-lg py-2 text-xs font-semibold transition-all ${
+      className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
         active
           ? "bg-panel text-ink shadow-sm"
           : "text-mist hover:text-ink"

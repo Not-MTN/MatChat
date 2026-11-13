@@ -165,21 +165,26 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-/* Nice, thin, subtle scrollbars */
+/* Thin, subtle scrollbars — and theme-aware.
+   These were hardcoded teal, which is not the accent: it is one particular
+   green. Every panel, sheet and pane inherited it, so a day-mode white card
+   wore a green bar and a themed accent left its scrollbar behind. The bar now
+   follows `--color-accent` through color-mix, so it matches whatever accent the
+   chat or app is wearing, in either theme, without a second set of rules. */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(16, 185, 129, 0.25) transparent;
+  scrollbar-color: color-mix(in srgb, var(--color-accent) 32%, transparent) transparent;
 }
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 *::-webkit-scrollbar-thumb {
-  background: rgba(16, 185, 129, 0.22);
+  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
   border-radius: 8px;
 }
 *::-webkit-scrollbar-thumb:hover {
-  background: rgba(16, 185, 129, 0.38);
+  background: color-mix(in srgb, var(--color-accent) 48%, transparent);
 }
 *::-webkit-scrollbar-track {
   background: transparent;
@@ -324,20 +329,6 @@ body.day-mode {
   color-scheme: light;
 }
 
-/* Day-mode chrome: brand-neutral scrollbars, text selection and input focus so
-   the last traces of the dark theme's teal don't leak into the blue UI. */
-html.day *,
-body.day-mode * {
-  scrollbar-color: rgba(90, 90, 90, 0.3) transparent;
-}
-html.day *::-webkit-scrollbar-thumb,
-body.day-mode *::-webkit-scrollbar-thumb {
-  background: rgba(90, 90, 90, 0.28);
-}
-html.day *::-webkit-scrollbar-thumb:hover,
-body.day-mode *::-webkit-scrollbar-thumb:hover {
-  background: rgba(90, 90, 90, 0.45);
-}
 html.day ::selection,
 body.day-mode ::selection {
   background: rgba(51, 144, 236, 0.3);
@@ -672,6 +663,24 @@ body.day-mode .media-ring {
 /* Drop-in fade for messages */
 .message-enter {
   animation: messageSlideIn var(--mc-dur-fast) var(--mc-ease-out);
+  /*
+   * content-visibility lets the browser skip layout and paint for rows that are
+   * scrolled out of the thread — the thread is the one list in the app that is
+   * genuinely long, and every row currently costs a layout even when it is
+   * 3,000 px above the fold. `contain-intrinsic-size` gives the skipped rows an
+   * estimated height so the scrollbar does not jump as they are realised; the
+   * value is the common one-line bubble plus its gap, which is what the vast
+   * majority of rows are.
+   *
+   * Not on: the day pill and the typing row, which are position-bearing.
+   */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+/* A bubble that carries media or a long caption is taller than the estimate;
+   without this the scrollbar would imply every row is one line. */
+.message-enter:has(img, video, audio, pre, [data-code-block]) {
+  contain-intrinsic-size: auto 260px;
 }
 @keyframes messageSlideIn {
   from {
@@ -5147,11 +5156,6 @@ body .music-root .now-playing-ring {
 :where(button, a, [role="button"], [tabindex]:not([tabindex="-1"])):focus-visible {
   outline: 2px solid color-mix(in srgb, var(--color-accent) 75%, transparent);
   outline-offset: 2px;
-}
-
-/* Day-mode scrollbars: the thumb colour is themed, not hardcoded teal. */
-html.day *::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--color-accent) 28%, transparent);
 }
 
 /* ── MatChat Estates – the living city edition ────────────────────────────

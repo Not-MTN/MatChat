@@ -71,7 +71,7 @@ export function AlbumSheet({
     <div className="music-root music-surface-bg flex h-full min-h-0 flex-1 flex-col" data-album-sheet="">
       <header
         ref={topbarRef}
-        className="flex shrink-0 items-center gap-2 border-b border-line/60 bg-panel/70 px-3 py-2.5 backdrop-blur-2xl"
+        className="flex shrink-0 items-center gap-2 border-b border-line/60 bg-panel/70 px-3 py-2.5 backdrop-blur-sm"
       >
         <button
           type="button"
@@ -127,7 +127,7 @@ export function AlbumSheet({
                 }}
                 onPointerDown={() => unlockAudio()}
                 data-play-album=""
-                className="mt-3 flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-accent to-accent-strong px-5 text-[13px] font-bold text-white shadow-lg transition-all hover:scale-105 hover:shadow-xl active:scale-95 sm:min-h-0 sm:py-2"
+                className="mt-3 flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-accent to-accent-strong px-5 text-[13px] font-bold text-white shadow-lg transition-colors hover:scale-105 hover:shadow-xl active:scale-95 sm:min-h-0 sm:py-2"
               >
                 {shelfPlaying ? (
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>

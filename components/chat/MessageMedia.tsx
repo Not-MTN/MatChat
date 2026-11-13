@@ -327,7 +327,7 @@ function ConcealedVeil() {
   return (
     <div
       data-timed-concealed=""
-      className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-canvas/80 backdrop-blur-xl"
+      className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-canvas/80 backdrop-blur-sm"
     >
       <span className="flex items-center gap-1.5 rounded-full bg-panel/90 px-3 py-1.5 text-[10px] font-semibold text-mist ring-1 ring-line">
         <ShieldGlyph />
@@ -525,7 +525,7 @@ function PhotoBubble({
             data-spoiler-veil=""
             className="absolute inset-0 flex items-center justify-center bg-black/35"
           >
-            <span className="rounded-full border border-white/25 bg-black/70 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-white shadow backdrop-blur-md">
+            <span className="rounded-full border border-white/25 bg-black/70 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-white shadow backdrop-blur-sm">
               SPOILER · Tap to reveal
             </span>
           </span>

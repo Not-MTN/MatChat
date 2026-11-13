@@ -296,14 +296,14 @@ export function FullPlayerSheet({
 
   return (
     <div className="music-root fixed inset-0 z-[60]" data-full-player="" role="presentation">
-      <div className="mc-backdrop fade-in absolute inset-0 bg-black/65 backdrop-blur-md" onClick={onClose} />
+      <div className="mc-backdrop fade-in absolute inset-0 bg-black/65 backdrop-blur-sm" onClick={onClose} />
 
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("Now playing")}
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] w-full max-w-[448px] flex-col overflow-hidden rounded-t-[32px] border border-white/12 bg-[#0d1017]/95 shadow-[0_32px_90px_rgba(0,0,0,0.75)] backdrop-blur-2xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(790px,91dvh)] sm:-translate-y-1/2 sm:rounded-[32px]"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] w-full max-w-[448px] flex-col overflow-hidden rounded-t-[32px] border border-white/12 bg-[#0d1017]/95 shadow-[0_32px_90px_rgba(0,0,0,0.75)] backdrop-blur-sm sm:bottom-auto sm:top-1/2 sm:max-h-[min(790px,91dvh)] sm:-translate-y-1/2 sm:rounded-[32px]"
         style={{ animation: "playerSheetIn 0.28s cubic-bezier(0.22,1,0.36,1)" }}
       >
         {/* Atmospheric Multi-Layer Album Mesh Backdrop */}
@@ -431,7 +431,7 @@ export function FullPlayerSheet({
                 type="button"
                 onClick={() => setMotionCover((v) => !v)}
                 title={motionCover ? "Switch to album cover" : "Switch to spinning vinyl"}
-                className="mc-press absolute end-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white/90 backdrop-blur-md transition hover:bg-black/80"
+                className="mc-press absolute end-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white/90 backdrop-blur-sm transition hover:bg-black/80"
               >
                 {motionCover ? <VinylDiscIcon size={12} className="text-accent" /> : <StaticArtworkIcon size={12} />}
                 <span>{motionCover ? "Vinyl" : "Cover"}</span>
@@ -571,7 +571,7 @@ export function FullPlayerSheet({
                 else void resume();
               }}
               aria-label={t(playing ? "Pause" : "Play")}
-              className={`flex h-[68px] w-[68px] items-center justify-center rounded-full bg-gradient-to-br from-accent via-emerald-500 to-accent-strong text-white ring-1 ring-white/25 transition-all duration-200 hover:scale-105 active:scale-95 touch-manipulation ${
+              className={`flex h-[68px] w-[68px] items-center justify-center rounded-full bg-gradient-to-br from-accent via-emerald-500 to-accent-strong text-white ring-1 ring-white/25 transition-colors duration-200 hover:scale-105 active:scale-95 touch-manipulation ${
                 playing ? "shadow-[0_10px_32px_rgba(16,185,129,0.48)]" : "shadow-xl"
               }`}
             >
@@ -745,7 +745,7 @@ export function FullPlayerSheet({
 
           {/* Clean Bento More Actions Drawer (Replaces the old 14-button pill soup) */}
           {moreOpen && (
-            <div className="mt-3 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3 backdrop-blur-md">
+            <div className="mt-3 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3 backdrop-blur-sm">
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-fog">
                   {t("Track & Studio Actions")}

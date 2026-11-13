@@ -35,7 +35,7 @@ export function MusicPicker({
 
   return (
     <div
-      className="flex max-h-[min(420px,70vh)] w-[min(360px,92vw)] flex-col overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-xl"
+      className="flex max-h-[min(420px,70vh)] w-[min(360px,92vw)] flex-col overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-sm"
       data-music-picker=""
       role="dialog"
       aria-label={translateStaticLabel("Search music to share")}

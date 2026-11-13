@@ -6,7 +6,7 @@ import React, { useState } from "react";
 import { toast } from "sonner";
 import { useAdminReportDetail, useAdminReports, useMe, useResolveReport, useReportAccountAction } from "@/lib/chat-queries";
 
-/** Queue and single-target preview, inside the existing Security modal. */
+/** Staff-only report queue and single-target preview. */
 export function ModerationSection() {
   const localizedUi = useUiText();
   const { data: me } = useMe();
@@ -17,17 +17,18 @@ export function ModerationSection() {
   const [offset, setOffset] = useState(0);
   const [reason, setReason] = useState("");
   const [confirm, setConfirm] = useState<"suspend" | "reinstate" | null>(null);
-  const queue = useAdminReports(allowed && open, status, offset);
+  const queue = useAdminReports(allowed, status, offset);
   const detail = useAdminReportDetail(allowed && open ? id : null);
   const resolve = useResolveReport();
   const accountAction = useReportAccountAction();
   if (!allowed) return null;
   return (
-    <section className="mb-5">
+    <section className="mb-5" data-moderation-queue="">
       <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><PersianText text={"Moderation"} /></h3>
       <div className="space-y-3 rounded-2xl border border-line bg-panel-2 p-4">
         <button type="button" className="text-sm font-semibold text-accent" onClick={() => { setOpen(!open); setId(null); }}>
           {open ? localizedUi("Close report queue") : localizedUi("Open report queue")}
+          {queue.data && <span className="ms-2 rounded-full bg-accent px-2 py-0.5 text-xs text-white" aria-label={`${queue.data.openCount} ${localizedUi("open reports")}`}>{queue.data.openCount}</span>}
         </button>
         {open && <>
           <p className="text-xs text-mist"><PersianText text={"Reports show only the item reported. Suspension signs the account out and prevents access until reinstated. Owners are protected; admins cannot suspend other admins."} /></p>

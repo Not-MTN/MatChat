@@ -19,7 +19,6 @@ import type { ActiveSession } from "@/lib/chat-format";
 import { Modal } from "@/components/ui/Modal";
 import { SecretKeyBackupSection } from "./SecretKeyBackupSection";
 import { RecoveryBotsSection } from "./RecoveryBotsSection";
-import { ModerationSection } from "./ModerationSection";
 import { useRecoveryCodes, useRegenerateRecoveryCodes } from "@/lib/chat-queries";
 
 /**
@@ -53,7 +52,6 @@ export function SecurityModal({ open, onClose }: { open: boolean; onClose: () =>
           <SecretKeyBackupSection />
           <ActiveSessionsSection />
           <LoginHistorySection />
-          <ModerationSection />
           <DeleteAccountSection />
         </div>
       </div>

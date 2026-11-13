@@ -18949,6 +18949,19 @@ async function main() {
     );
   }
 
+  section("63z. Moderation lives with staff");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const panel = fs.readFileSync(join(root, "components/admin/StaffPanel.tsx"), "utf8");
+    const security = fs.readFileSync(join(root, "components/settings/SecurityModal.tsx"), "utf8");
+    const queue = fs.readFileSync(join(root, "components/settings/ModerationSection.tsx"), "utf8");
+    check(panel.includes("<ModerationSection />"), "staff panel contains the moderation queue");
+    check(!security.includes("<ModerationSection"), "personal security settings no longer contain the queue");
+    check(queue.includes("queue.data.openCount") && queue.includes("aria-label"), "the queue displays an accessible open-report count");
+    check(queue.includes("useAdminReports(allowed,") && queue.includes('me?.role === "admin"'), "the count is fetched only for eligible staff");
+  }
+
   // ══ 5.10 + 5.11 · A COUNTER AND A DASHBOARD ═════════════════════════════════
   section("63y. Counters that never leave the browser, and a health page staff can read");
   {

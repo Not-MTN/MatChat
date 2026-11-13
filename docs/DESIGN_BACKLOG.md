@@ -244,7 +244,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 5.9 | Keyboard shortcuts — ⌘K, ⌘F, `j/k` + Enter over the visible list, Esc, Shift+F10, and a `?` sheet listing exactly what works (done, wave 4) | **done** |
 | 5.10 | **No in-app analytics of any kind** — a local, privacy-first tally (`lib/usage-stats.ts`): a closed vocabulary of event keys in one localStorage key, no ids and no request, shown and clearable in Settings. Server-side counts already live in `lib/log` counters | **done** |
 | 5.11 | Staff health section shows per-instance streams and operational failures, cleanup lag and blob usage; HTTP error rate remains unavailable until request/response counters are instrumented | **partial** |
-| 5.12 | Move the moderation queue out of Settings → Privacy → Password & sessions → Moderation into the staff panel, with a badge | AI |
+| 5.12 | Moderation queue moved to the staff panel with an open-report count badge; server-side role checks remain in place | **done** |
 | 5.13 | Feature flags, DB-backed, with a staff toggle screen | **done** |
 | 5.14 | `?` help sheet — built as `ShortcutsSheet` (it lists keys, and says what deliberately has no key); the inline-copy consolidation is still open | **partial** |
 

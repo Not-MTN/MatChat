@@ -27,6 +27,7 @@ import {
 } from "@/lib/platform-roles";
 import { VerifiedTick } from "@/components/ui/VerifiedTick";
 import { OpsSection } from "@/components/admin/OpsSection";
+import { ModerationSection } from "@/components/settings/ModerationSection";
 import { useOverlayBack } from "@/components/use-back-navigation";
 import { useEscapeClose } from "@/components/use-escape-close";
 
@@ -243,6 +244,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
 
           {/* 5.11 — the deployment's own health, for the rung that can act on it. */}
           <OpsSection open={open && canRead} />
+          <ModerationSection />
 
           {/*
             5.13 — the flags. Above the ladder and below the roster because it is

@@ -938,6 +938,26 @@ export function ChatWindow({
     },
   });
 
+  // An external file may enter anywhere in the window, not only over the chat
+  // pane. Dialogs own their own drops; handled pane events are not repeated.
+  useEffect(() => {
+    const fileDrag = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+    const blocked = () => !!document.querySelector('[role="dialog"][aria-modal="true"]');
+    const over = (e: DragEvent) => {
+      if (e.defaultPrevented || !fileDrag(e) || blocked()) return;
+      e.preventDefault();
+      if (!readOnlyChannel) setDragging(true);
+    };
+    const drop = (e: DragEvent) => {
+      if (e.defaultPrevented || !fileDrag(e) || blocked()) return;
+      e.preventDefault(); setDragging(false);
+      if (!readOnlyChannel && e.dataTransfer?.files.length) void stageFiles(Array.from(e.dataTransfer.files));
+    };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) setDragging(false); };
+    window.addEventListener("dragover", over); window.addEventListener("drop", drop); window.addEventListener("dragleave", leave);
+    return () => { window.removeEventListener("dragover", over); window.removeEventListener("drop", drop); window.removeEventListener("dragleave", leave); };
+  }, [readOnlyChannel, stageFiles]);
+
   // The press-and-hold recording gesture and its engine (voice ⇄ video
   // messages). Everything pointer-related lives in the hook; this window only
   // supplies what a capture needs (mic preference, popover teardown, composer
@@ -1556,7 +1576,7 @@ export function ChatWindow({
 
       {/* Drag-and-drop target hint */}
       {dragging && !readOnlyChannel && (
-        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-sm">
+        <div data-file-drop-overlay="" className="pointer-events-none fixed inset-3 z-[55] flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-sm">
           <span className="rounded-full bg-panel/90 px-5 py-2.5 text-[14px] font-semibold text-ink shadow-modal backdrop-blur-sm">
             <Trans text={"Drop files to attach"} />
           </span>

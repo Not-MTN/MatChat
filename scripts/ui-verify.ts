@@ -18968,6 +18968,15 @@ async function main() {
     );
   }
 
+  section("63zl. Window-wide file drop");
+  {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/chat/ChatWindow.tsx"), "utf8");
+    check(src.includes('data-file-drop-overlay=""') && src.includes("fixed inset-3"), "the file-drop overlay covers the window");
+    check(src.includes('window.addEventListener("dragover", over)') && src.includes("e.defaultPrevented"), "window drops do not duplicate events already handled by the chat pane");
+    check(src.includes('[role="dialog"][aria-modal="true"]'), "open modal dialogs retain their own file-drop behavior");
+  }
+
   section("63zk. One chat row, two measured densities");
   {
     const fs = await import("node:fs");

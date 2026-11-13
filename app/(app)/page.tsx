@@ -75,6 +75,7 @@ import { usePrefs } from "@/components/providers";
 import { DEFAULT_CHAT_PREFS, type ChatPrefs } from "@/lib/app-prefs";
 import { chatListClass } from "@/components/pane-layout";
 import { SidebarResizeHandle, useSidebarWidth } from "@/components/chat/SidebarResizeHandle";
+import { useSurfaceThemeColor } from "@/components/use-surface-theme-color";
 import {
   useMessageNotifications,
   useUnreadBadge,
@@ -441,6 +442,7 @@ export default function ChatApp() {
    * lay themselves out as the full-bleed surfaces they are.
    */
   const immersivePane = musicOpen || gamesOpen;
+  useSurfaceThemeColor(immersivePane);
 
   /**
    * Give that main pane a real history entry, so a phone's back button closes

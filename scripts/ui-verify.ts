@@ -19005,6 +19005,23 @@ async function main() {
     check(source.includes("ordinaryChat && userId && !activeTopicId") && source.includes("hadOfflineSnapshot ? allCurrent.filter"), "only ordinary non-topic chats persist and a server refresh replaces stale snapshots");
   }
 
+  section("63zu. Installed-app launch and browser chrome");
+  {
+    const { useSurfaceThemeColor } = await import("../components/use-surface-theme-color");
+    const meta = dom.window.document.createElement("meta"); meta.name = "theme-color"; meta.content = "#123456"; dom.window.document.head.append(meta);
+    const Probe = ({ immersive }: { immersive: boolean }) => { useSurfaceThemeColor(immersive); return null; };
+    const view = await render(el(Probe, { immersive: true }));
+    check(meta.content === "#0a0f1f", "immersive music and games match their browser chrome");
+    await act(async () => { view.root.render(el(Probe, { immersive: false })); dom.window.document.documentElement.classList.add("day"); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    check(meta.content === "#f4f6fb", "chat browser chrome follows day mode");
+    await act(async () => { view.root.unmount(); });
+    check(meta.content === "#123456", "leaving the app shell restores the original metadata");
+    meta.remove(); dom.window.document.documentElement.classList.remove("day");
+    const manifest = JSON.parse(readFileSync(join(process.cwd(), "public/manifest.webmanifest"), "utf8"));
+    const rootLayout = readFileSync(join(process.cwd(), "app/layout.tsx"), "utf8");
+    check(manifest.icons.some((icon: { sizes: string }) => icon.sizes === "512x512") && rootLayout.includes("/splash/1170x2532.png"), "install metadata provides a large icon and iPhone startup art");
+  }
+
   section("63zt. Filename-backed global search");
   {
     const { GlobalSearchSheet } = await import("../components/GlobalSearchSheet");

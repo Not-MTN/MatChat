@@ -282,7 +282,7 @@ Ranked by likely impact.
 | 7.3 | **Shared-element transitions**: avatar → profile, tile → viewer, row → conversation (the one legitimate home for framer-motion) | AI |
 | 7.4 | Desktop chat list supports a persisted, keyboard-accessible resizable sidebar, contextual menus and density settings | **done** |
 | 7.5 | `prefers-reduced-transparency` (every blurred pane goes solid) and `forced-colors` (gradients → Canvas, real borders, system focus ring) passes (**done**) | **done**
-| 7.6 | Install prompt: real `beforeinstallprompt` where it exists, Share → Add to Home Screen copy on iOS, dismissal remembered permanently (**partial** — splash screens and per-section `theme-color` still open) | **partial** |
+| 7.6 | Install prompt uses real `beforeinstallprompt` or iOS instructions; splash art covers common iPhone portrait sizes, Android has a 512px icon, and browser theme colour follows chat vs immersive surfaces. Other device sizes and landscape splash art remain | **partial** |
 | 7.7 | OS **share target** — `share_target` in the manifest, the worker reads the POST into a cache and redirects to `app/share/`, which shows the payload and hands the text to the composer as a draft (**done**) | **done**
 | 7.8 | Unread count in `document.title` — already implemented in `lib/use-notifications` (**done**) | **done** |
 | 7.9 | Undo toasts instead of confirmation modals — remove chat (`POST /api/chats/[id]/restore` + `rejoinChat`), leave group and unsubscribe from channel all act at once and offer Undo (**done**) | **done** |

@@ -8697,6 +8697,8 @@ async function main() {
     );
 
     const settingsSrc = read("components/settings/SettingsModal.tsx");
+    check(settingsSrc.includes('data-theme-presets=""') && settingsSrc.includes("THEME_PRESETS.map"), "appearance starts with a grid of theme presets");
+    check(settingsSrc.includes('aria-controls="advanced-appearance"') && settingsSrc.includes('onAdvanced={() => navigate("chat")}'), "advanced appearance remains reachable from the presets");
     check(settingsSrc.includes('"Reset appearance"'), "appearance has one reset, not nine switches to hunt");
     check(
       settingsSrc.includes("DEFAULT_CHAT_PREFS[key]"),

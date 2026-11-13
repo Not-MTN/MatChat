@@ -342,7 +342,7 @@ function SettingsPanel({
             <AccountPage onOpenEditProfile={onOpenEditProfile} onOpenSecurity={onOpenSecurity} />
           )}
           {page === "chat" && <ChatSettingsPage onThemes={() => navigate("themes")} />}
-          {page === "themes" && <ThemesPage />}
+          {page === "themes" && <ThemesPage onAdvanced={() => navigate("chat")} />}
           {page === "privacy" && (
             <PrivacyPage
               onOpenSecurity={onOpenSecurity}
@@ -1127,9 +1127,18 @@ const APPEARANCE_KEYS = [
   "compactPlayer",
 ] as const satisfies readonly (keyof ChatPrefs)[];
 
-/** Theme, wallpaper, text size, corners, bubble colours — one page, one reset. */
-function ThemesPage() {
+const THEME_PRESETS: Array<{ label: string; theme: ChatPrefs["theme"]; wallpaper: ChatPrefs["wallpaper"]; messageColor: ChatPrefs["messageColor"] }> = [
+  { label: "Day", theme: "day", wallpaper: "default", messageColor: "teal" },
+  { label: "Night", theme: "dark", wallpaper: "default", messageColor: "teal" },
+  { label: "Aurora", theme: "dark", wallpaper: "aurora", messageColor: "purple" },
+  { label: "Mint", theme: "day", wallpaper: "mint", messageColor: "green" },
+];
+
+/** Theme presets first; individual wallpaper and appearance controls stay available. */
+function ThemesPage({ onAdvanced }: { onAdvanced: () => void }) {
     const { prefs, setPrefs } = usePrefs();
+    const t = useT();
+    const [advanced, setAdvanced] = useState(false);
     const night = shouldUseNight(prefs);
     // "Why has my app gone strange" is answerable in one click now: the page that
     // changes appearance is the page that can un-change its choices, without
@@ -1144,6 +1153,23 @@ function ThemesPage() {
     };
     return (
       <div className="space-y-3">
+        <div className="grid grid-cols-2 gap-3" data-theme-presets="">
+          {THEME_PRESETS.map((preset) => {
+            const wallpaper = WALLPAPERS.find((item) => item.id === preset.wallpaper)!;
+            const selected = !prefs.autoNight && prefs.theme === preset.theme && prefs.wallpaper === preset.wallpaper && prefs.messageColor === preset.messageColor;
+            return (
+              <button key={preset.label} type="button" aria-pressed={selected}
+                onClick={() => setPrefs({ theme: preset.theme, autoNight: false, wallpaper: preset.wallpaper, messageColor: preset.messageColor })}
+                className={`overflow-hidden rounded-2xl border p-2 text-start ${selected ? "border-accent ring-2 ring-accent/40" : "border-line"}`}>
+                <span className="mb-2 block h-16 rounded-xl bg-canvas" style={{ backgroundImage: preset.theme === "dark" ? wallpaper.css : wallpaper.dayCss, backgroundSize: "cover" }} />
+                <span className="text-sm font-medium text-ink">{t(preset.label)}</span>
+              </button>
+            );
+          })}
+        </div>
+        <button type="button" aria-expanded={advanced} aria-controls="advanced-appearance" onClick={() => setAdvanced((value) => !value)}
+          className="rounded-lg px-2 py-1 text-sm font-semibold text-accent hover:bg-hover">{t("Advanced")}</button>
+        {advanced && <div id="advanced-appearance" className="space-y-3">
         <div className="grid grid-cols-2 gap-3">
           {WALLPAPERS.map((w) => (
             <button
@@ -1180,6 +1206,8 @@ function ThemesPage() {
             <Trans text="Reset" />
           </button>
         </div>
+        <button type="button" onClick={onAdvanced} className="rounded-lg px-2 py-1 text-sm font-semibold text-accent hover:bg-hover">{t("More appearance settings")}</button>
+        </div>}
       </div>
     );
   }

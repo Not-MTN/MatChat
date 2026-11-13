@@ -225,7 +225,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 4.52 | Toasts, modals and sheets moved onto the same design system | AI |
 | 4.53 | Scrollbar colour follows `--color-accent` via `color-mix`; the day-mode override that existed to patch the teal is gone (**done**) | **done** |
 | 4.54 | Menu drawer: six rows + a native `<details>` "More" for groups, channels, discover and staff (was ten flat rows) | **done** |
-| 4.55 | Themes become a **presets grid** + one "Advanced" link | AI |
+| 4.55 | Themes open with a presets grid; Advanced reveals wallpaper and reset controls plus a link to detailed appearance settings | **done** |
 
 ---
 

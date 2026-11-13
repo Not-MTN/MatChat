@@ -70,10 +70,27 @@ export function MoodBpmFilterShelf({
     return enriched.filter((x) => x.mood?.toLowerCase() === filter.toLowerCase());
   }, [enriched, filter]);
 
+  const moodMixes = useMemo(() => MOOD_FILTERS.filter((f) => f.id !== "all" && !f.id.startsWith("bpm_"))
+    .map((f) => ({ ...f, tracks: enriched.filter((item) => item.mood?.toLowerCase() === f.id.toLowerCase()).map((item) => item.track) }))
+    .filter((mix) => mix.tracks.length > 0), [enriched]);
+
   if (songs.length === 0) return null;
 
   return (
     <section className="mt-5 px-4" data-mood-bpm-shelf="">
+      {moodMixes.length > 0 && <section className="mb-5" aria-label={t("Mood mixes")} data-mood-mixes="">
+        <h3 className="mb-2 text-[16px] font-bold text-ink">{t("Mood mixes")}</h3>
+        <div className="flex gap-2.5 overflow-x-auto pb-2">
+          {moodMixes.map((mix) => <button key={mix.id} type="button" onPointerDown={() => unlockAudio()}
+            onClick={() => void playMusicBatch(mix.tracks, 0, "library")}
+            aria-label={`${t("Play")} ${t(mix.label)} · ${mix.tracks.length}`}
+            className="w-36 shrink-0 overflow-hidden rounded-2xl border border-line bg-panel p-2 text-start hover:bg-hover">
+            <Artwork track={mix.tracks[0]} size={128} className="!h-28 !w-full !rounded-xl" />
+            <span className="mt-2 block truncate text-sm font-bold text-ink">{t(mix.label)}</span>
+            <span className="block text-xs text-mist">{mix.tracks.length} {t("songs")}</span>
+          </button>)}
+        </div>
+      </section>}
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div>
           <h3 className="inline-flex items-center gap-2 text-[16px] font-extrabold tracking-tight text-ink">

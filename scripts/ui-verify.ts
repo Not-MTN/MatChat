@@ -18974,6 +18974,7 @@ async function main() {
     const extra = fs.readFileSync(join(root, "components/music/MusicDiscoveryExtras.tsx"), "utf8");
     const surface = fs.readFileSync(join(root, "components/music/MusicSurface.tsx"), "utf8");
     check(extra.includes("s.bpm ?? null") && extra.includes("s.mood?.trim()") && !extra.includes("inferSongMeta"), "mood and tempo filtering does not invent song metadata");
+    check(extra.includes('data-mood-mixes=""') && extra.includes('playMusicBatch(mix.tracks'), "tagged moods become playable mix cards");
     check(extra.includes("aria-pressed={filter === f.id}"), "the active mood filter is exposed to assistive technology");
     check(surface.includes('title={translateStaticLabel("Made for you")}') && surface.includes("<MixCard"), "recommendations render as cards on a shelf");
   }

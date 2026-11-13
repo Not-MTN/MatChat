@@ -2030,6 +2030,7 @@ export async function pushTargetsForChat(
     })
     .from(chatParticipants)
     .innerJoin(pushSubscriptions, eq(pushSubscriptions.userId, chatParticipants.userId))
+    .innerJoin(users, eq(users.id, chatParticipants.userId))
     .leftJoin(userSettings, eq(userSettings.userId, chatParticipants.userId))
     .where(
       and(
@@ -2043,7 +2044,9 @@ export async function pushTargetsForChat(
               inArray(chatParticipants.userId, mentionedUserIds)
             )
           : or(eq(chatParticipants.isMuted, false), isNull(chatParticipants.isMuted)),
-        or(eq(userSettings.notificationsEnabled, true), isNull(userSettings.notificationsEnabled))
+        or(eq(userSettings.notificationsEnabled, true), isNull(userSettings.notificationsEnabled)),
+        // DND is an account-level decision, never bypassed by a mention.
+        ne(users.presenceStatus, "dnd")
       )
     );
 

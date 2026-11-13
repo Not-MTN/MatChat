@@ -344,7 +344,7 @@ export default function ChatApp() {
   useMessageNotifications({
     chats,
     activeChatId,
-    enabled: me?.notificationsEnabled ?? true,
+    enabled: (me?.notificationsEnabled ?? true) && me?.presenceStatus !== "dnd",
   });
 
   // Deep link from a clicked notification: /?chat=<id> opens that thread once

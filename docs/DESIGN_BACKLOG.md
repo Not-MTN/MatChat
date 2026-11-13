@@ -286,7 +286,7 @@ Ranked by likely impact.
 | 7.7 | OS **share target** — `share_target` in the manifest, the worker reads the POST into a cache and redirects to `app/share/`, which shows the payload and hands the text to the composer as a draft (**done**) | **done**
 | 7.8 | Unread count in `document.title` — already implemented in `lib/use-notifications` (**done**) | **done** |
 | 7.9 | Undo toasts instead of confirmation modals — remove chat (`POST /api/chats/[id]/restore` + `rejoinChat`), leave group and unsubscribe from channel all act at once and offer Undo (**done**) | **done** |
-| 7.10 | **DND / Focus mode** — one toggle and one icon; music/games focus mode hides the chat bar, `Esc` to exit | AI |
+| 7.10 | Selecting Do Not Disturb in presence suppresses message push notifications and in-app message notifications/sounds, including mentions; music/games already hide the chat list. Dedicated focus toggle and Escape exit remain | **partial** |
 | 7.11 | Snooze chat from long-press (1 h / tomorrow) | **done** |
 | 7.12 | Copy link to message (`?chat=&m=` deep link the shell now jumps to) (**done**) | **done** |
 | 7.13 | Swipe/tap to reply with no menu at all — `SwipeReplyRow` commits the reply the instant a leftward drag passes 56 px (vertical scroll and the iOS back-swipe are never claimed), a long hold selects, and a double-click is the pointer's version of the same gesture; the trailing click and the word the double-click selected are both dropped (**done**) | **done** |

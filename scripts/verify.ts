@@ -12466,6 +12466,12 @@ async function main() {
       "…which is what the sender will evaluate"
     );
 
+    await db.update(schema.users).set({ presenceStatus: "dnd" }).where(eq(schema.users.id, sleeper.id));
+    check((await pushTargetsForChat(db, qchat.id, sender.id)).length === 0, "DND suppresses push for all the recipient's devices");
+    check((await pushTargetsForChat(db, qchat.id, sender.id, [sleeper.id])).length === 0, "mentions cannot bypass DND");
+    await db.update(schema.users).set({ presenceStatus: "online" }).where(eq(schema.users.id, sleeper.id));
+    check((await pushTargetsForChat(db, qchat.id, sender.id)).some((r) => r.userId === sleeper.id), "leaving DND restores push eligibility");
+
     const pushSrc = readFileSync(join(process.cwd(), "lib/push.ts"), "utf8");
     check(
       /if \(isQuietNow\(r\.quietHours, sentAt\)\) \{\s*increment\("push\.quiet_hours"\);\s*continue;/.test(pushSrc),

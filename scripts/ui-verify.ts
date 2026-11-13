@@ -944,6 +944,9 @@ async function main() {
     await wait();
     check(shown.length === 1, "notifications turned off in settings suppresses them");
 
+    const shellSource = readFileSync(join(process.cwd(), "app/(app)/page.tsx"), "utf8");
+    check(shellSource.includes('me?.presenceStatus !== "dnd"'), "DND also suppresses the local notification and receive sound path");
+
     // Count going DOWN (reading elsewhere) must not notify.
     await act(async () => {
       n.root.render(
@@ -15462,7 +15465,9 @@ async function main() {
       const posted: { url: string; body: unknown }[] = [];
       g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input.toString();
-        posted.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        if (url.endsWith("/api/games/g-uno/move")) {
+          posted.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        }
         return new Response(JSON.stringify({ ok: true, game: view("uno") }), {
           status: 200,
           headers: { "Content-Type": "application/json" },

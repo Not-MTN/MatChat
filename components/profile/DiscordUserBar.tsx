@@ -251,6 +251,8 @@ export function DiscordUserBar({
               })}
             </div>
 
+            <p className="mt-1 px-2 text-[11px] text-mist">{t("Do Not Disturb silences message notifications and sounds, including mentions.")}</p>
+
             {/* Custom Status Quick Editor */}
             <div className="mt-2.5 rounded-xl border border-line/70 bg-panel-2 p-2.5">
               {!editingStatus ? (

@@ -188,7 +188,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 ### Profile
 | # | Item | Status |
 |---|---|---|
-| 4.34 | **Open the profile card everywhere** — message avatars, group sender names, member sidebar, reactions, mentions, search results (the `ProfileCardProvider` plumbing already exists) | AI |
+| 4.34 | **Open the profile card everywhere** — `ReadByPanel` readers, message-search hits and both global-search tabs (a person, and the sender of a message) now open the shared popout. The rows became sibling targets rather than nested buttons, so one tap cannot mean two things. Message avatars, group sender names and the member sidebar were already wired | **done** |
 | 4.35 | `DiscordUserBar` gains a self-card popover (bio, emoji status, badges, set status) | AI |
 | 4.36 | Avatar polish: hashed-hue initials, animated online dot, "last seen" copy, story ring reused instead of a second ring language | AI |
 

@@ -3,6 +3,7 @@ import { Trans, useT } from "@/lib/i18n";
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Sheet } from "@/components/ui/Sheet";
 import { Avatar } from "@/components/ui/Avatar";
+import { useProfileCard } from "@/components/profile/ProfileCardProvider";
 import {
   useChats,
   useCreateChat,
@@ -97,6 +98,7 @@ function SearchBody({
   const longEnough = settled.length >= MIN_SEARCH_QUERY;
   const searching = longEnough && (messages.isFetching || people.isFetching);
 
+  const { openPopout } = useProfileCard();
   const openChat = (chatId: string, messageId?: string) => {
     onClose();
     // After the sheet unmounts, so closing does not steal the focus the jump
@@ -213,6 +215,12 @@ function SearchBody({
                     title={hit.senderName ?? hit.senderUsername ?? "Someone"}
                     subtitle={hit.content}
                     meta={hit.chatName ?? undefined}
+                    onProfile={
+                      hit.senderId
+                        ? (anchor) => openPopout(hit.senderId, anchor)
+                        : undefined
+                    }
+                    profileLabel="Open profile"
                   />
                 ))}
               </Group>
@@ -233,6 +241,8 @@ function SearchBody({
                     leading={<Avatar label={userLabel(u)} src={u.image} size={34} />}
                     title={userLabel(u)}
                     subtitle={`@${u.username}`}
+                    onProfile={(anchor) => openPopout(u.id, anchor)}
+                    profileLabel="Open profile"
                   />
                 ))}
               </Group>
@@ -265,26 +275,55 @@ function ResultRow({
   title,
   subtitle,
   meta,
+  onProfile,
+  profileLabel,
 }: {
   onClick: () => void;
   leading: React.ReactNode;
   title: string;
   subtitle?: string;
   meta?: string;
+  /**
+   * Open this person's card (4.34). Absent for chat results, where the face is
+   * the conversation's, not a person's.
+   */
+  onProfile?: (anchor: HTMLElement) => void;
+  profileLabel?: string;
 }) {
-  return (
+  const body = (
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2 py-2 text-start transition-colors hover:bg-hover-2"
+      className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pe-2 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
     >
-      <span className="shrink-0">{leading}</span>
+      {onProfile ? null : <span className="shrink-0">{leading}</span>}
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13.5px] font-medium text-ink">{title}</span>
         {subtitle ? <span className="block truncate text-[12px] text-fog">{subtitle}</span> : null}
       </span>
       {meta ? <span className="max-w-[35%] shrink-0 truncate text-[11px] text-fog">{meta}</span> : null}
     </button>
+  );
+
+  if (!onProfile) return <div className="flex w-full items-center ps-2">{body}</div>;
+
+  /*
+   * Two targets, side by side: the face opens the person, the rest opens the
+   * result. They cannot be nested — a button inside a button is invalid HTML
+   * and a single tap cannot mean both things.
+   */
+  return (
+    <div className="flex w-full items-center gap-0.5 rounded-[var(--radius-sm)] ps-2 transition-colors hover:bg-hover-2">
+      <button
+        type="button"
+        onClick={(e) => onProfile(e.currentTarget)}
+        aria-label={profileLabel}
+        className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      >
+        {leading}
+      </button>
+      {body}
+    </div>
   );
 }
 

@@ -5,6 +5,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { useReadBy } from "@/lib/chat-queries";
 import { Avatar } from "@/components/ui/Avatar";
+import { useProfileCard } from "@/components/profile/ProfileCardProvider";
 import { CheckIcon, Spinner } from "./icons";
 
 /**
@@ -37,6 +38,7 @@ export function ReadByPanel({
 }) {
   const localizedUi = useUiText();
   const translateStaticLabel = usePersianText();
+  const { openPopout } = useProfileCard();
   const { data, isLoading } = useReadBy(open ? chatId : null, open ? messageId : null);
 
   // Escape closes it. The shared <Modal> would handle this for us, but the
@@ -99,15 +101,32 @@ export function ReadByPanel({
                 <ul className="max-h-[52vh] space-y-0.5 overflow-y-auto pe-1">
                   {read.map((person) => (
                     <li key={person.id} className="flex items-center gap-2.5 rounded-xl px-1 py-1.5">
-                      <Avatar label={person.name} src={person.image} size={32} />
-                      <span className="min-w-0 flex-1">
+                      {/*
+                        The name and the face open the same card a message avatar
+                        does (4.34). "Who has seen this" is exactly the moment
+                        you want to know who someone is — and before this, the
+                        list was a dead end.
+                      */}
+                      <button
+                        type="button"
+                        onClick={(e) => openPopout(person.id, e.currentTarget)}
+                        aria-label={translateStaticLabel("Open profile")}
+                        className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                      >
+                        <Avatar label={person.name} src={person.image} size={32} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => openPopout(person.id, e.currentTarget)}
+                        className="min-w-0 flex-1 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                      >
                         <span className="block truncate text-[13px] text-ink">{person.name}</span>
                         {person.readAt && (
                           <span className="block truncate text-[11px] text-mist">
                             {formatSeen(person.readAt)}
                           </span>
                         )}
-                      </span>
+                      </button>
                       <span className="shrink-0 text-accent" aria-label={translateStaticLabel("Seen")}>
                         <CheckIcon />
                       </span>

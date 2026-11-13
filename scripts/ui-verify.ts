@@ -18836,6 +18836,107 @@ async function main() {
     );
   }
 
+  // ══ 4.34 · THE PROFILE CARD EVERYWHERE ══════════════════════════════════════
+  /*
+   * A face is a link to a person. The plumbing (`ProfileCardProvider.openPopout`)
+   * had existed since the popout card was built and was wired to exactly three
+   * places: message avatars, group sender names and the member sidebar. Every
+   * other listing — who has seen this, a search hit, a person in the global box —
+   * was a dead end you had to leave the panel to resolve.
+   *
+   * The trap in fixing it is nested buttons: a result row is itself a button, so
+   * putting a clickable avatar inside it is invalid HTML and one tap would mean
+   * two things. Both rows below are now a div with two sibling targets.
+   */
+  section("63r. Every face opens the person behind it");
+  {
+    // ── who has seen this ───────────────────────────────────────────────────
+    /*
+     * Source-level, deliberately. The panel portals to <body> and this harness
+     * never unmounts what earlier sections rendered, so mounting it here would
+     * both starve the shell's queries and pick a dialog out of a scrap heap.
+     * The behaviour that matters is structural: two sibling targets, one of
+     * them named.
+     */
+    const panelSrc = readFileSync(join(process.cwd(), "components/chat/ReadByPanel.tsx"), "utf8");
+    check(
+      panelSrc.includes("openPopout(person.id, e.currentTarget)"),
+      "a reader in 'who has seen this' opens that person instead of being a dead end"
+    );
+    check(
+      panelSrc.includes('aria-label={translateStaticLabel("Open profile")}'),
+      "…and the face is its own control with a name, not a picture the pointer has to guess at"
+    );
+    check(
+      !/<li[^>]*>[\s\S]{0,200}<button[^>]*>[\s\S]{0,200}<button[^>]*>[\s\S]{0,400}<\/button>[\s\S]{0,200}<\/button>[\s\S]{0,200}<\/li>/.test(panelSrc),
+      "…with the two targets as siblings — no button inside a button"
+    );
+
+    // ── a message search hit ────────────────────────────────────────────────
+    const { MessageHitRow } = await import("../components/chat/MessageHitRow");
+    const hit = {
+      id: "m1",
+      chatId: "c1",
+      chatName: "Team",
+      chatType: "group",
+      peerUsername: null,
+      peerDisplayName: null,
+      peerImage: null,
+      content: "the deploy is green",
+      createdAt: new Date().toISOString(),
+      senderId: "u-bob",
+      senderName: "Bob",
+      senderUsername: "bob",
+      isMine: false,
+    };
+    let opened = 0;
+    /*
+     * A bare QueryClientProvider, not the whole app tree: the row needs one for
+     * the verified-tick lookup and nothing else. The profile context has a NOOP
+     * default, so the button renders and does nothing here — which is exactly
+     * what this check is about: that the two targets exist and stay separate.
+     */
+    const qcRow = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const row = await render(
+      el(QueryClientProvider, { client: qcRow }, el(MessageHitRow, { hit, term: "deploy", onOpen: () => { opened++; } }))
+    );
+    const profileButton = row.host.querySelector('[aria-label^="Open Bob"]') as HTMLButtonElement | null;
+    check(!!profileButton, "a search hit's face is its own target");
+    await act(async () => {
+      profileButton?.click();
+      await flush();
+    });
+    check(
+      opened === 0,
+      "…which opens the sender without also opening the message",
+      `opened=${opened}`
+    );
+    const bodyButton = [...row.host.querySelectorAll("button")].find((b) => b.textContent?.includes("deploy"));
+    await act(async () => {
+      bodyButton?.click();
+      await flush();
+    });
+    check(opened === 1, "…and the rest of the row still opens the message exactly once", `opened=${opened}`);
+    check(
+      row.host.querySelector("button button") === null,
+      "no button is nested inside another — one tap cannot mean two things"
+    );
+
+    await act(async () => {
+      row.root.unmount();
+    });
+
+    const src = readFileSync(join(process.cwd(), "components/GlobalSearchSheet.tsx"), "utf8");
+    check(
+      src.includes("onProfile") && src.includes("openPopout"),
+      "the global search box opens people too, from both the People tab and a message's sender"
+    );
+    check(
+      src.includes('from "@/components/profile/ProfileCardProvider"'),
+      "…using the shared context, not a second copy of the card"
+    );
+  }
+
   // ══ 8.3 · EVERY CONTROL HAS A NAME ══════════════════════════════════════════
   /*
    * The audit that found this said "~500 buttons without an accessible name".

@@ -36,6 +36,7 @@ test("Persian selection translates navigation, settings and message composer wit
   await page.getByRole("textbox", { name: "پیام" }).press("Enter");
   await expect(page.locator("p").filter({ hasText: /^Save/ }).last()).toBeVisible();
   await page.getByRole("button", { name: "منوی اصلی" }).click();
+  await page.locator("summary").filter({ hasText: "بیشتر" }).click();
   await page.getByRole("button", { name: /کشف کانال‌ها/ }).click();
   const directory = page.getByRole("dialog");
   await expect(directory.getByRole("heading", { name: "کشف کانال‌ها" })).toBeVisible();

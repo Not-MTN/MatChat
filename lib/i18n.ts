@@ -61,6 +61,14 @@ const PLURALS = {
     en: { one: "{count} message", other: "{count} messages" },
     fa: { one: "{count} پیام", other: "{count} پیام" },
   },
+  queuedMessages: {
+    en: { one: "{count} queued message", other: "{count} queued messages" },
+    fa: { one: "{count} پیام در صف", other: "{count} پیام در صف" },
+  },
+  queuedAttention: {
+    en: { one: "{count} needs attention", other: "{count} need attention" },
+    fa: { one: "{count} مورد نیاز به بررسی دارد", other: "{count} مورد نیاز به بررسی دارد" },
+  },
 } as const;
 export type PluralKey = keyof typeof PLURALS;
 export function translatePlural(language: UiLanguage, key: PluralKey, count: number): string {

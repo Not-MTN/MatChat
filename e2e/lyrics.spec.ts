@@ -23,7 +23,7 @@ test("synced lyrics follow the existing player, seek, cache and support keyboard
   await lines.nth(1).click();
   await expect(lines.nth(1)).toHaveAttribute("data-active", "true");
   await page.getByRole("button", { name: "Pause", exact: true }).last().click();
-  const slider = page.locator("[data-player-scrubber] input");
+  const slider = page.locator("[data-full-player]").getByRole("slider", { name: "Seek" });
   await expect(slider).toHaveAccessibleName("Seek");
   await slider.focus();
   const before = Number(await slider.inputValue());
@@ -34,7 +34,8 @@ test("synced lyrics follow the existing player, seek, cache and support keyboard
   const bounds = await slider.boundingBox();
   expect(bounds).toBeTruthy();
   const total = Number(await slider.getAttribute("max"));
-  const dest = Math.min(0.9, 13000 / total);
+  // Aim well inside the final line, allowing for the range thumb's inset.
+  const dest = Math.min(0.9, Math.max(0.6, 16000 / total));
   await page.mouse.move(bounds!.x + 2, bounds!.y + bounds!.height / 2);
   await page.mouse.down();
   await page.mouse.move(bounds!.x + bounds!.width * dest, bounds!.y + bounds!.height / 2);
@@ -62,7 +63,8 @@ test("lyrics errors can be retried and plain text remains readable", async ({ pa
   await page.getByRole("button", { name: "Show lyrics" }).click();
   await expect(page.getByText("Lyrics are temporarily unavailable.")).toBeVisible();
   await page.getByRole("button", { name: "Try again" }).click();
-  await expect(page.getByText("خط اول خط دوم")).toBeVisible();
+  await expect(page.getByText("خط اول", { exact: true })).toBeVisible();
+  await expect(page.getByText("خط دوم", { exact: true })).toBeVisible();
   expect(requests).toBe(2);
 });
 

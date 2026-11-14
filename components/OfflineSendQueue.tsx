@@ -4,11 +4,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCurrentUserId } from "@/lib/current-user";
 import { chatKeys } from "@/lib/chat-queries";
 import { mergeMessages, type MessageRow } from "@/lib/chat-format";
+import { useT, usePlural } from "@/lib/i18n";
 import { listQueuedSends, saveQueuedSend, removeQueuedSend, notifyQueueChanged, OFFLINE_SEND_CHANGED, type QueuedSend } from "@/lib/offline-send-queue";
 
 /** One replay loop per tab. The server's idempotency key also covers other tabs. */
 export function OfflineSendQueue() {
   const userId = useCurrentUserId();
+  const t = useT();
+  const plural = usePlural();
   const queryClient = useQueryClient();
   const [items, setItems] = useState<QueuedSend[]>([]);
   const [open, setOpen] = useState(false);
@@ -113,16 +116,16 @@ export function OfflineSendQueue() {
   return (
     <div className="fixed bottom-12 start-3 z-[91] max-w-[min(24rem,90vw)] rounded-xl border border-line bg-pop p-2 text-sm text-ink shadow-pop">
       <button type="button" className="min-h-11 px-2 font-semibold" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {items.length} queued {items.length === 1 ? "message" : "messages"}{failed ? ` · ${failed} need attention` : ""}
+        {plural("queuedMessages", items.length)}{failed ? ` · ${plural("queuedAttention", failed)}` : ""}
       </button>
-      {open && <div className="max-h-64 space-y-2 overflow-y-auto p-2" aria-label="Queued messages">
-        <p className="text-xs text-mist">Messages are stored on this device and retried when connected. A send already in progress may still arrive after removal.</p>
+      {open && <div className="max-h-64 space-y-2 overflow-y-auto p-2" aria-label={t("Queued messages")}>
+        <p className="text-xs text-mist">{t("Messages are stored on this device and retried when connected. A send already in progress may still arrive after removal.")}</p>
         {items.map((item) => <div key={item.clientKey} className="rounded-lg border border-line p-2">
-          <p className="break-words">{typeof item.body.content === "string" && item.body.content ? item.body.content.slice(0, 120) : "Attachment"}</p>
-          <p className="text-xs text-mist">{item.error || "Waiting to send"}</p>
+          <p className="break-words">{typeof item.body.content === "string" && item.body.content ? item.body.content.slice(0, 120) : t("Attachment")}</p>
+          <p className="text-xs text-mist">{item.error || t("Waiting to send")}</p>
           <div className="flex gap-2">
-            {item.error && <button type="button" className="min-h-11 px-2 text-accent" onClick={() => update(item, true)}>Retry</button>}
-            <button type="button" className="min-h-11 px-2 text-danger" onClick={() => update(item, false)}>Remove</button>
+            {item.error && <button type="button" className="min-h-11 px-2 text-accent" onClick={() => update(item, true)}>{t("Retry")}</button>}
+            <button type="button" className="min-h-11 px-2 text-danger" onClick={() => update(item, false)}>{t("Remove")}</button>
           </div>
         </div>)}
       </div>}

@@ -653,6 +653,7 @@ export function FullPlayerSheet({
             <button
               type="button"
               onClick={() => setShowLyrics((v) => !v)}
+              aria-label={t(showLyrics ? "Hide lyrics" : "Show lyrics")}
               aria-expanded={showLyrics}
               data-toggle-lyrics=""
               className={`mc-press flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-semibold transition ${

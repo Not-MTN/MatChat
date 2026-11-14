@@ -33,9 +33,7 @@ test("two-step settings use a usable non-blocking form on a phone", async ({ pag
   expect(nativeDialogs).toBe(0);
 });
 
-test("chat removal confirmation fits a phone and can be cancelled", async ({ page }) => {
-  let deletes = 0;
-  page.on("request", (request) => { if (request.method() === "DELETE" && /\/api\/chats\//.test(request.url())) deletes++; });
+test("chat removal can be undone on a phone", async ({ page }) => {
   let nativeDialogs = 0;
   page.on("dialog", async (dialog) => { nativeDialogs++; await dialog.dismiss(); });
   await page.goto("/");
@@ -43,15 +41,21 @@ test("chat removal confirmation fits a phone and can be cancelled", async ({ pag
   await expect(row).toBeVisible();
   await row.focus();
   await page.keyboard.press("Shift+F10");
-  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Remove chat?" });
-  await expect(dialog).toBeVisible();
-  const box = await dialog.boundingBox();
+  const [removed] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === "DELETE" && /\/api\/chats\/[^/]+$/.test(new URL(response.url()).pathname)),
+    page.getByRole("menuitem", { name: "Delete", exact: true }).click(),
+  ]);
+  expect(removed.ok()).toBe(true);
+  const undo = page.getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toBeVisible();
+  const box = await undo.boundingBox();
   expect(box).not.toBeNull();
   expect(box!.x).toBeGreaterThanOrEqual(0);
   expect(box!.x + box!.width).toBeLessThanOrEqual(390);
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(dialog).toHaveCount(0);
-  expect(deletes).toBe(0);
+  const [restored] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === "POST" && /\/api\/chats\/[^/]+\/restore$/.test(new URL(response.url()).pathname)),
+    undo.click(),
+  ]);
+  expect(restored.ok()).toBe(true);
   expect(nativeDialogs).toBe(0);
 });

@@ -8552,6 +8552,8 @@ async function main() {
       const I = await import("../lib/i18n");
       check(I.translatePlural("en", "openReports", 1) === "1 open report" && I.translatePlural("en", "openReports", 2) === "2 open reports", "English singular and plural report counts differ");
       check(I.translatePlural("fa", "messages", 2) === "۲ پیام", "Persian plural counts use Persian digits and wording");
+      check(I.translatePlural("en", "queuedMessages", 1) === "1 queued message" && I.translatePlural("en", "queuedMessages", 2) === "2 queued messages", "offline queue count uses English singular and plural");
+      check(I.translatePlural("fa", "queuedMessages", 2) === "۲ پیام در صف" && I.translatePlural("fa", "queuedAttention", 1) === "۱ مورد نیاز به بررسی دارد", "offline queue counts use Persian wording and digits");
       check(I.formatNumber("fa", 1234) === new Intl.NumberFormat("fa").format(1234), "numbers use the selected locale");
       check(I.formatDate("en", new Date("2026-01-02T00:00:00Z"), { timeZone: "UTC", year: "numeric" }) === "2026", "date formatting respects explicit locale and options");
       check(I.formatRelativeTime("en", -1, "day") === "yesterday", "relative time uses locale-aware natural wording");

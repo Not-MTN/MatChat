@@ -1,5 +1,10 @@
 /** Additional explicitly marked UI strings; never applied to user content. */
 export const EXTRA_FA: Record<string, string> = {
+  "More": "بیشتر",
+  "Queued messages": "پیام‌های در صف",
+  "Messages are stored on this device and retried when connected. A send already in progress may still arrive after removal.": "پیام‌ها در این دستگاه ذخیره می‌شوند و پس از اتصال دوباره ارسال می‌شوند. پیامی که ارسال آن شروع شده ممکن است پس از حذف همچنان برسد.",
+  "Attachment": "پیوست",
+  "Waiting to send": "در انتظار ارسال",
   "Group info": "اطلاعات گروه",
   "Loading group…": "در حال بارگذاری گروه…",
   "This group isn't available anymore.": "این گروه دیگر در دسترس نیست.",

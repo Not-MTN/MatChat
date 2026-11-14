@@ -126,12 +126,14 @@ test.describe("secret chat", () => {
       await expect(mira.page.getByRole("button", { name: "Main menu" })).toBeVisible();
       await expectSecretReady(page);
 
-      // One tap arms the shortest timer, the next one steps to ten seconds.
-      const timer = page.getByRole("button", { name: "Send a self-destructing message" });
-      await timer.click();
-      await page.getByRole("button", { name: /self-destructs 5 seconds after it is seen/ }).click();
-      const armed = page.getByRole("button", { name: /self-destructs 10 seconds after it is seen/ });
-      await expect(armed).toHaveAttribute("aria-pressed", "true");
+      // The timer is in the attachment menu; each selection advances its duration.
+      const attach = page.getByRole("button", { name: "Attach and send files" });
+      await attach.click();
+      await page.getByRole("button", { name: /Self-destruct timer/ }).click();
+      await expect(page.getByRole("status").filter({ hasText: "Self-destruct timer: 5s" })).toBeVisible();
+      await attach.click();
+      await page.getByRole("button", { name: /Self-destruct timer/ }).click();
+      await expect(page.getByRole("status").filter({ hasText: "Self-destruct timer: 10s" })).toBeVisible();
 
       const text = `burns after reading ${Date.now()}`;
       await composer(page).fill(text);
@@ -141,7 +143,7 @@ test.describe("secret chat", () => {
       await expect(sent).toBeVisible();
       await expect(sent.getByText("Timer starts when they view it")).toBeVisible();
       // The timer is spent by the send: the next message is an ordinary one.
-      await expect(timer).toBeVisible();
+      await expect(page.getByRole("status").filter({ hasText: "Self-destruct timer:" })).toHaveCount(0);
 
       // Unseen means the clock has not started. Three seconds of nobody looking
       // must leave a ten-second message exactly where it was.
@@ -305,6 +307,7 @@ test.describe("secret chat", () => {
       // "Reload the app to pick the keys up" — and after the reload the device
       // still holds the restored key, rather than minting a new one over it.
       await fresh.page.reload();
+      await fresh.page.goto("/");
       await expect(fresh.page.getByRole("button", { name: "Main menu" })).toBeVisible();
       await fresh.page.waitForTimeout(1_500);
       expect(await devicePublicKey(fresh.page, chatId)).toBe(original);

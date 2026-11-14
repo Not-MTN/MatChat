@@ -320,7 +320,7 @@ export function ChatCollabBar({
   return (
     <>
       <div
-        className="flex items-center gap-1.5 overflow-x-auto border-b border-line/50 bg-panel/60 px-3 py-1 backdrop-blur-lg [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="flex items-center gap-1.5 overflow-x-auto border-b border-line/50 bg-panel/60 px-3 py-1 backdrop-blur-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         data-chat-collab-bar=""
       >
         <button
@@ -390,7 +390,7 @@ export function ChatCollabBar({
                 type="button"
                 onClick={() => setChecklistsOpen(false)}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
-              >
+                aria-label={t("Close")}>
                 <CloseXIcon size={15} />
               </button>
             </div>
@@ -614,7 +614,7 @@ export function ChatCollabBar({
                 type="button"
                 onClick={() => setTournamentsOpen(false)}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
-              >
+                aria-label={t("Close")}>
                 <CloseXIcon size={15} />
               </button>
             </div>

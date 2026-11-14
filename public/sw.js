@@ -107,3 +107,56 @@ self.addEventListener("notificationclick", (event) => {
     })
   );
 });
+
+/*
+ * ── The share target (7.7) ──────────────────────────────────────────────────
+ * "Share → MatChat" on Android posts a multipart form here. A service worker
+ * cannot send a POST through to the app, so the conventional trick is to stash
+ * the payload in the Cache API and redirect to a page that reads it back. The
+ * entry is deleted the moment the page collects it: a shared photo must not sit
+ * in a cache on the device after it has been dealt with.
+ *
+ * The scope of this worker is the whole origin, which is what lets the manifest
+ * name /share as the target — see scripts/ui-verify.ts, which asserts the two
+ * agree.
+ */
+const SHARE_CACHE = "matchat-share-v1";
+
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== "POST" || url.pathname !== "/share") return;
+  event.respondWith(
+    (async () => {
+      try {
+        const form = await event.request.formData();
+        const cache = await caches.open(SHARE_CACHE);
+        const title = String(form.get("title") || "");
+        const text = String(form.get("text") || "");
+        const urlField = String(form.get("url") || "");
+        const file = form.get("files");
+        let fileKey = null;
+        if (file && typeof file === "object" && "arrayBuffer" in file) {
+          fileKey = "shared-file";
+          await cache.put(
+            new Request(`/share-payload/${fileKey}`),
+            new Response(await file.arrayBuffer(), {
+              headers: {
+                "content-type": file.type || "application/octet-stream",
+                "x-file-name": encodeURIComponent(file.name || "shared"),
+              },
+            })
+          );
+        }
+        await cache.put(
+          "/share-payload/meta",
+          new Response(JSON.stringify({ title, text, url: urlField, file: fileKey }), {
+            headers: { "content-type": "application/json" },
+          })
+        );
+      } catch {
+        // A share we could not read still lands in the app, just empty-handed.
+      }
+      return Response.redirect("/share?src=sw", 303);
+    })()
+  );
+});

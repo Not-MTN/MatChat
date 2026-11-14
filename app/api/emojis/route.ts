@@ -6,6 +6,7 @@ import {
   customEmojiItems,
   customEmojiPacks,
   userSavedEmojiPacks,
+  uploadIntents,
 } from "@/db/schema";
 import { enforceLimit } from "@/lib/rate-limit";
 import {
@@ -19,6 +20,7 @@ import {
   unauthorized,
 } from "@/lib/api";
 import { notoStickerUrl } from "@/lib/sticker-packs";
+import { isValidObjectKey, objectKeyUploader } from "@/lib/storage";
 import type { CustomEmojiAnim } from "@/lib/premium-emojis";
 
 export const dynamic = "force-dynamic";
@@ -65,6 +67,18 @@ const postActionSchema = z.discriminatedUnion("action", [
       )
       .min(1)
       .max(24),
+  }),
+  z.object({
+    action: z.literal("save_gif"),
+    url: z.string().url().max(2000).refine((value) => {
+      try {
+        const url = new URL(value);
+        const hosts = ["giphy.com", "tenor.com", "tenor.googleapis.com", "gstatic.com"];
+        return url.protocol === "https:" && !url.username && !url.password && !url.hash &&
+          hosts.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`));
+      } catch { return false; }
+    }, "Unsupported GIF provider"),
+    title: z.string().trim().min(1).max(60),
   }),
   z.object({
     action: z.literal("toggle_save"),
@@ -255,6 +269,31 @@ export async function POST(req: NextRequest) {
   if (!parsed.ok) return parsed.response;
 
   const data = parsed.data;
+  if (data.action === "save_gif") {
+    // One deterministic, public pack per account lets other participants resolve
+    // the shortcode when a saved GIF is sent. The provider URL remains remote;
+    // it is never fetched by our server (avoids an SSRF path).
+    const slug = `saved-gifs-${user.id}`;
+    await db.insert(customEmojiPacks).values({
+      slug, name: "Saved GIFs", creatorId: user.id, kind: "emoji", coverUrl: "🎞️", isPublic: true,
+    }).onConflictDoNothing({ target: customEmojiPacks.slug });
+    const [pack] = await db.select().from(customEmojiPacks)
+      .where(and(eq(customEmojiPacks.slug, slug), eq(customEmojiPacks.creatorId, user.id))).limit(1);
+    if (!pack) return forbidden();
+    const items = await db.select().from(customEmojiItems).where(eq(customEmojiItems.packId, pack.id));
+    const existing = items.find((item) => decodeItemUrl(item.imageUrl).imageUrl === data.url);
+    if (existing) return NextResponse.json({ shortcode: existing.shortcode, saved: false });
+    if (items.length >= 200) return badRequest("Saved GIFs pack is full (200 items)");
+    const shortcode = `gif_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+    await db.insert(customEmojiItems).values({
+      packId: pack.id, shortcode, label: data.title,
+      imageUrl: encodeItemUrl({ imageUrl: data.url, glyph: "🎞️", animStyle: "pulse" }),
+      animated: true, position: items.length,
+    });
+    await db.insert(userSavedEmojiPacks).values({ userId: user.id, packId: pack.id }).onConflictDoNothing();
+    return NextResponse.json({ shortcode, saved: true }, { status: 201 });
+  }
+
   if (data.action === "toggle_save") {
     const [existing] = await db
       .select({ packId: userSavedEmojiPacks.packId })
@@ -293,6 +332,20 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ saved: true });
   }
 
+  // Only the uploader can publish a local object through a pack. In particular,
+  // a guessed private chat attachment must never become publicly readable.
+  const uploadedKeys: string[] = [];
+  for (const item of data.items) {
+    if (!item.imageUrl?.startsWith("/api/files/")) continue;
+    const key = item.imageUrl.slice("/api/files/".length);
+    if (!isValidObjectKey(key) || objectKeyUploader(key) !== user.id) return forbidden();
+    const [intent] = await db.select({ id: uploadIntents.id }).from(uploadIntents).where(and(
+      eq(uploadIntents.objectKey, key), eq(uploadIntents.userId, user.id), eq(uploadIntents.status, "completed")
+    )).limit(1);
+    if (!intent) return badRequest("Uploaded emoji is no longer available; upload it again");
+    uploadedKeys.push(key);
+  }
+
   const slug = slugify(data.title);
   const [pack] = await db
     .insert(customEmojiPacks)
@@ -323,6 +376,11 @@ export async function POST(req: NextRequest) {
   }));
 
   await db.insert(customEmojiItems).values(values);
+  if (uploadedKeys.length) {
+    await db.update(uploadIntents).set({ attachedAt: new Date(), updatedAt: new Date() }).where(and(
+      eq(uploadIntents.userId, user.id), inArray(uploadIntents.objectKey, uploadedKeys)
+    ));
+  }
   await db
     .insert(userSavedEmojiPacks)
     .values({ userId: user.id, packId: pack.id })

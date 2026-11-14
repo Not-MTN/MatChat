@@ -724,7 +724,7 @@ export function ChessBoard({
           aria-label={translateStaticLabel("Move list")}
         >
           {Array.from({ length: Math.ceil(state.san.length / 2) }, (_, i) => (
-            <li key={i} className="grid grid-cols-[2rem_1fr_1fr] items-center gap-x-1 text-[11.5px] leading-relaxed">
+            <li key={i} className="grid grid-cols-[2rem_1fr_1fr] items-center gap-x-1 text-[11px] leading-relaxed">
               <span className="font-bold text-white/40">{i + 1}.{" "}</span>
               <span className={i * 2 === state.san.length - 1 ? "font-bold text-white" : "text-white/80"}>{state.san[i * 2]}</span>
               {state.san[i * 2 + 1] ? (

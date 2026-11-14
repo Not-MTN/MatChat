@@ -43,6 +43,8 @@ type ChatHeaderProps = {
   onSearchInChat?: () => void;
   /** True while that panel is open, so the button reads as active. */
   searching?: boolean;
+  focusMode?: boolean;
+  onToggleFocus?: () => void;
 };
 
 function ChatHeaderView({
@@ -53,13 +55,15 @@ function ChatHeaderView({
   onOpenProfile,
   onSearchInChat,
   searching,
+  focusMode,
+  onToggleFocus,
 }: ChatHeaderProps) {
   const headerRef = useTopbarHeight();
 
   return (
     <header
       ref={headerRef}
-      className="z-10 flex h-14 shrink-0 items-center gap-0.5 border-b border-line bg-panel/75 px-1.5 backdrop-blur-2xl sm:h-16 sm:gap-1 sm:px-2"
+      className="z-10 flex h-14 shrink-0 items-center gap-0.5 border-b border-line bg-panel/75 px-1.5 backdrop-blur-sm sm:h-16 sm:gap-1 sm:px-2"
     >
       {onBack && (
         <IconButton label="Back to chats" onClick={onBack} className="md:hidden">
@@ -183,6 +187,18 @@ function ChatHeaderView({
           <SearchGlyph />
         </IconButton>
       )}
+      {onToggleFocus && (
+        <button
+          type="button"
+          aria-label={focusMode ? "Exit focus mode" : "Enter focus mode"}
+          title={focusMode ? "Exit focus mode" : "Enter focus mode"}
+          aria-pressed={!!focusMode}
+          onClick={onToggleFocus}
+          className={`hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl text-mist hover:bg-hover-2 hover:text-ink md:flex ${focusMode ? "bg-accent/15 text-accent" : ""}`}
+        >
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></svg>
+        </button>
+      )}
       <IconButton label="Chat info" onClick={onOpenProfile}>
         <MoreVert />
       </IconButton>
@@ -199,7 +215,9 @@ export const ChatHeader = memo(ChatHeaderView, (a, b) =>
   a.onOpenProfile === b.onOpenProfile &&
   a.onNotAvailable === b.onNotAvailable &&
   a.onSearchInChat === b.onSearchInChat &&
-  a.searching === b.searching
+  a.searching === b.searching &&
+  a.focusMode === b.focusMode &&
+  a.onToggleFocus === b.onToggleFocus
 );
 
 function SearchGlyph() {

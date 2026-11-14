@@ -77,7 +77,7 @@ export function AttachmentComposer({
       : null;
 
   return (
-    <div className="absolute inset-x-0 bottom-0 z-40 border-t border-line bg-panel/97 px-3 pb-3 pt-2.5 backdrop-blur-xl sm:px-4">
+    <div className="absolute inset-x-0 bottom-0 z-40 border-t border-line bg-panel/97 px-3 pb-3 pt-2.5 backdrop-blur-sm sm:px-4">
       {trimmingFile ? (
         <VideoTrimmer
           file={trimmingFile}
@@ -134,8 +134,7 @@ export function AttachmentComposer({
                 <img
                   src={previews[i]!}
                   alt={file.name}
-                  className="h-[68px] w-[68px] rounded-xl object-cover ring-1 ring-line"
-                />
+                  className="h-[68px] w-[68px] rounded-xl object-cover ring-1 ring-line" loading="lazy" decoding="async" />
                 <button
                   type="button"
                   onClick={() => setEditingIndex(i)}

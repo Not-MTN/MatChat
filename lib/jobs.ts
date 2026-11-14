@@ -1,9 +1,10 @@
-import { and, eq, getTableName, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, getTableName, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type { Db } from "./db";
 import {
   chatEvents,
   chatInvites,
+  chatParticipants,
   fileObjects,
   jobRuns,
   linkPreviews,
@@ -506,7 +507,7 @@ export async function sweepExpiredStories(db: Db, now: Date): Promise<Record<str
   const expired = await db
     .select({ id: userStories.id })
     .from(userStories)
-    .where(lt(userStories.expiresAt, now))
+    .where(lt(userStories.createdAt, new Date(now.getTime() - 30 * 24 * 60 * 60_000)))
     .limit(500);
   if (expired.length === 0) return { "stories.expired": 0 };
   await db.delete(userStories).where(
@@ -516,6 +517,39 @@ export async function sweepExpiredStories(db: Db, now: Date): Promise<Record<str
     )
   );
   return { "stories.expired": expired.length };
+}
+
+/**
+ * Lift snoozes whose time is up (7.11).
+ *
+ * A snooze is a mute with an end date, and this sweep is the end date. It is
+ * here, in the job every other expiry lives in, rather than on the client,
+ * because the client is not running when the snooze ends: someone snoozes a
+ * chat, closes the laptop, and expects it back in the morning. Writing the
+ * un-mute on read would make the list depend on who opened the app first, and
+ * the push path would keep honouring a mute that the UI had already forgotten.
+ *
+ * Both columns are cleared together. Leaving `muted_until` behind would make a
+ * re-mute look like it had a stale expiry, and leaving `is_muted` behind would
+ * keep the chat silent forever — the exact bug this sweep exists to prevent.
+ */
+export async function sweepExpiredSnoozes(db: Db, now: Date): Promise<Record<string, number>> {
+  const due = await db
+    .select({ id: chatParticipants.id })
+    .from(chatParticipants)
+    .where(and(eq(chatParticipants.isMuted, true), lte(chatParticipants.mutedUntil, now)))
+    .limit(1000);
+  if (due.length === 0) return { "snoozes.lifted": 0 };
+  await db
+    .update(chatParticipants)
+    .set({ isMuted: false, mutedUntil: null })
+    .where(
+      inArray(
+        chatParticipants.id,
+        due.map((r) => r.id)
+      )
+    );
+  return { "snoozes.lifted": due.length };
 }
 
 /* ═══ THE JOB ═══════════════════════════════════════════════════════════════ */
@@ -530,6 +564,7 @@ export async function sweepExpiredStories(db: Db, now: Date): Promise<Record<str
  */
 export const CLEANUP_SWEEPS = [
   sweepTimedMedia,
+  sweepExpiredSnoozes,
   sweepExpiredStories,
   sweepExpiredTokens,
   sweepExpiredSessions,

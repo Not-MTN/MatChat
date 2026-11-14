@@ -58,6 +58,10 @@ export type PlayerState = {
   source: PlayerSource;
   error: string | null;
   canResume: boolean;
+  /** What the resume offer points at — the chip names it instead of saying "a track". */
+  resumeTrack: Pick<MusicTrack, "trackId" | "title" | "artist" | "artworkUrl"> | null;
+  /** Where it stopped, so the chip can say how far in you were. */
+  resumeAtMs: number;
   shuffle: boolean;
   repeat: RepeatMode;
   quality: AudioQuality;
@@ -93,6 +97,9 @@ type PositionListener = () => void;
 
 let audio: HTMLAudioElement | null = null;
 let prefetchAudio: HTMLAudioElement | null = null;
+let outgoingAudio: HTMLAudioElement | null = null;
+let transitionTimer: ReturnType<typeof setInterval> | null = null;
+let transitionStarting = false;
 let prefetchUrl: string | null = null;
 let status: PlayerStatus = "idle";
 let current: MusicTrack | null = null;
@@ -145,6 +152,8 @@ let coarseSnapshot: PlayerState = {
   source: null,
   error: null,
   canResume: false,
+  resumeTrack: null,
+  resumeAtMs: 0,
   shuffle: false,
   repeat: "off",
   quality: "auto",
@@ -166,6 +175,16 @@ function rebuildCoarse(): PlayerState {
     source,
     error,
     canResume: !!resumeOffer && !current,
+    resumeTrack:
+      resumeOffer && !current
+        ? {
+            trackId: resumeOffer.ref.trackId,
+            title: resumeOffer.ref.title ?? "Last track",
+            artist: resumeOffer.ref.artist ?? "",
+            artworkUrl: resumeOffer.ref.artworkUrl,
+          }
+        : null,
+    resumeAtMs: resumeOffer && !current ? (resumeOffer.positionMs ?? 0) : 0,
     shuffle,
     repeat,
     quality: currentQuality,
@@ -468,6 +487,43 @@ function clearPrefetch() {
   }
 }
 
+function cancelTransition(): void {
+  if (transitionTimer) clearInterval(transitionTimer);
+  transitionTimer = null;
+  if (outgoingAudio) { outgoingAudio.pause(); outgoingAudio = null; }
+  transitionStarting = false;
+  if (audio) audio.volume = volume;
+}
+
+/** Overlap the next queued track; the outgoing element remains alive until the
+ * incoming one actually starts, so a slow load does not cut the first short. */
+async function transitionTo(index: number, seconds: number): Promise<void> {
+  if (!audio || transitionStarting || outgoingAudio) return;
+  const old = audio;
+  transitionStarting = true;
+  outgoingAudio = old;
+  audio = null;
+  const incoming = getAudio();
+  audio = incoming;
+  incoming.volume = 0;
+  await playAt(index);
+  if (audio !== incoming || outgoingAudio !== old || incoming.paused || status !== "playing") {
+    if (outgoingAudio === old) { old.pause(); outgoingAudio = null; }
+    transitionStarting = false;
+    return;
+  }
+  const started = Date.now();
+  const duration = Math.max(100, seconds * 1000);
+  transitionTimer = setInterval(() => {
+    if (audio !== incoming || outgoingAudio !== old || incoming.paused) { cancelTransition(); return; }
+    const fraction = Math.min(1, (Date.now() - started) / duration);
+    incoming.volume = volume * fraction;
+    old.volume = volume * (1 - fraction);
+    if (fraction >= 1 || old.ended) cancelTransition();
+  }, 50);
+  transitionStarting = false;
+}
+
 function getAudio(): HTMLAudioElement {
   if (audio) return audio;
   if (typeof window === "undefined" || typeof Audio === "undefined") {
@@ -498,11 +554,13 @@ function getAudio(): HTMLAudioElement {
   } catch {}
 
   el.addEventListener("loadstart", () => {
+    if (audio !== el) return;
     if (status === "idle") return;
     setStatus("loading");
     setBuffering(true, 0);
   });
   el.addEventListener("playing", () => {
+    if (audio !== el) return;
     setStatus("playing");
     setBuffering(false, getBufferedAheadSec(el));
     writeMediaPosition();
@@ -510,6 +568,7 @@ function getAudio(): HTMLAudioElement {
     startBufferMonitor();
   });
   el.addEventListener("pause", () => {
+    if (audio !== el) return;
     if (status === "playing" || status === "loading") {
       if (el.ended) return;
       setStatus("paused");
@@ -519,6 +578,7 @@ function getAudio(): HTMLAudioElement {
     }
   });
   el.addEventListener("ended", () => {
+    if (audio !== el) return;
     positionMs = 0;
     emitPosition(true);
     stopBufferMonitor();
@@ -589,6 +649,7 @@ function getAudio(): HTMLAudioElement {
     clearMediaSession();
   });
   el.addEventListener("error", () => {
+    if (audio !== el) return;
     let msg = "Couldn't play this track";
     try {
       const code = el.error?.code;
@@ -606,6 +667,7 @@ function getAudio(): HTMLAudioElement {
     }
   });
   el.addEventListener("waiting", () => {
+    if (audio !== el) return;
     if (status === "playing") {
       setStatus("loading");
       setBuffering(true, getBufferedAheadSec(el));
@@ -613,6 +675,7 @@ function getAudio(): HTMLAudioElement {
     handleStall();
   });
   el.addEventListener("stalled", () => {
+    if (audio !== el) return;
     if (status === "playing") {
       setStatus("loading");
       setBuffering(true, getBufferedAheadSec(el));
@@ -620,9 +683,11 @@ function getAudio(): HTMLAudioElement {
     handleStall();
   });
   el.addEventListener("canplay", () => {
+    if (audio !== el) return;
     setBuffering(false, getBufferedAheadSec(el));
   });
   el.addEventListener("canplaythrough", () => {
+    if (audio !== el) return;
     setBuffering(false, getBufferedAheadSec(el));
     // buffer enough that playback never stops
     if (getBufferedAheadSec(el) < BUFFER_AHEAD_SEC) {
@@ -630,9 +695,11 @@ function getAudio(): HTMLAudioElement {
     }
   });
   el.addEventListener("progress", () => {
+    if (audio !== el) return;
     setBuffering(status === "loading", getBufferedAheadSec(el));
   });
   el.addEventListener("timeupdate", () => {
+    if (audio !== el) return;
     positionMs = Math.max(0, (el.currentTime || 0) * 1000);
     const d = el.duration;
     if (Number.isFinite(d) && d > 0) durationMs = d * 1000;
@@ -650,22 +717,21 @@ function getAudio(): HTMLAudioElement {
     }
 
     const dsp = getDspState();
-    const xfade = dsp.crossfadeSec;
-    if (xfade > 0 && durationMs > 8000 && !dsp.sleepTimerEndsAt) {
-      const xfadeMs = xfade * 1000;
-      const remaining = durationMs - positionMs;
-      if (remaining > 0 && remaining < xfadeMs) {
-        setCrossfadeRamp(Math.max(0.08, remaining / xfadeMs));
-        // DJ Automix: trim trailing silence and seamlessly drop into the next queued track
-        if (dsp.djAutomix && remaining < 1500 && queue.length > 1 && status === "playing") {
-          setCrossfadeRamp(1);
-          void next();
-          return;
-        }
-      } else if (positionMs < Math.min(1800, xfadeMs * 0.45)) {
-        setCrossfadeRamp(Math.min(1, 0.2 + positionMs / Math.min(1800, xfadeMs * 0.45)));
-      } else {
-        setCrossfadeRamp(1);
+    const remaining = durationMs - positionMs;
+    // A buffered next item can be handed off just before the boundary even
+    // when crossfade is off. Network and browser buffering can still introduce
+    // a gap; never skip a tail when the next item has not been prefetched.
+    const candidateIndex = repeat === "one" ? queueIndex : nextIndexAfter(queueIndex);
+    const candidate = candidateIndex === null ? null : queue[candidateIndex];
+    const candidateUrl = candidate ? playbackUrl(candidate) : null;
+    const gaplessReady = dsp.crossfadeSec === 0 && prefetchAudio && prefetchAudio.readyState >= 3 &&
+      candidateUrl && prefetchUrl === withQualityParam(candidateUrl, resolvedQuality);
+    const transitionMs = dsp.crossfadeSec > 0 ? dsp.crossfadeSec * 1000 : gaplessReady ? 120 : 0;
+    if (transitionMs && !dsp.sleepTimerEndsAt && !dsp.sleepStopAtTrackEnd &&
+        !current?.clipStopAtMs && status === "playing" && remaining > 0 &&
+        remaining <= transitionMs && durationMs > transitionMs * 2) {
+      if (candidateIndex !== null && candidateIndex >= 0 && current && queue[queueIndex] && sameRef(current, queue[queueIndex])) {
+        void transitionTo(candidateIndex, remaining / 1000);
       }
     }
     emitPosition();
@@ -677,6 +743,7 @@ function getAudio(): HTMLAudioElement {
     }
   });
   el.addEventListener("durationchange", () => {
+    if (audio !== el) return;
     const d = el.duration;
     if (Number.isFinite(d) && d > 0) {
       durationMs = d * 1000;
@@ -685,6 +752,7 @@ function getAudio(): HTMLAudioElement {
     }
   });
   el.addEventListener("seeked", () => {
+    if (audio !== el) return;
     positionMs = Math.max(0, (el.currentTime || 0) * 1000);
     emitPosition(true);
     writeMediaPosition();
@@ -997,6 +1065,7 @@ async function playAt(index: number, startMs?: number, src: PlayerSource = "queu
 }
 
 export async function playAtIndex(index: number): Promise<void> {
+  cancelTransition();
   await playAt(index);
 }
 
@@ -1045,6 +1114,7 @@ if (typeof document !== "undefined") {
 }
 
 export async function play(ref: MusicTrack, startMs?: number, src: PlayerSource = "chat"): Promise<void> {
+  if (outgoingAudio && !transitionStarting) cancelTransition();
   if (!ref?.provider || !ref?.trackId) return;
   const rawUrl = playbackUrl(ref);
   if (!rawUrl) {
@@ -1142,6 +1212,7 @@ export async function play(ref: MusicTrack, startMs?: number, src: PlayerSource 
 }
 
 export function pause(): void {
+  cancelTransition();
   const el = audio;
   if (!el) return;
   try {
@@ -1208,6 +1279,7 @@ export function dismissResume(): void {
 }
 
 export function stop(): void {
+  cancelTransition();
   playGeneration += 1;
   const el = audio;
   if (el) {
@@ -1237,6 +1309,7 @@ export function stop(): void {
 }
 
 export async function next(): Promise<void> {
+  cancelTransition();
   if (queue.length === 0) return;
   if (queueIndex < 0) {
     await playAt(firstIndex());
@@ -1265,6 +1338,7 @@ export function cycleRepeat(): RepeatMode {
 }
 
 export async function prev(): Promise<void> {
+  cancelTransition();
   if (positionMs > 3000 && current) {
     seek(0);
     return;
@@ -1282,6 +1356,7 @@ export async function prev(): Promise<void> {
 }
 
 export function seek(ms: number): void {
+  cancelTransition();
   const el = audio;
   if (!el) return;
   const clamped = Math.max(0, ms);
@@ -1301,6 +1376,7 @@ export function setVolume(v: number): void {
   volume = clamped;
   if (clamped > 0) lastAudibleVolume = clamped;
   if (audio) audio.volume = clamped;
+  if (outgoingAudio && clamped === 0) outgoingAudio.volume = 0;
   persistVolume();
   emitCoarse();
 }
@@ -1318,6 +1394,7 @@ export function toggleMute(): number {
     volume = lastAudibleVolume > 0 ? lastAudibleVolume : 1;
   }
   if (audio) audio.volume = volume;
+  if (outgoingAudio && volume === 0) outgoingAudio.volume = 0;
   persistVolume();
   emitCoarse();
   return volume;
@@ -1429,6 +1506,7 @@ export function moveInQueue(fromIndex: number, toIndex: number): void {
 }
 
 export async function playQueue(tracks: MusicTrack[], startIndex = 0, src: PlayerSource = "queue"): Promise<void> {
+  cancelTransition();
   if (tracks.length === 0) return;
   setQueue(tracks, startIndex);
   await playAt(Math.max(0, Math.min(startIndex, tracks.length - 1)), undefined, "queue");
@@ -1500,6 +1578,8 @@ const SERVER_COARSE: PlayerState = {
   source: null,
   error: null,
   canResume: false,
+  resumeTrack: null,
+  resumeAtMs: 0,
   shuffle: false,
   repeat: "off",
   quality: "auto",

@@ -35,6 +35,7 @@ export function Modal({
   size = "md",
   label,
   abovePlayer = false,
+  fullscreen = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -44,6 +45,7 @@ export function Modal({
   label?: string;
   /** Used by sheets launched above the full-screen music player. */
   abovePlayer?: boolean;
+  fullscreen?: boolean;
 }) {
   // Must be called unconditionally, above the `if (!open) return null` below —
   // the hook manages its own open/closed transitions.
@@ -131,7 +133,7 @@ export function Modal({
 
   return (
     <div
-      className={`mc-backdrop fade-in fixed inset-0 ${abovePlayer ? "z-[70]" : "z-50"} flex flex-col overflow-y-auto p-4 backdrop-blur-[3px]`}
+      className={`mc-backdrop fade-in fixed inset-0 ${abovePlayer ? "z-[70]" : "z-50"} flex flex-col overflow-y-auto ${fullscreen ? "p-0 bg-black" : "p-4 backdrop-blur-[3px]"}`}
       onClick={onClose}
       role="presentation"
     >
@@ -140,7 +142,7 @@ export function Modal({
       <div
         ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
-        className={`modal-in relative m-auto w-full ${width} rounded-2xl border border-line/60 bg-panel/95 shadow-modal backdrop-blur-xl`}
+        className={`modal-in relative m-auto w-full ${fullscreen ? "max-w-none min-h-[100dvh] bg-black" : `${width} rounded-2xl border border-line/60 bg-panel/95 shadow-modal backdrop-blur-sm`}`}
         role="dialog"
         aria-modal="true"
         aria-label={label}

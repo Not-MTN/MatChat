@@ -9,13 +9,13 @@ import {
   type Sticker,
 } from "@/lib/sticker-packs";
 import { clearRecent, recordRecent, useRecent } from "@/lib/recent-picks";
-import { PackMakerModal, useCustomEmojiPacks } from "./CustomEmoji";
+import { PackMakerModal, refreshCustomEmojiPacks, useCustomEmojiPacks } from "./CustomEmoji";
+import { toast } from "sonner";
 import {
   OfflineSignalGraphic,
   PackEmblemIcon,
   PickerCategoryIcon,
   SearchEmptyGraphic,
-  SparklePrismIcon,
 } from "@/components/ui/AppIcons";
 
 export interface StickerPick {
@@ -48,7 +48,7 @@ const StickerTile = React.memo(function StickerTile({
       onClick={() => onPick(s)}
       title={s.label}
       aria-label={`Send ${s.label} sticker`}
-      className={`sticker-tile group relative flex aspect-square w-full items-center justify-center rounded-2xl p-2 transition-all duration-150 hover:scale-105 hover:bg-hover-2/70 active:scale-95 ${
+      className={`sticker-tile group relative flex aspect-square w-full items-center justify-center rounded-2xl p-2 transition-colors duration-150 hover:scale-105 hover:bg-hover-2/70 active:scale-95 ${
         loaded ? "" : "tile-loading"
       }`}
     >
@@ -80,7 +80,7 @@ function StickerGrid({ items, onPick }: { items: Sticker[]; onPick: (s: Sticker)
 
 function SectionTitle({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
-    <div className="sticky -top-1.5 z-[1] mb-1.5 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10.5px] font-bold uppercase tracking-wider text-fog backdrop-blur-md">
+    <div className="sticky -top-1.5 z-[1] mb-1.5 flex items-center justify-between rounded-lg bg-pop/95 px-1.5 py-1 text-[10px] font-bold uppercase tracking-wider text-fog backdrop-blur-sm">
       <span>{children}</span>
       {action}
     </div>
@@ -209,10 +209,11 @@ export function StickerPanel({
 
   return (
     <>
-      {/* Telegram-Style Pack Thumbnail Strip */}
+      <div className="flex min-h-0">
+      {/* Pack rail follows the same side-rail layout as emoji categories. */}
       {!searching && (
-        <div className="flex items-center gap-1 border-b border-line/50 bg-inset/25 px-2 py-1.5">
-          <div className="flex flex-1 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="flex w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-e border-line/50 bg-inset/25 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" style={{ maxHeight: bodyHeight }}>
+          <div className="flex flex-col gap-1">
             {tabs.map((t) => {
               const isActive = active === t.id;
               return (
@@ -222,7 +223,7 @@ export function StickerPanel({
                   title={t.name}
                   aria-label={t.name}
                   onClick={() => scrollTo(t.id)}
-                  className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+                  className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition-colors ${
                     isActive
                       ? "bg-accent/15 text-accent ring-1 ring-accent/35"
                       : "text-fog hover:bg-hover-2 hover:text-ink"
@@ -252,9 +253,10 @@ export function StickerPanel({
           <button
             type="button"
             onClick={() => setPackMakerOpen(true)}
-            className="mc-press shrink-0 rounded-xl bg-accent/15 px-2.5 py-1.5 text-[10.5px] font-bold text-accent transition hover:bg-accent/25"
+            aria-label="Open sticker studio"
+            className="mc-press min-h-11 w-11 shrink-0 rounded-xl bg-accent/15 text-[10px] font-bold text-accent transition hover:bg-accent/25"
           >
-            + Studio
+            +
           </button>
         </div>
       )}
@@ -262,7 +264,7 @@ export function StickerPanel({
       <div
         ref={bodyRef}
         onScroll={handleScroll}
-        className="emoji-scroll overflow-y-auto overscroll-contain px-2.5 py-2 [touch-action:pan-y]"
+        className="emoji-scroll min-w-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2 [touch-action:pan-y]"
         style={{ maxHeight: bodyHeight, minHeight: 190 }}
       >
         {searching ? (
@@ -304,16 +306,13 @@ export function StickerPanel({
                 className="mb-3 last:mb-0"
                 style={{ contentVisibility: "auto", containIntrinsicSize: "auto 290px" }}
               >
-                <SectionTitle
-                  action={
-                    p.badge ? (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-accent/12 px-1.5 py-0.5 text-[9px] font-bold text-accent">
-                        <SparklePrismIcon size={10} />
-                        <span>{p.badge}</span>
-                      </span>
-                    ) : undefined
-                  }
-                >
+                {/*
+                  No badge chip. The pack header used to carry an accent pill
+                  ("ANIMATED", "NITRO FREE") beside every title, which competed
+                  with the section name it was labelling and made a list of eight
+                  packs look like eight adverts. The pack name is the label.
+                */}
+                <SectionTitle>
                   {p.name}
                 </SectionTitle>
                 <StickerGrid items={p.stickers} onPick={pick} />
@@ -323,6 +322,7 @@ export function StickerPanel({
         )}
       </div>
 
+      </div>
       <PackMakerModal open={packMakerOpen} onClose={() => setPackMakerOpen(false)} />
     </>
   );
@@ -396,43 +396,38 @@ const GifTile = React.memo(function GifTile({
   g,
   onPick,
   onBroken,
+  onSave,
+  saving,
 }: {
   g: GifItem;
   onPick: (g: GifItem) => void;
   onBroken: (id: string) => void;
+  onSave: (g: GifItem) => void;
+  saving: boolean;
 }) {
   const [loaded, setLoaded] = useState(false);
   const ratio = g.width && g.height ? g.width / g.height : 16 / 9;
   return (
-    <button
-      type="button"
-      onClick={() => onPick(g)}
-      title={g.title}
-      aria-label={`Send GIF: ${g.title}`}
-      className={`gif-tile group mc-press relative mb-1.5 block w-full overflow-hidden rounded-xl ring-1 ring-white/8 transition hover:ring-accent/60 ${
-        loaded ? "" : "tile-loading"
-      }`}
-      style={{ aspectRatio: String(ratio) }}
-    >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={g.previewUrl}
-        alt={g.title}
-        loading="lazy"
-        decoding="async"
-        draggable={false}
-        onLoad={() => setLoaded(true)}
-        onError={() => onBroken(g.id)}
-        className={`h-full w-full object-cover transition-all duration-200 group-hover:scale-103 ${
-          loaded ? "opacity-100" : "opacity-0"
-        }`}
-      />
-      {g.title && (
-        <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 via-black/35 to-transparent px-2 pb-1 pt-3 text-start text-[10px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
-          {g.title}
-        </span>
-      )}
-    </button>
+    <div className="group relative mb-1.5 break-inside-avoid">
+      <button
+        type="button"
+        onClick={() => onPick(g)}
+        title={g.title}
+        aria-label={`Send GIF: ${g.title}`}
+        className={`gif-tile mc-press relative block w-full overflow-hidden rounded-xl ring-1 ring-white/8 transition hover:ring-accent/60 ${loaded ? "" : "tile-loading"}`}
+        style={{ aspectRatio: String(ratio) }}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={g.previewUrl} alt={g.title} loading="lazy" decoding="async" draggable={false}
+          onLoad={() => setLoaded(true)} onError={() => onBroken(g.id)}
+          className={`h-full w-full object-cover transition-colors duration-200 group-hover:scale-103 ${loaded ? "opacity-100" : "opacity-0"}`} />
+      </button>
+      <button type="button" onClick={() => onSave(g)} disabled={saving}
+        aria-label={`Save ${g.title} as emoji`} title="Save as emoji"
+        className="absolute bottom-1 end-1 grid h-11 w-11 place-items-center rounded-lg bg-black/75 text-white hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">
+        <span aria-hidden="true">{saving ? "…" : "☆"}</span>
+      </button>
+    </div>
   );
 });
 
@@ -452,6 +447,7 @@ export function GifPanel({
   const debounced = useDebounced(effectiveQuery, typedQuery ? 320 : 40);
   const recent = useRecent("gif");
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
+  const [savingGif, setSavingGif] = useState<string | null>(null);
 
   const { data, loading: isLoading, error: isError } = useGifs(debounced);
 
@@ -488,6 +484,23 @@ export function GifPanel({
       provider: g.provider,
     });
     onPick({ url: g.url, width: g.width, height: g.height, label: g.title });
+  };
+
+  const saveGif = async (g: GifItem) => {
+    if (savingGif) return;
+    setSavingGif(g.id);
+    try {
+      const response = await fetch("/api/emojis", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save_gif", url: g.url, title: (g.title || "GIF").slice(0, 60) }),
+      });
+      const result = await response.json() as { error?: string; saved?: boolean };
+      if (!response.ok) throw new Error(result.error || "Could not save GIF");
+      await refreshCustomEmojiPacks();
+      toast.success(result.saved ? localizedUi("Saved as emoji") : localizedUi("Already saved as emoji"));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : localizedUi("Could not save GIF"));
+    } finally { setSavingGif(null); }
   };
 
   const markBroken = (id: string) =>
@@ -544,7 +557,7 @@ export function GifPanel({
             </SectionTitle>
             <div className="columns-2 gap-1.5 sm:columns-3">
               {recentGifs.map((g) => (
-                <GifTile key={`r-${g.id}`} g={g} onPick={pick} onBroken={markBroken} />
+                <GifTile key={`r-${g.id}`} g={g} onPick={pick} onBroken={markBroken} onSave={saveGif} saving={savingGif === g.id} />
               ))}
             </div>
           </section>
@@ -571,7 +584,7 @@ export function GifPanel({
         ) : (
           <div className="columns-2 gap-1.5 sm:columns-3">
             {items.map((g) => (
-              <GifTile key={g.id} g={g} onPick={pick} onBroken={markBroken} />
+              <GifTile key={g.id} g={g} onPick={pick} onBroken={markBroken} onSave={saveGif} saving={savingGif === g.id} />
             ))}
           </div>
         )}

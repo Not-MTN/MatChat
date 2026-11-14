@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { uploadFile } from "./uploads";
 function Plus({ className = "h-4 w-4" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -45,8 +46,8 @@ import {
   type CustomEmojiDef,
   type CustomEmojiPackDef,
 } from "@/lib/premium-emojis";
-import { BuiltinEmojiSvg } from "./BuiltinEmojiSvg";
-import { PackEmblemIcon, SparklePrismIcon, VectorParticleShape } from "@/components/ui/AppIcons";
+import { AnimatedEmoji, CustomEmojiImage } from "./AnimatedEmoji";
+import { PackEmblemIcon, VectorParticleShape } from "@/components/ui/AppIcons";
 
 let initialFetchTriggered = false;
 
@@ -75,14 +76,16 @@ export function useCustomEmojiPacks(): CustomEmojiPackDef[] {
   );
 }
 
-const ANIM_CLASS: Record<CustomEmojiAnim, string> = {
-  float: "mc-emoji-float",
-  pulse: "mc-emoji-pulse",
-  spin: "mc-emoji-spin",
-  sparkle: "mc-emoji-sparkle",
-  shake: "mc-emoji-shake",
-  glow: "mc-emoji-glow",
-};
+/*
+ * Retired here: the looping wobble classes (`mc-emoji-pulse` and friends).
+ *
+ * They used to animate a static SVG so the "premium" packs would appear alive.
+ * Now that the artwork itself animates, a second CSS loop on top of it reads as
+ * a rendering fault rather than a flourish — the keyframes and their
+ * `CustomEmojiAnim` type are still used by the pack-maker's style picker, where
+ * the choice is stored as data, but nothing on screen loops any more. React
+ * pops (`mc-pop`) and the tap burst remain: those answer something the user did.
+ */
 
 const BURST_VECTORS = [
   { tx: "-28px", ty: "-36px", rot: "-24deg" },
@@ -172,10 +175,13 @@ export function InteractiveBurst({
 export function CustomEmojiInline({
   shortcode,
   size = 20,
+  jumbo = false,
   onInspect,
 }: {
   shortcode: string;
   size?: number;
+  /** Jumbo messages paint at 72–112 px and get the larger source. */
+  jumbo?: boolean;
   onInspect?: (def: CustomEmojiDef) => void;
 }) {
   useCustomEmojiPacks();
@@ -184,8 +190,16 @@ export function CustomEmojiInline({
     return <span>:{shortcode}:</span>;
   }
 
-  const isBuiltin = Boolean(def.isBuiltin || def.id?.startsWith("builtin:"));
-
+  /*
+   * Every custom emoji now renders as an animated image.
+   *
+   * The old branch was: built-ins → a hand-drawn SVG badge with a looping CSS
+   * wobble, everything else → whatever URL the pack carried. So the packs
+   * advertised themselves as Telegram/Discord premium emoji and showed an
+   * abstract gradient shape, while `def.imageUrl` (a real Google animation) sat
+   * unused on the same object. There is one renderer now, it animates, and its
+   * fallbacks end at the system glyph rather than at a shape that means nothing.
+   */
   return (
     <span
       role={onInspect ? "button" : undefined}
@@ -199,32 +213,27 @@ export function CustomEmojiInline({
           : undefined
       }
       title={`:${def.shortcode}: · ${def.packTitle ?? "Premium Free"}`}
-      style={
-        isBuiltin
-          ? { width: size, height: size }
-          : {
-              width: size,
-              height: size,
-              background: def.imageUrl ? undefined : def.bgGradient,
-            }
-      }
-      className={`mx-0.5 inline-flex shrink-0 items-center justify-center rounded-md align-text-bottom ${
-        isBuiltin ? "drop-shadow-sm" : "shadow-sm"
-      } ${onInspect ? "cursor-pointer hover:brightness-110" : ""} ${
-        ANIM_CLASS[def.animStyle] ?? "mc-emoji-pulse"
+      className={`mx-0.5 inline-flex shrink-0 items-center justify-center align-text-bottom ${
+        onInspect ? "cursor-pointer transition-transform hover:scale-110" : ""
       }`}
+      style={{ width: size, height: size }}
     >
-      {isBuiltin ? (
-        <BuiltinEmojiSvg shortcode={def.shortcode} size={size} />
-      ) : def.imageUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={def.imageUrl}
-          alt={def.label}
-          className="h-full w-full rounded-md object-cover"
+      {def.imageUrl && !def.isBuiltin ? (
+        <CustomEmojiImage
+          url={def.imageUrl}
+          glyph={def.glyph}
+          size={size}
+          label={def.label}
+          className="rounded-[3px]"
         />
       ) : (
-        <SparklePrismIcon size={Math.max(12, Math.round(size * 0.66))} className="text-white" />
+        <AnimatedEmoji
+          emoji={def.glyph || "✨"}
+          size={size}
+          jumbo={jumbo}
+          variant={def.family === "fluent" ? "fluent" : "noto"}
+          title={def.label}
+        />
       )}
     </span>
   );
@@ -250,30 +259,33 @@ export function EmojiStatusBadge({
 
   const custom = resolveCustomEmoji(trimmed);
   if (custom) {
-    const isBuiltin = Boolean(custom.isBuiltin || custom.id?.startsWith("builtin:"));
+    /*
+     * No looping CSS animation on the badge any more. The image itself loops —
+     * an animation on top of an animation is what made the old status look like
+     * a rendering fault rather than a flourish.
+     */
     return (
       <span
         title={`Emoji status · ${custom.label}`}
-        style={
-          isBuiltin
-            ? { width: size + 2, height: size + 2 }
-            : {
-                width: size + 2,
-                height: size + 2,
-                background: custom.imageUrl ? undefined : custom.bgGradient,
-              }
-        }
-        className={`inline-flex shrink-0 items-center justify-center rounded-full ${
-          ANIM_CLASS[custom.animStyle] ?? "mc-emoji-pulse"
-        } ${className}`}
+        style={{ width: size + 2, height: size + 2 }}
+        className={`inline-flex shrink-0 items-center justify-center rounded-full ${className}`}
       >
-        {isBuiltin ? (
-          <BuiltinEmojiSvg shortcode={custom.shortcode} size={size + 2} />
-        ) : custom.imageUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={custom.imageUrl} alt={custom.label} className="h-full w-full rounded-full object-cover" />
+        {/* The animated status the "Telegram Premium" badge claimed to be. */}
+        {custom.imageUrl && !custom.isBuiltin ? (
+          <CustomEmojiImage
+            url={custom.imageUrl}
+            glyph={custom.glyph}
+            size={size + 2}
+            label={custom.label}
+            className="rounded-full"
+          />
         ) : (
-          <SparklePrismIcon size={Math.max(11, Math.round(size * 0.72))} className="text-white" />
+          <AnimatedEmoji
+            emoji={custom.glyph || "✨"}
+            size={size + 2}
+            variant={custom.family === "fluent" ? "fluent" : "noto"}
+            title={custom.label}
+          />
         )}
       </span>
     );
@@ -283,7 +295,7 @@ export function EmojiStatusBadge({
     <span
       title="Active Emoji Status"
       style={{ fontSize: size, lineHeight: 1 }}
-      className={`mc-emoji-float inline-flex shrink-0 items-center justify-center select-none drop-shadow-sm ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center select-none ${className}`}
     >
       {trimmed}
     </span>
@@ -343,12 +355,13 @@ export function AddPackPopover({
               <PackEmblemIcon packId={pack.id} size={20} />
             </span>
             <div>
-              <div className="flex items-center gap-1.5">
-                <h3 className="text-sm font-bold">{pack.title}</h3>
-                <span className="rounded-full bg-gradient-to-r from-fuchsia-500/20 to-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                  {pack.badge}
-                </span>
-              </div>
+              {/*
+                The "NITRO FREE" / "TG PREMIUM FREE" badge used to sit here, in
+                a fuchsia-to-amber gradient, on every pack. It was the loudest
+                thing in the picker and it promised a subscription product the
+                app does not sell — the packs are simply free. Removed.
+              */}
+              <h3 className="text-sm font-bold">{pack.title}</h3>
               <p className="text-xs text-muted">
                 Clicked <code className="rounded bg-white/10 px-1">:{emoji.shortcode}:</code> · {pack.items.length} animated items
               </p>
@@ -464,7 +477,29 @@ export function PackMakerModal({
     },
   ]);
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const uploadEmoji = async (index: number, file: File) => {
+    setUploading(true);
+    setError(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const prepared = await fetch("/api/emojis/prepare", { method: "POST", body: form });
+      if (!prepared.ok) {
+        const body = await prepared.json() as { error?: string };
+        throw new Error(body.error || "Could not prepare image");
+      }
+      const normalized = new File([await prepared.blob()], "emoji.webp", { type: "image/webp" });
+      const result = await uploadFile(normalized, { kind: "photo" });
+      // Canonical local route applies pack visibility and uploader authorization
+      // for every storage backend, rather than exposing a direct bucket URL.
+      setItems((previous) => previous.map((item, i) => i === index ? { ...item, imageUrl: `/api/files/${result.key}` } : item));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not upload emoji");
+    } finally { setUploading(false); }
+  };
 
   const addRow = useCallback(() => {
     if (items.length >= 12) return;
@@ -486,6 +521,7 @@ export function PackMakerModal({
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (uploading) return;
     if (!title.trim()) {
       setError("Give your pack a title");
       return;
@@ -595,6 +631,7 @@ export function PackMakerModal({
             <button
               type="button"
               onClick={addRow}
+              disabled={uploading}
               className="inline-flex items-center gap-1 rounded-lg bg-accent/15 px-2.5 py-1 text-xs font-semibold text-accent hover:bg-accent/25"
             >
               <Plus className="h-3.5 w-3.5" /> Add Item
@@ -602,19 +639,17 @@ export function PackMakerModal({
           </div>
 
           {items.map((it, idx) => (
-            <div
-              key={idx}
-              className="grid grid-cols-[44px_1fr_1fr_92px_28px] items-center gap-2 rounded-xl border border-line bg-surface/60 p-2"
-            >
+            <div key={idx} className="rounded-xl border border-line bg-surface/60 p-2">
+            <div className="grid grid-cols-[44px_1fr_1fr_92px_28px] items-center gap-2">
               <div
                 style={{ background: it.bgGradient }}
-                className={`flex h-9 w-9 items-center justify-center rounded-lg text-white shadow-sm ${ANIM_CLASS[it.animStyle]}`}
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-white shadow-sm"
               >
                 {it.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={it.imageUrl} alt="" className="h-full w-full rounded-lg object-cover" />
+                  <img src={it.imageUrl} alt="" className="h-full w-full rounded-lg object-cover" loading="lazy" decoding="async" />
                 ) : (
-                  <BuiltinEmojiSvg shortcode={it.shortcode || "star"} size={34} />
+                  <AnimatedEmoji emoji={it.glyph || "✨"} size={34} />
                 )}
               </div>
               <input
@@ -672,6 +707,7 @@ export function PackMakerModal({
                 <button
                   type="button"
                   onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
+                  disabled={uploading}
                   aria-label="Remove item"
                   className="rounded p-1 text-muted hover:text-rose-400"
                 >
@@ -680,6 +716,17 @@ export function PackMakerModal({
               ) : (
                 <span />
               )}
+            </div>
+            <label className="mt-2 block text-xs text-mist">
+              Upload GIF, WebP or PNG (up to 2 MB)
+              <input type="file" accept="image/gif,image/webp,image/png" disabled={uploading || busy}
+                className="mt-1 block w-full text-xs"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = "";
+                  if (file) void uploadEmoji(idx, file);
+                }} />
+            </label>
             </div>
           ))}
         </div>
@@ -696,7 +743,7 @@ export function PackMakerModal({
           </button>
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || uploading}
             className="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50"
           >
             {busy ? "Creating…" : "Publish Free Pack"}

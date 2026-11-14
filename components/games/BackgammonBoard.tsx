@@ -5,7 +5,7 @@ import React, { useState } from "react";
 import type { GamePlayerInfo } from "@/lib/games/client";
 import { BACKGAMMON_BAR, backgammonLegalMoves } from "@/lib/games/backgammon";
 import type { Seat } from "@/lib/games/types";
-import type { BackgammonView } from "./game-ui";
+import { turnBadge, type BackgammonView } from "./game-ui";
 
 /**
  * The backgammon table — the eighth kind, and the first one that is played
@@ -611,7 +611,15 @@ export function BackgammonBoard({
       <div className="bg-rack">
         <div className={`bg-turn ${myTurn ? "bg-turn-mine" : ""}`} data-testid="bg-turn" data-seat={active}>
           <i className="bg-turn-dot" aria-hidden />
-          <b>{myTurn ? "Your turn" : shortName(playerLabel(playerFor(players, active), active))}</b>
+          {/* One vocabulary for every board — see `turnBadge`. */}
+          <b>
+            {finished
+              ? "Game over"
+              : turnBadge(
+                  { status: "active", turnSeat: active, yourSeat },
+                  (seat) => shortName(playerLabel(playerFor(players, seat), seat))
+                )}
+          </b>
           {myTurn && game.dice.length > 0 && !finished && (
             <span>{game.dice.length > 2 ? `${game.dice.length} to play` : game.dice.length === 2 ? "2 to play" : "1 to play"}</span>
           )}

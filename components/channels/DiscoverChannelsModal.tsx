@@ -5,6 +5,8 @@ import React, { useState } from "react";
 import { toast } from "sonner";
 import { useDiscoverChannels, useJoinChannel } from "@/lib/chat-queries";
 import { Avatar } from "@/components/ui/Avatar";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { RowSkeletonList } from "@/components/ui/RowSkeleton";
 import { Modal } from "@/components/ui/Modal";
 
 /**
@@ -67,20 +69,26 @@ export function DiscoverChannelsModal({
 
         <div className="flex-1 overflow-y-auto p-2">
           {discover.isLoading ? (
-            <p className="px-3 py-10 text-center text-sm text-fog"><PersianText text={"Loading channels…"} /></p>
+            <RowSkeletonList rows={6} avatarSize={42} />
           ) : discover.isError ? (
             <p className="px-3 py-10 text-center text-sm text-danger"><PersianText text={"Couldn't load channels."} /></p>
           ) : channels.length === 0 ? (
-            <div className="px-6 py-12 text-center">
-              <p className="text-[15px] font-medium text-ink">
-                {query.trim() ? localizedUi("No channels match that search") : localizedUi("No channels to discover yet")}
-              </p>
-              <p className="mt-1 text-sm text-fog">
-                {query.trim()
+            /* 4.22 — the shared empty state, told apart by the drawing: a
+               search that found nothing wears the magnifier, an empty shelf the
+               people. Same spacing, same weight, same one-line guidance. */
+            <EmptyState
+              art={query.trim() ? "search" : "people"}
+              title={
+                query.trim()
+                  ? localizedUi("No channels match that search")
+                  : localizedUi("No channels to discover yet")
+              }
+              body={
+                query.trim()
                   ? localizedUi("Try a different name or keyword.")
-                  : localizedUi("Public channels created by other people will show up here.")}
-              </p>
-            </div>
+                  : localizedUi("Public channels created by other people will show up here.")
+              }
+            />
           ) : (
             <ul className="overflow-hidden rounded-2xl border border-line bg-panel-2">
               {channels.map((c) => (

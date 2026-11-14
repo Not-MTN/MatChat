@@ -243,7 +243,7 @@ export function DiscordBanner({
             onToggleAnthemMute();
           }}
           title={anthemMuted ? "Unmute anthem preview" : "Mute anthem preview"}
-          className="absolute start-2.5 top-2.5 z-20 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-1 text-[10px] font-semibold text-white/90 backdrop-blur-md transition hover:bg-black/75"
+          className="absolute start-2.5 top-2.5 z-20 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-1 text-[10px] font-semibold text-white/90 backdrop-blur-sm transition hover:bg-black/75"
         >
           {anthemMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3 text-emerald-400" />}
           <span>{anthemPreviewActive && !anthemMuted ? "Anthem playing" : "Anthem"}</span>
@@ -296,8 +296,8 @@ export function DiscordThoughtBubble({
       : bubbleStyle === "speech"
         ? "rounded-2xl rounded-bl-xs border shadow-md"
         : bubbleStyle === "glass"
-          ? "rounded-2xl border backdrop-blur-xl shadow-lg"
-          : "rounded-2xl border shadow-md backdrop-blur-md";
+          ? "rounded-2xl border backdrop-blur-sm shadow-lg"
+          : "rounded-2xl border shadow-md backdrop-blur-sm";
 
   return (
     <div className="relative inline-flex max-w-full items-center" data-discord-thought-bubble="">
@@ -526,11 +526,13 @@ export function ProfileExtendedShowcase({
                 onClick={() => setActiveHighlightIdx(idx)}
                 className="group flex shrink-0 flex-col items-center gap-1"
               >
-                <span className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-full bg-gradient-to-tr from-amber-400 via-fuchsia-500 to-indigo-500 p-[2px] transition-transform group-hover:scale-105">
+                {/* The same ring the story tray uses — one ring language, not a
+                    second gradient that happens to sit beside it. */}
+                <span className="mc-story-ring flex h-12 w-12 items-center justify-center overflow-hidden transition-transform group-hover:scale-105">
                   <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-panel text-accent">
                     {h.mediaUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={h.mediaUrl} alt={h.title} className="h-full w-full object-cover" />
+                      <img src={h.mediaUrl} alt={h.title} className="h-full w-full object-cover" loading="lazy" decoding="async" />
                     ) : h.emoji && h.emoji.startsWith(":") && h.emoji.endsWith(":") ? (
                       <CustomEmojiInline shortcode={h.emoji.slice(1, -1)} size={22} />
                     ) : (
@@ -558,8 +560,7 @@ export function ProfileExtendedShowcase({
                   <img
                     src={highlights[activeHighlightIdx]!.mediaUrl!}
                     alt={highlights[activeHighlightIdx]!.title}
-                    className="h-64 w-full object-cover"
-                  />
+                    className="h-64 w-full object-cover" loading="lazy" decoding="async" />
                 ) : (
                   <div className="flex h-48 items-center justify-center bg-gradient-to-br from-indigo-600/40 to-fuchsia-600/40 text-accent">
                     <SparklePrismIcon size={54} />
@@ -624,7 +625,7 @@ export function ProfileExtendedShowcase({
               >
                 {item.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={item.imageUrl} alt="" className="h-8 w-8 shrink-0 rounded-lg object-cover" />
+                  <img src={item.imageUrl} alt="" className="h-8 w-8 shrink-0 rounded-lg object-cover" loading="lazy" decoding="async" />
                 ) : (
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-300">
                     {item.kind === "song" ? (
@@ -1101,8 +1102,7 @@ export function DiscordActivityCard({
                 src={activity.imageUrl}
                 alt=""
                 referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
+                className="h-full w-full object-cover" loading="lazy" decoding="async" />
             ) : (
               <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" />
@@ -1274,8 +1274,7 @@ export function DiscordMusicShowcase({
             <img
               src={anthemTrack.artworkUrl}
               alt=""
-              className="h-10 w-10 shrink-0 rounded-lg object-cover shadow"
-            />
+              className="h-10 w-10 shrink-0 rounded-lg object-cover shadow" loading="lazy" decoding="async" />
           ) : (
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-300">
               ♫
@@ -1312,8 +1311,7 @@ export function DiscordMusicShowcase({
             <img
               src={pinnedPlaylist.coverUrl}
               alt=""
-              className="h-10 w-10 shrink-0 rounded-lg object-cover shadow"
-            />
+              className="h-10 w-10 shrink-0 rounded-lg object-cover shadow" loading="lazy" decoding="async" />
           ) : (
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
               ☰

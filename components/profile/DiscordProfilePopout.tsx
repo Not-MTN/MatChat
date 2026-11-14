@@ -436,7 +436,7 @@ export function DiscordProfileCardView({
               <div className="flex flex-wrap items-center gap-1.5">
                 <h3
                   style={computeDisplayNameStyle(style)}
-                  className="max-w-[215px] truncate text-[17px] font-bold leading-tight"
+                  className="max-w-[215px] truncate text-[16px] font-bold leading-tight"
                 >
                   {name}
                 </h3>

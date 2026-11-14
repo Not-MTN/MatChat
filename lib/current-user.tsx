@@ -12,16 +12,21 @@ import React, { createContext, useContext } from "react";
  * know which side of the screen a message belongs on.
  */
 const CurrentUserIdContext = createContext<string | null>(null);
+const OfflineCacheContext = createContext(false);
 
 export function CurrentUserProvider({
   userId,
   children,
+  offlineCache = false,
 }: {
   userId: string;
+  offlineCache?: boolean;
   children: React.ReactNode;
 }) {
-  return <CurrentUserIdContext.Provider value={userId}>{children}</CurrentUserIdContext.Provider>;
+  return <CurrentUserIdContext.Provider value={userId}><OfflineCacheContext.Provider value={offlineCache}>{children}</OfflineCacheContext.Provider></CurrentUserIdContext.Provider>;
 }
+
+export function useOfflineCacheEnabled(): boolean { return useContext(OfflineCacheContext); }
 
 /** The signed-in user's id, or null outside the authenticated app shell. */
 export function useCurrentUserId(): string | null {

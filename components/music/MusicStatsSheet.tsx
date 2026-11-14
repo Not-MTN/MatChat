@@ -218,7 +218,6 @@ export function MusicStatsSheet({
                   "linear-gradient(135deg, #065f46 0%, #0f172a 55%, #312e81 100%)",
               }}
             >
-              <div className="pointer-events-none absolute -end-8 -top-8 h-36 w-36 rounded-full bg-fuchsia-500/20 blur-2xl" />
               <div className="text-[11px] font-bold uppercase tracking-widest text-emerald-300">
                 {t("MatChat Sound Persona")}
               </div>
@@ -274,7 +273,7 @@ export function MusicStatsSheet({
                     <div
                       key={hr}
                       title={`${String(hr).padStart(2, "0")}:00 — ${count} plays`}
-                      className="flex-1 rounded-t bg-accent/75 transition-all hover:bg-accent"
+                      className="flex-1 rounded-t bg-accent/75 transition-colors hover:bg-accent"
                       style={{ height: `${pct}%`, opacity: count > 0 ? 1 : 0.2 }}
                     />
                   );

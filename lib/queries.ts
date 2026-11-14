@@ -21,6 +21,8 @@ import type { Db } from "@/lib/db";
 import { randomBytes, randomUUID } from "crypto";
 import {
   attachments,
+  customEmojiItems,
+  customEmojiPacks,
   blockedUsers,
   chats,
   chatInvites,
@@ -39,6 +41,7 @@ import {
   secretChatKeys,
   sessions,
   userSettings,
+  userStories,
   users,
   type DraftAttachment,
 } from "@/db/schema";
@@ -203,6 +206,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
       isPinned: chatParticipants.isPinned,
       pinnedOrder: chatParticipants.pinnedOrder,
       isMuted: chatParticipants.isMuted,
+      mutedUntil: chatParticipants.mutedUntil,
       isArchived: chatParticipants.isArchived,
       folder: chatParticipants.folder,
       lastReadAt: chatParticipants.lastReadAt,
@@ -355,6 +359,7 @@ export async function listChatsForUser(db: Db, userId: string): Promise<ChatSumm
     isPinned: r.isPinned,
     pinnedOrder: r.pinnedOrder,
     isMuted: r.isMuted,
+    mutedUntil: r.mutedUntil?.toISOString() ?? null,
     isArchived: r.isArchived,
     folder: r.folder,
     memberCount: r.type === "direct" || r.type === "saved" || r.type === SECRET_CHAT_TYPE ? null : groupCounts.get(r.id) ?? 0,
@@ -1354,14 +1359,38 @@ export async function reorderPinnedChats(
   return "ok";
 }
 
-export async function setChatMuted(db: Db, chatId: string, userId: string, muted: boolean): Promise<boolean> {
+/**
+ * Mute, unmute, or snooze (7.11) — one row, one write.
+ *
+ * `until` is the snooze half: mute now and unmute at that instant. The client
+ * never has to remember to wake the chat up, because the cleanup sweep reads
+ * `muted_until` and clears both columns when it passes. Any write without
+ * `until` clears it, so a plain unmute can never leave a stale snooze behind to
+ * re-mute the chat an hour later.
+ *
+ * A snooze whose instant has already passed is treated as no mute at all.
+ * Asking for "muted until 09:00" at 09:30 means the quiet part is over, and a
+ * literal mute would leave the chat silent with nothing left to lift it.
+ */
+export async function setChatMuted(
+  db: Db,
+  chatId: string,
+  userId: string,
+  muted: boolean,
+  until: Date | null = null
+): Promise<boolean> {
   const [row] = await db
     .select({ id: chatParticipants.id })
     .from(chatParticipants)
     .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
     .limit(1);
   if (!row) return false;
-  await db.update(chatParticipants).set({ isMuted: muted }).where(eq(chatParticipants.id, row.id));
+  const expired = until !== null && until.getTime() <= Date.now();
+  const untilAt: Date | null = muted && until && !expired ? until : null;
+  await db
+    .update(chatParticipants)
+    .set({ isMuted: muted && !expired, mutedUntil: untilAt })
+    .where(eq(chatParticipants.id, row.id));
   return true;
 }
 
@@ -1384,6 +1413,32 @@ export async function leaveChat(db: Db, chatId: string, userId: string): Promise
   if (chat?.type === SAVED_CHAT_TYPE) return false;
 
   await db.delete(chatParticipants).where(eq(chatParticipants.id, row.id));
+  return true;
+}
+
+/**
+ * Put a chat back in the list after a "removed" toast was undone (7.9).
+ *
+ * This is the exact inverse of `leaveChat`, and it is deliberately narrow: it
+ * re-creates the PARTICIPANT row and nothing else. It cannot resurrect content
+ * (leaving never deleted any), cannot re-add somebody else, and refuses any chat
+ * that has since been deleted or that the caller can no longer see — the undo is
+ * a courtesy on the local list, not a way back into a room you were removed from.
+ */
+export async function rejoinChat(db: Db, chatId: string, userId: string): Promise<boolean> {
+  const [chat] = await db
+    .select({ id: chats.id, type: chats.type })
+    .from(chats)
+    .where(eq(chats.id, chatId))
+    .limit(1);
+  // Saved Messages is per-user and can never be left, so it can never be reused
+  // here either; a vanished chat has nothing to rejoin.
+  if (!chat || chat.type === SAVED_CHAT_TYPE) return false;
+
+  await db
+    .insert(chatParticipants)
+    .values({ chatId, userId, role: "member" })
+    .onConflictDoNothing();
   return true;
 }
 
@@ -1978,6 +2033,7 @@ export async function pushTargetsForChat(
     })
     .from(chatParticipants)
     .innerJoin(pushSubscriptions, eq(pushSubscriptions.userId, chatParticipants.userId))
+    .innerJoin(users, eq(users.id, chatParticipants.userId))
     .leftJoin(userSettings, eq(userSettings.userId, chatParticipants.userId))
     .where(
       and(
@@ -1991,7 +2047,9 @@ export async function pushTargetsForChat(
               inArray(chatParticipants.userId, mentionedUserIds)
             )
           : or(eq(chatParticipants.isMuted, false), isNull(chatParticipants.isMuted)),
-        or(eq(userSettings.notificationsEnabled, true), isNull(userSettings.notificationsEnabled))
+        or(eq(userSettings.notificationsEnabled, true), isNull(userSettings.notificationsEnabled)),
+        // DND is an account-level decision, never bypassed by a mention.
+        ne(users.presenceStatus, "dnd")
       )
     );
 
@@ -2144,6 +2202,15 @@ type RawReplyPreview = {
   type?: string | null;
   musicLabel?: string | null;
   gameLabel?: string | null;
+  /**
+   * The quoted message's first attachment, reduced to what a 34 px square can
+   * actually use. The quote used to be text-only, so replying to a photo showed
+   * "Photo" — the person had to jump to the original to remember WHICH photo.
+   * Only the URL and mime type travel; no sizes, no dimensions, no second query
+   * beyond the one already made for the quote itself.
+   */
+  thumbUrl?: string | null;
+  thumbMime?: string | null;
 };
 
 type RawAttachment = {
@@ -2281,6 +2348,14 @@ async function hydrateMessages(
 
   const replyIds = Array.from(new Set(rows.map((r) => r.replyToId).filter((id): id is string => !!id)));
   const replyMap = new Map<string, RawReplyPreview>();
+  /**
+   * One attachment per quoted message, for the thumbnail in the quote. It is a
+   * second query rather than a join on the query above because the quote query
+   * joins users and returns one row per message; joining attachments there
+   * would multiply the reply rows by their attachment count for a field that is
+   * only ever the first one.
+   */
+  const thumbs = new Map<string, { url: string; mimeType: string | null }>();
   if (replyIds.length > 0) {
     const replyRows = await db
       .select({
@@ -2296,6 +2371,26 @@ async function hydrateMessages(
       .from(messages)
       .innerJoin(users, eq(users.id, messages.senderId))
       .where(inArray(messages.id, replyIds));
+    const thumbRows = await db
+      .select({
+        messageId: attachments.messageId,
+        url: attachments.url,
+        key: attachments.key,
+        mimeType: attachments.mimeType,
+        createdAt: attachments.createdAt,
+      })
+      .from(attachments)
+      .where(inArray(attachments.messageId, replyIds))
+      // First file is the album's cover, so the order has to be defined rather
+      // than "whatever the planner returns".
+      .orderBy(attachments.createdAt);
+    for (const t of thumbRows) {
+      // First by creation time wins: an album's cover is the first file, not
+      // whichever row the database happened to return first.
+      const existing = thumbs.get(t.messageId);
+      if (!existing) thumbs.set(t.messageId, { url: servingUrlFor(t.key, t.url), mimeType: t.mimeType });
+    }
+
     for (const r of replyRows) {
       let musicLabel: string | null = null;
       if (r.type === "music" && r.metadata && typeof r.metadata === "object") {
@@ -2322,6 +2417,8 @@ async function hydrateMessages(
         type: r.type,
         musicLabel,
         gameLabel,
+        thumbUrl: thumbs.get(r.id)?.url ?? null,
+        thumbMime: thumbs.get(r.id)?.mimeType ?? null,
       });
     }
   }
@@ -2504,6 +2601,7 @@ export type MessageSearchHit = {
   senderName: string | null;
   senderUsername: string | null;
   isMine: boolean;
+  filename?: string | null;
 };
 
 /**
@@ -2525,6 +2623,8 @@ export type MessageSearchFilters = {
   from?: string;
   /** Attachment kind every hit must carry. */
   has?: "photo" | "video" | "voice" | "file" | "link";
+  /** Match attachment names instead of message content. */
+  filenames?: boolean;
   /** Only messages sent at or after this ISO timestamp (inclusive). */
   after?: string;
   /** Only messages sent at or before this ISO timestamp (inclusive). */
@@ -2542,7 +2642,7 @@ function hasAttachment(db: Db, kind: NonNullable<MessageSearchFilters["has"]>) {
     return sql`${messages.content} ~* 'https?://'`;
   }
   // A video bubble is stored as either "video" or "video_message".
-  const types = kind === "video" ? ["video", "video_message"] : [kind];
+  const types = kind === "video" ? ["video", "video_message"] : kind === "file" ? ["document", "file"] : [kind];
   return exists(
     db
       .select({ one: sql`1` })
@@ -2585,6 +2685,7 @@ export async function searchMessages(
   // case and answers nothing, the same convention as the too-short term below.
   const hasTerm = term.length >= MIN_SEARCH_QUERY;
   const hasFrom = from.length >= MIN_SEARCH_QUERY;
+  if (filters.filenames && !hasTerm) return [];
   if (!hasTerm && !hasFrom && !filters.has && !filters.after && !filters.before) return [];
 
   const capped = normalizeLimit(limit, DEFAULT_SEARCH_RESULTS, MAX_SEARCH_RESULTS);
@@ -2600,7 +2701,10 @@ export async function searchMessages(
     // In-chat search. Applied alongside the membership join, never instead of
     // it, so a chatId can only ever take rows away.
     filters.chatId ? eq(messages.chatId, filters.chatId) : undefined,
-    hasTerm ? ilike(messages.content, pattern) : undefined,
+    filters.filenames ? isNull(messages.timedSeconds) : undefined,
+    hasTerm ? (filters.filenames
+      ? exists(db.select({ one: sql`1` }).from(attachments).where(and(eq(attachments.messageId, messages.id), ilike(attachments.filename, pattern))))
+      : ilike(messages.content, pattern)) : undefined,
     hasFrom
       ? or(
           ilike(users.username, fromPattern),
@@ -2633,6 +2737,7 @@ export async function searchMessages(
       senderId: messages.senderId,
       senderName: users.name,
       senderUsername: users.username,
+      filename: filters.filenames ? sql<string | null>`(select ${attachments.filename} from ${attachments} where ${attachments.messageId} = ${messages.id} and ${attachments.filename} ilike ${pattern} order by ${attachments.id} limit 1)` : sql<string | null>`null`,
     })
     .from(messages)
     .innerJoin(
@@ -2692,6 +2797,7 @@ export async function searchMessages(
       // the match without the reveal interaction, so `||hidden||` must not show
       // through it the way the message bubble does.
       content: plainTextOf(r.content ?? ""),
+      filename: r.filename,
       createdAt: r.createdAt.toISOString(),
       senderId: r.senderId,
       senderName: r.senderName,
@@ -3428,6 +3534,14 @@ export async function unreferencedObjectKeys(db: Db, keys: string[]): Promise<st
     .where(inArray(attachments.key, wanted));
 
   const referenced = new Set(stillUsed.map((r) => r.key));
+  // Emoji store canonical /api/files URLs with display metadata in a fragment.
+  const emojiUrls = wanted.map((key) => `/api/files/${key}`);
+  const emojiRows = await db.select({ url: customEmojiItems.imageUrl }).from(customEmojiItems)
+    .where(inArray(sql<string>`split_part(${customEmojiItems.imageUrl}, '#', 1)`, emojiUrls));
+  for (const row of emojiRows) referenced.add(row.url.split("#", 1)[0]!.slice("/api/files/".length));
+  const storyRows = await db.select({ url: userStories.mediaUrl }).from(userStories)
+    .where(inArray(userStories.mediaUrl, emojiUrls));
+  for (const row of storyRows) if (row.url) referenced.add(row.url.slice("/api/files/".length));
   return wanted.filter((k) => !referenced.has(k));
 }
 
@@ -3479,6 +3593,72 @@ export async function toggleReaction(
   }
 
   return getMessageForUser(db, messageId, userId);
+}
+
+/**
+ * Who reacted to one message, and with what.
+ *
+ * Scoped by `getMessageForUser`, which is the same read path the message itself
+ * uses — a caller who cannot read the message cannot enumerate its reactions.
+ * Returns null (the route answers 404) rather than an empty list when the
+ * message is not theirs: "no reactions" and "not your message" must not look
+ * the same to a prober.
+ *
+ * The reaction rows are ordered emoji-then-time so the sheet can group without
+ * sorting, group by group: a reaction roster is a small set read rarely, and
+ * client-side sorting of an unordered payload is how a sheet's order becomes
+ * non-deterministic between two readers of the same message.
+ */
+export type ReactionRosterEntry = {
+  emoji: string;
+  isSuper: boolean;
+  userId: string;
+  name: string | null;
+  displayName: string | null;
+  username: string;
+  image: string | null;
+};
+
+export async function messageReactionRoster(
+  db: Db,
+  viewerId: string,
+  messageId: string
+): Promise<ReactionRosterEntry[] | null> {
+  const message = await getMessageForUser(db, messageId, viewerId);
+  if (!message) return null;
+
+  const rows = await db
+    .select({
+      emoji: reactions.emoji,
+      isSuper: reactions.isSuper,
+      userId: reactions.userId,
+      name: users.name,
+      displayName: groupMemberProfiles.nickname,
+      username: users.username,
+      image: users.image,
+      createdAt: reactions.createdAt,
+    })
+    .from(reactions)
+    .innerJoin(users, eq(users.id, reactions.userId))
+    .leftJoin(
+      groupMemberProfiles,
+      and(
+        eq(groupMemberProfiles.userId, reactions.userId),
+        eq(groupMemberProfiles.chatId, message.chatId)
+      )
+    )
+    .where(eq(reactions.messageId, messageId))
+    .orderBy(reactions.emoji, reactions.createdAt);
+
+  return rows.map((r) => ({
+    emoji: r.emoji,
+    isSuper: r.isSuper,
+    userId: r.userId,
+    name: r.name,
+    displayName: r.displayName ?? null,
+    username: r.username,
+    image: r.image,
+  }));
 }
 
 // ── Users ────────────────────────────────────────────────────────────────────
@@ -3629,6 +3809,26 @@ export async function canReadObjectKey(
   key: string
 ): Promise<boolean> {
   if (isAvatarKey(key)) return true;
+  // Public pack art is shared intentionally, but only when the pack creator is
+  // also the object's uploader. A forged pack cannot publish another user's key.
+  const owner = objectKeyUploader(key);
+  if (owner) {
+    const [emoji] = await db.select({ id: customEmojiItems.id }).from(customEmojiItems)
+      .innerJoin(customEmojiPacks, eq(customEmojiPacks.id, customEmojiItems.packId))
+      .where(and(eq(customEmojiPacks.creatorId, owner), eq(customEmojiPacks.isPublic, true),
+        eq(sql<string>`split_part(${customEmojiItems.imageUrl}, '#', 1)`, `/api/files/${key}`))).limit(1);
+    if (emoji) return true;
+  }
+
+
+  const storyRows = await db.select({ author: userStories.userId, expiresAt: userStories.expiresAt })
+    .from(userStories).where(eq(userStories.mediaUrl, `/api/files/${key}`));
+  if (storyRows.some((story) => story.author === viewerId)) return true;
+  if (storyRows.some((story) => story.expiresAt > new Date())) {
+    const { allowedStoryAuthorIdsForViewer } = await import("@/lib/stories");
+    const allowed = await allowedStoryAuthorIdsForViewer(db, viewerId);
+    if (storyRows.some((story) => story.expiresAt > new Date() && allowed.has(story.author))) return true;
+  }
 
   const rows = await db
     .select({ chatId: messages.chatId })

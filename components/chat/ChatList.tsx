@@ -1,11 +1,19 @@
 "use client";
 import { useT as usePersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { toast } from "sonner";
-import { Reorder, useDragControls, type DragControls } from "framer-motion";
 import type { ChatSummary } from "@/lib/chat-format";
-import { chatTitle, formatWhen, lastMessagePreview, presenceLabel, unreadBadge } from "@/lib/chat-format";
+import {
+  chatTitle,
+  formatWhen,
+  isChatQuiet,
+  lastMessagePreview,
+  presenceLabel,
+  snoozeUntil,
+  unreadBadge,
+} from "@/lib/chat-format";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
@@ -15,14 +23,21 @@ import {
   computeNameplateStyle,
 } from "@/lib/discord-profile";
 import { usePrefs } from "@/components/providers";
-import { useLeaveChatList, useReorderPinnedChats, useUpdateChatFlags } from "@/lib/chat-queries";
+import {
+  useLeaveChatList,
+  useReorderPinnedChats,
+  useRestoreChatToList,
+  useUpdateChatFlags,
+} from "@/lib/chat-queries";
 import { useChatActivityMap, activityLabel, type ActivityPerson } from "@/lib/use-typing";
 import { Popover, type RectLike } from "@/components/chat/Popover";
+import { EmptyState } from "@/components/ui/EmptyState";
 import type { SwipeAction } from "@/lib/app-prefs";
 import {
   ROW_HEIGHT_THREE_LINE,
   ROW_HEIGHT_TWO_LINE,
   useListWindow,
+  useNowMinute,
 } from "@/components/chat/use-list-window";
 
 /**
@@ -33,13 +48,18 @@ const SWIPE_COMMIT_PX = 72;
 const SWIPE_DIRECTION_PX = 10;
 const SWIPE_MAX_PX = 96;
 
+/** Everything the long-press menu can do: the swipe actions plus snoozes. */
+type RowAction = SwipeAction | "snooze-1h" | "snooze-tomorrow";
+
 /** The label shown behind a row while it is being swiped. */
-function swipeLabel(action: SwipeAction, chat: ChatSummary): string {
+function swipeLabel(action: SwipeAction, chat: ChatSummary, now: number): string {
   switch (action) {
     case "pin":
       return chat.isPinned ? "Unpin" : "Pin";
     case "mute":
-      return chat.isMuted ? "Unmute" : "Mute";
+      // A snoozed chat is muted, so the gesture that reverses it is still
+      // "Unmute" — the row must not claim to mute something already quiet.
+      return isChatQuiet(chat, now) ? "Unmute" : "Mute";
     case "delete":
       return "Delete";
     case "folder":
@@ -71,7 +91,11 @@ export function ChatList({
 }) {
   const { prefs } = usePrefs();
   const activities = useChatActivityMap();
-  const three = prefs.chatListView === "three";
+  // Simple mode folds the secondary layer of every row: no folder chips, and
+  // the row's third line of meta is dropped. Nothing else about the list
+  // changes — the same conversations, the same actions, less furniture.
+  const simple = prefs.simpleMode;
+  const three = prefs.chatListView === "three" && !simple;
 
   // Pinned chats always sort to the head of `chats` (compareChats / the server
   // ORDER BY), so the split is a stable partition.
@@ -104,6 +128,14 @@ export function ChatList({
     }
     return null;
   }, []);
+  /**
+   * Snooze labels are the one thing on this screen that goes stale without any
+   * data changing, so the list subscribes to a minute tick rather than reading
+   * `Date.now()` during render (which React may repeat or skip at will).
+   */
+  // 0 during server render (nothing time-dependent may render there); the real
+  // clock from the first client commit onward.
+  const now = useNowMinute();
   const { start, end, padTop, padBottom } = useListWindow(
     listChats.length,
     three ? ROW_HEIGHT_THREE_LINE : ROW_HEIGHT_TWO_LINE,
@@ -116,8 +148,10 @@ export function ChatList({
   const updateFlags = useUpdateChatFlags();
   const reorderPinnedChats = useReorderPinnedChats();
   const leaveChat = useLeaveChatList();
+  const restoreChat = useRestoreChatToList();
+  const t = usePersianText();
   const [menu, setMenu] = useState<{ chat: ChatSummary; anchor: RectLike } | null>(null);
-  const [pendingAction, setPendingAction] = useState<{ chat: ChatSummary; kind: "delete" | "folder" } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{ chat: ChatSummary; kind: "folder" } | null>(null);
   const [folderName, setFolderName] = useState("");
   /** The row that opened the menu, so focus can be handed back on close. */
   const menuOpener = useRef<HTMLElement | null>(null);
@@ -158,7 +192,21 @@ export function ChatList({
         // left untouched here and on the server.
         patchChat(chat, { muted: !chat.isMuted }, chat.isMuted ? "Unmuted" : "Muted");
       } else if (action === "delete") {
-        setPendingAction({ chat, kind: "delete" });
+        /*
+         * 7.9 — remove first, ask never. A confirmation modal over a row you
+         * have already decided about is a second decision with the same answer;
+         * an Undo toast is the same safety net with none of the interruption,
+         * and it only appears after the thing it is undoing actually happened.
+         */
+        leaveChat.mutate(chat.id, {
+          onSuccess: () => {
+            toast(`Removed ${chatTitle(chat)}`, {
+              description: "It's out of your list — nothing was deleted.",
+              action: { label: "Undo", onClick: () => restoreChat.mutate(chat.id) },
+            });
+          },
+          onError: (err) => toast.error((err as Error)?.message ?? "Couldn't remove this chat"),
+        });
       } else if (action === "archive") {
         patchChat(
           chat,
@@ -170,7 +218,28 @@ export function ChatList({
         setPendingAction({ chat, kind: "folder" });
       }
     },
-    [patchChat]
+    [patchChat, leaveChat, restoreChat]
+  );
+
+  /**
+   * The menu's actions are the swipe actions plus the two snooze presets.
+   * Keeping one dispatcher means the menu and the swipe gesture cannot drift
+   * into two different ideas of what "mute" does.
+   */
+  const runRowAction = useCallback(
+    (chat: ChatSummary, action: RowAction) => {
+      if (action === "snooze-1h" || action === "snooze-tomorrow") {
+        const until = snoozeUntil(action === "snooze-1h" ? "1h" : "tomorrow");
+        patchChat(
+          chat,
+          { snoozedUntil: until.toISOString() },
+          action === "snooze-1h" ? "Snoozed for 1 hour" : "Snoozed until tomorrow"
+        );
+        return;
+      }
+      runAction(chat, action);
+    },
+    [patchChat, runAction]
   );
 
   const commitPinnedOrder = useCallback(
@@ -183,16 +252,13 @@ export function ChatList({
   );
 
   if (chats.length === 0) {
+    // 4.22 — the same empty state every screen uses, with the chat drawing.
     return (
-      <div className="flex flex-col items-center gap-3 px-6 py-14 text-center">
-        <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-elev text-mist">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M21 11.5a8.38 8.38 0 0 1-9 8.4 9 9 0 0 1-3.6-.7L3 21l1.8-5.1a8.5 8.5 0 0 1-.8-3.7 8.38 8.38 0 0 1 8.4-9 8.38 8.38 0 0 1 8.6 8.3Z" />
-          </svg>
-        </span>
-        <p className="text-sm font-medium text-ink"><Trans text={"No conversations yet"} /></p>
-        <p className="text-[13px] text-fog"><Trans text={"Tap the pencil above to message someone."} /></p>
-      </div>
+      <EmptyState
+        art="chats"
+        title={t("No conversations yet")}
+        body={t("Tap the pencil above to message someone.")}
+      />
     );
   }
 
@@ -222,10 +288,22 @@ export function ChatList({
           {(
             [
               ["archive", menu.chat.isArchived ? "Unarchive" : "Archive"],
-              ["mute", menu.chat.isMuted ? "Unmute" : "Mute"],
+              [
+                "mute",
+                isChatQuiet(menu.chat, now)
+                  ? menu.chat.mutedUntil
+                    ? "Unmute now (snoozed)"
+                    : "Unmute"
+                  : "Mute",
+              ],
+              // 7.11 — the two presets. They live above Pin because they are
+              // the "deal with this later" pair, and a long-press menu is read
+              // top-down: archive, quieten, pin, delete.
+              ["snooze-1h", "Snooze for 1 hour"],
+              ["snooze-tomorrow", "Snooze until tomorrow"],
               ["pin", menu.chat.isPinned ? "Unpin" : "Pin"],
               ["delete", "Delete"],
-            ] as [SwipeAction, string][]
+            ] as [RowAction, string][]
           ).map(([action, label], i) => (
             <li key={action} role="none">
               <button
@@ -236,7 +314,7 @@ export function ChatList({
                 onClick={() => {
                   const chat = menu.chat;
                   closeMenu();
-                  runAction(chat, action);
+                  runRowAction(chat, action);
                 }}
                 className={`w-full px-4 py-2 text-start text-[14px] transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none ${
                   action === "delete" ? "text-danger" : "text-ink"
@@ -286,23 +364,7 @@ export function ChatList({
 
   const actionDialog = (
     <Modal open={!!pendingAction} onClose={() => setPendingAction(null)} size="sm">
-      {pendingAction?.kind === "delete" ? (
-        <div className="space-y-4 p-5">
-          <h2 className="text-lg font-semibold text-ink"><Trans text={"Remove chat?"} /></h2>
-          <p className="text-sm text-fog"><Trans text={"Remove this chat from your list?"} /></p>
-          <div className="flex justify-end gap-2">
-            <button type="button" className="rounded-xl px-4 py-2 text-ink hover:bg-hover-2" onClick={() => setPendingAction(null)}><Trans text={"Cancel"} /></button>
-            <button type="button" className="rounded-xl bg-danger px-4 py-2 text-white" onClick={() => {
-              const id = pendingAction.chat.id;
-              setPendingAction(null);
-              leaveChat.mutate(id, {
-                onSuccess: () => toast.success("Chat removed"),
-                onError: (err) => toast.error((err as Error)?.message ?? "Couldn't remove this chat"),
-              });
-            }}><Trans text={"Remove"} /></button>
-          </div>
-        </div>
-      ) : pendingAction?.kind === "folder" ? (
+      {pendingAction?.kind === "folder" ? (
         <form className="space-y-4 p-5" onSubmit={(event) => {
           event.preventDefault();
           const folder = folderName.trim().slice(0, 40) || null;
@@ -340,6 +402,7 @@ export function ChatList({
           onOpen={onOpen}
           onAction={runAction}
           onMenu={openMenu}
+          now={now}
         />
       ))}
       {padBottom > 0 && <div style={{ height: padBottom }} aria-hidden="true" />}
@@ -363,15 +426,26 @@ export function ChatList({
     <>
       <PinnedReorderGroup
         chats={pinnedChats}
-        activeId={activeId}
-        three={three}
-        activities={activities}
-        swipeAction={prefs.swipeAction}
-        onSelect={onSelect}
-        onOpen={onOpen}
-        onAction={runAction}
-        onMenu={openMenu}
         onCommitOrder={commitPinnedOrder}
+        // The row is passed IN rather than imported by the reorder module, so
+        // the motion runtime's chunk does not have to carry the whole sidebar
+        // and the two modules never import each other.
+        renderRow={(c, grip) => (
+          <ChatRow
+            chat={c}
+            active={c.id === activeId}
+            activity={activities.get(c.id)}
+            three={three}
+            swipeAction={prefs.swipeAction}
+            onSelect={onSelect}
+            onOpen={onOpen}
+            onAction={runAction}
+            onMenu={openMenu}
+            now={now}
+            gripLabel={grip.label}
+            onGripPointerDown={grip.onPointerDown}
+          />
+        )}
       />
       <div className="pb-2" ref={hostRef}>
         {windowedRows}
@@ -383,166 +457,19 @@ export function ChatList({
 }
 
 /**
- * The pinned section, reorderable by dragging its grip (touch or mouse).
+ * 6.7 — the reorder runtime is code-split.
  *
- * This is the ONLY place a chat's order can be rearranged, and it deliberately
- * sits above the ordinary list so the two never share a gesture: dragging a
- * pinned row reorders it, while every other interaction (tap to open, swipe
- * actions, the long-press menu, right-click) still lives on the row and is
- * untouched by the grip. Committing sends the whole pinned arrangement through
- * useReorderPinnedChats, whose optimistic cache write + per-field rollback keep
- * the sidebar in sync with the server.
+ * `framer-motion` is the only third-party animation dependency in the tree and
+ * it is used for exactly one thing: dragging a pinned row. Importing it at the
+ * top of this file put the whole motion runtime in the sidebar's chunk, so the
+ * first paint of a chat list downloaded a drag library. The group now lives in
+ * its own module and is loaded on demand — the sidebar renders plain rows until
+ * reorder mode opens, which is the only moment a drag can start.
  */
-function PinnedReorderGroup({
-  chats,
-  activeId,
-  three,
-  activities,
-  swipeAction,
-  onSelect,
-  onOpen,
-  onAction,
-  onMenu,
-  onCommitOrder,
-}: {
-  chats: ChatSummary[];
-  activeId?: string;
-  three: boolean;
-  activities: ReturnType<typeof useChatActivityMap>;
-  swipeAction: SwipeAction;
-  onSelect: (id: string) => void;
-  onOpen: (chat: ChatSummary) => void;
-  onAction: (chat: ChatSummary, action: SwipeAction) => void;
-  onMenu: (chat: ChatSummary, anchor: RectLike, opener: HTMLElement | null) => void;
-  onCommitOrder: (orderedIds: string[]) => void;
-}) {
-  // Local order during the drag; the authoritative order lives in the server
-  // and arrives back through `chats`. Reset whenever the pinned set itself
-  // changes (a pin/unpin elsewhere) — but never mid-drag.
-  const [order, setOrder] = useState<string[]>(() => chats.map((c) => c.id));
-  const dragging = useRef(false);
-  useEffect(() => {
-    if (dragging.current) return;
-    setOrder((prev) => {
-      const prevSet = new Set(prev);
-      const nextSet = chats.map((c) => c.id);
-      if (prev.length === nextSet.length && nextSet.every((id) => prevSet.has(id))) {
-        return prev; // same members — keep the arrangement the user is making
-      }
-      return nextSet;
-    });
-  }, [chats]);
-
-  const byId = useMemo(() => new Map(chats.map((c) => [c.id, c])), [chats]);
-
-  const handleReorder = useCallback((next: string[]) => {
-    setOrder(next);
-  }, []);
-
-  const handleDragEnd = useCallback(() => {
-    dragging.current = false;
-  }, []);
-
-  const commit = useCallback(() => {
-    onCommitOrder(order);
-  }, [onCommitOrder, order]);
-
-  return (
-    <Reorder.Group
-      axis="y"
-      values={order}
-      onReorder={handleReorder}
-      className="m-0 list-none p-0"
-    >
-      {order.map((id, index) => {
-        const c = byId.get(id);
-        if (!c) return null;
-        return (
-          <PinnedChatItem
-            key={id}
-            chat={c}
-            active={activeId === c.id}
-            activity={activities.get(c.id)}
-            three={three}
-            swipeAction={swipeAction}
-            onSelect={onSelect}
-            onOpen={onOpen}
-            onAction={onAction}
-            onMenu={onMenu}
-            onDragStart={() => {
-              dragging.current = true;
-            }}
-            onDragEnd={() => {
-              handleDragEnd();
-              commit();
-            }}
-            last={index === order.length - 1}
-          />
-        );
-      })}
-    </Reorder.Group>
-  );
-}
-
-function PinnedChatItem({
-  chat,
-  active,
-  activity,
-  three,
-  swipeAction,
-  onSelect,
-  onOpen,
-  onAction,
-  onMenu,
-  onDragStart,
-  onDragEnd,
-  last,
-}: {
-  chat: ChatSummary;
-  active: boolean;
-  activity: ActivityPerson[] | undefined;
-  three: boolean;
-  swipeAction: SwipeAction;
-  onSelect: (id: string) => void;
-  onOpen: (chat: ChatSummary) => void;
-  onAction: (chat: ChatSummary, action: SwipeAction) => void;
-  onMenu: (chat: ChatSummary, anchor: RectLike, opener: HTMLElement | null) => void;
-  onDragStart: () => void;
-  onDragEnd: () => void;
-  last: boolean;
-}) {
-  const controls: DragControls = useDragControls();
-  return (
-    <Reorder.Item
-      value={chat.id}
-      dragListener={false}
-      dragControls={controls}
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
-      className="m-0 list-none p-0"
-      style={{ marginBottom: last ? 4 : 0 }}
-    >
-      <ChatRow
-        chat={chat}
-        active={active}
-        activity={activity}
-        three={three}
-        swipeAction={swipeAction}
-        onSelect={onSelect}
-        onOpen={onOpen}
-        onAction={onAction}
-        onMenu={onMenu}
-        gripLabel={chatTitle(chat)}
-        onGripPointerDown={(e) => {
-          // Starting the drag from the grip only: the rest of the row keeps its
-          // tap/swipe/long-press behaviour untouched. `snapToCursor` keeps the
-          // row under the finger from the very first pixel.
-          controls.start(e, { snapToCursor: true });
-        }}
-      />
-    </Reorder.Item>
-  );
-}
+const PinnedReorderGroup = dynamic(
+  () => import("./PinnedReorderGroup").then((m) => m.PinnedReorderGroup),
+  { ssr: false }
+);
 
 /**
  * One conversation row.
@@ -560,10 +487,13 @@ const ChatRow = React.memo(function ChatRow({
   onOpen,
   onAction,
   onMenu,
+  now,
   gripLabel,
   onGripPointerDown,
 }: {
   chat: ChatSummary;
+  /** The shared minute tick, so a snooze that ends while you watch updates. */
+  now: number;
   active: boolean;
   activity: ActivityPerson[] | undefined;
   three: boolean;
@@ -576,6 +506,11 @@ const ChatRow = React.memo(function ChatRow({
   gripLabel?: string;
   onGripPointerDown?: (e: React.PointerEvent<HTMLElement>) => void;
 }) {
+  // Read the preference here rather than plumbing it through three wrappers:
+  // simple mode is a display rule about this row, and ChatRow is where the row
+  // is drawn.
+  const { prefs: rowPrefs } = usePrefs();
+  const simple = rowPrefs.simpleMode;
   const title = chatTitle(c);
   const presence = c.peer ? presenceLabel(c.peer) : { text: "", online: false };
   const preview = lastMessagePreview(c.lastMessage, c.type);
@@ -594,7 +529,7 @@ const ChatRow = React.memo(function ChatRow({
   const subtitle = activity ?? preview ?? fallback;
   const unread = c.unreadCount > 0;
   const badge = unreadBadge(c.unreadCount);
-  const label = useMemo(() => swipeLabel(swipeAction, c), [swipeAction, c]);
+  const label = useMemo(() => swipeLabel(swipeAction, c, now), [swipeAction, c, now]);
 
   return (
     <SwipeRow
@@ -629,7 +564,7 @@ const ChatRow = React.memo(function ChatRow({
                 )
               : undefined
           }
-          className={`group flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5 text-start transition-all ${
+          className={`group flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2 text-start transition-colors ${three ? "h-[84px]" : "h-[68px]"} ${
             active ? "chat-row-active" : "hover:bg-hover active:bg-hover-2 hover:shadow-sm"
           }`}
           aria-pressed={active}
@@ -638,7 +573,7 @@ const ChatRow = React.memo(function ChatRow({
           <Avatar
             label={title}
             src={c.peer?.image}
-            size={52}
+            size={three ? 52 : 48}
             online={c.peer?.isOnline}
             presence={c.peer?.presence}
             decoration={c.peer?.avatarDecoration}
@@ -649,7 +584,10 @@ const ChatRow = React.memo(function ChatRow({
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
             {/* Mute is shown next to the title; the unread badge is untouched. */}
-            {c.isMuted ? <MutedGlyph /> : null}
+            {/* A snoozed chat gets the same glyph with the hour it wakes up as
+                its label: the difference between "quiet forever" and "quiet
+                until 9" is exactly what the user needs to see at a glance. */}
+            {isChatQuiet(c, now) ? <MutedGlyph until={c.mutedUntil} /> : null}
             {c.type === "secret" ? <LockGlyph /> : null}
             <span
               style={c.peer ? computeDisplayNameStyle(c.peer.profileStyle) : undefined}
@@ -663,7 +601,7 @@ const ChatRow = React.memo(function ChatRow({
             {/* The tick rides on the person, not the conversation: only a direct
                 chat has a peer to be ticked, and a group's title is its own. */}
             <OfficialMark id={c.peer?.id} size={13} />
-            {c.folder ? (
+            {c.folder && !simple ? (
               <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-accent">
                 {c.folder}
               </span>
@@ -699,7 +637,7 @@ const ChatRow = React.memo(function ChatRow({
             <span
               aria-label={`${c.unreadCount} unread ${c.unreadCount === 1 ? "message" : "messages"}`}
               className={`unread-badge inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${
-                c.isMuted ? "muted bg-pressed text-mist" : "bg-accent text-white"
+                isChatQuiet(c, now) ? "muted bg-pressed text-mist" : "bg-accent text-white"
               }`}
             >
               {badge}
@@ -912,8 +850,16 @@ function PinnedGlyph() {
   );
 }
 
-function MutedGlyph() {
+function MutedGlyph({ until }: { until?: string | null }) {
   const translateStaticLabel = usePersianText();
+  // The label is the whole accessible difference between muted and snoozed;
+  // the drawing stays identical so the row does not grow a second icon.
+  const label = until
+    ? translateStaticLabel("Snoozed until {when}").replace(
+        "{when}",
+        new Date(until).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+      )
+    : translateStaticLabel("Muted");
   return (
     <svg
       className="h-3.5 w-3.5 shrink-0 text-fog"
@@ -923,7 +869,7 @@ function MutedGlyph() {
       strokeWidth="1.9"
       strokeLinecap="round"
       strokeLinejoin="round"
-      aria-label={translateStaticLabel("Muted")}
+      aria-label={label}
       role="img"
     >
       <path d="M3 3l18 18" />

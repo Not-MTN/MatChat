@@ -19,6 +19,7 @@ import {
 import { formatBytes, formatDuration } from "./uploads";
 import { MediaViewer } from "./MediaViewer";
 import {
+  audioPeaks,
   mayStreamFallback,
   progressBytesLabel,
   progressFraction,
@@ -132,19 +133,26 @@ export function MessageAttachments({
     const cols = 2;
     return (
       <>
-        <div className="mt-1.5 grid gap-1" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+        {/*
+          4.14 — albums had a 4px gap, a 6px radius and no ring, while a single
+          photo had a 12px radius and a ring, and stickers and GIFs had their own
+          third and fourth language. One geometry now: 6px gap, the media radius
+          token, and the same hairline ring on every tile — so a two-photo album
+          and a one-photo message read as the same object at different sizes.
+        */}
+        <div className="mt-1.5 grid gap-1.5" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
           {attachments.map((a) => (
             <button
               key={a.id}
               type="button"
               onClick={() => openViewer(a)}
               aria-label={`Open ${a.filename ?? "photo"}`}
-              className="block overflow-hidden"
+              className="media-ring block overflow-hidden rounded-[var(--radius-md)] bg-black/20 ring-1 ring-white/10"
             >
               <AttachmentImage
                 a={a}
                 alt={a.filename ?? "photo"}
-                className="aspect-square w-full rounded-md object-cover"
+                className="aspect-square w-full object-cover"
               />
             </button>
           ))}
@@ -203,7 +211,7 @@ function AttachmentView({
             type="button"
             onClick={() => onOpen?.(a)}
             aria-label={translateStaticLabel("Open GIF")}
-            className="media-ring relative block overflow-hidden rounded-xl bg-black/20 ring-1 ring-white/10"
+            className="media-ring relative block overflow-hidden rounded-[var(--radius-md)] bg-black/20 ring-1 ring-white/10"
             style={{ aspectRatio: String(ratio), width: "min(280px, 100%)" }}
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -327,7 +335,7 @@ function ConcealedVeil() {
   return (
     <div
       data-timed-concealed=""
-      className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-canvas/80 backdrop-blur-xl"
+      className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-canvas/80 backdrop-blur-sm"
     >
       <span className="flex items-center gap-1.5 rounded-full bg-panel/90 px-3 py-1.5 text-[10px] font-semibold text-mist ring-1 ring-line">
         <ShieldGlyph />
@@ -379,7 +387,7 @@ function AttachmentImage({
   if (blobUrl) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
-      <img src={blobUrl} alt={alt} draggable={false} className={className} />
+      <img src={blobUrl} alt={alt} draggable={false} className={className} loading="lazy" decoding="async" />
     );
   }
   // Still downloading, or this device could not open it. Either way the tile says
@@ -458,8 +466,7 @@ function PhotoBubble({
               src={blobUrl}
               alt={a.filename ?? "Photo"}
               draggable={false}
-              className="max-h-[340px] w-auto max-w-full object-cover"
-            />
+              className="max-h-[340px] w-auto max-w-full object-cover" loading="lazy" decoding="async" />
           </button>
         ) : (
           <div
@@ -526,7 +533,7 @@ function PhotoBubble({
             data-spoiler-veil=""
             className="absolute inset-0 flex items-center justify-center bg-black/35"
           >
-            <span className="rounded-full border border-white/25 bg-black/70 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-white shadow backdrop-blur-md">
+            <span className="rounded-full border border-white/25 bg-black/70 px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-white shadow backdrop-blur-sm">
               SPOILER · Tap to reveal
             </span>
           </span>
@@ -1044,7 +1051,7 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
             <span className="absolute -inset-0.5 rounded-full border-2 border-transparent border-t-current opacity-70 animate-spin" />
           )}
         </button>
-        <div className="media-track relative flex h-7 min-w-0 flex-1 items-center overflow-hidden rounded-lg px-1">
+        <div className="media-track relative flex h-7 min-w-0 flex-1 items-center rounded-lg px-1">
           {!blobUrl && !error ? (
             <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-black/20">
               <div
@@ -1062,7 +1069,7 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
             </button>
           ) : (
             <VoiceWaveform
-              seed={a.id}
+              blobUrl={blobUrl ?? ""}
               active={isMine}
               mine={mine}
               duration={duration}
@@ -1106,13 +1113,13 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
 }
 
 function VoiceWaveform({
-  seed,
+  blobUrl,
   active,
   mine,
   duration,
   onScrub,
 }: {
-  seed: string;
+  blobUrl: string;
   active: boolean;
   mine: boolean;
   duration: number;
@@ -1121,42 +1128,57 @@ function VoiceWaveform({
   const { positionMs } = usePlayerPosition();
   const pos = active ? positionMs : 0;
   const pct = duration ? Math.min(100, (pos / duration) * 100) : 0;
-  const bars = 22;
+  const [decoded, setDecoded] = useState<{ url: string; peaks: number[] } | null>(null);
+  const [hover, setHover] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    void (async () => {
+      let context: AudioContext | undefined;
+      try {
+        // Only local, already-downloaded blobs are decoded. No extra server
+        // request and no persistent copy of voice or secret-chat audio.
+        if (!blobUrl.startsWith("blob:")) return;
+        const blob = await (await fetch(blobUrl, { signal: controller.signal })).blob();
+        if (blob.size > 20 * 1024 * 1024 || cancelled) return;
+        const bytes = await blob.arrayBuffer();
+        context = new AudioContext();
+        const audio = await context.decodeAudioData(bytes);
+        const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
+        if (!cancelled) setDecoded({ url: blobUrl, peaks: audioPeaks(channels) });
+      } catch {
+        // Unsupported codec or revoked URL: the neutral bars still allow seek.
+      } finally {
+        if (context) void context.close().catch(() => {});
+      }
+    })();
+    return () => { cancelled = true; controller.abort(); };
+  }, [blobUrl]);
+  const peaks = decoded?.url === blobUrl ? decoded.peaks : Array(22).fill(0);
+  const displayTime = (fraction: number) => formatDuration(Math.round(fraction * duration));
   return (
-    <div
-      className="flex h-6 w-full cursor-pointer items-center justify-between gap-[2px] touch-none select-none"
-      data-voice-waveform=""
-      onClick={(e) => {
-        if (!onScrub) return;
-        const rect = e.currentTarget.getBoundingClientRect();
-        if (rect.width <= 0) return;
-        const isRtl =
-          typeof document !== "undefined" &&
-          document.documentElement.dir === "rtl";
-        const raw = (e.clientX - rect.left) / rect.width;
-        onScrub(isRtl ? 1 - raw : raw);
-      }}
-    >
-      {Array.from({ length: bars }, (_, idx) => {
-        const ch = seed.charCodeAt(idx % Math.max(1, seed.length)) || 42;
-        const h = 24 + ((ch * (idx + 3) * 17) % 72);
-        const filled = (idx / bars) * 100 <= pct;
-        return (
-          <span
-            key={idx}
-            className={`w-[3px] rounded-full transition-colors ${
-              filled
-                ? mine
-                  ? "bg-white"
-                  : "bg-accent"
-                : mine
-                  ? "bg-white/35"
-                  : "bg-mist/35"
-            }`}
-            style={{ height: `${h}%` }}
-          />
-        );
-      })}
+    <div className="relative flex h-6 w-full items-center justify-between gap-[2px] select-none rounded focus-within:ring-2 focus-within:ring-accent" data-voice-waveform="">
+      {peaks.map((peak, idx) => (
+        <span key={idx} aria-hidden="true" className={`w-[3px] rounded-full transition-colors ${
+          (idx / peaks.length) * 100 <= pct
+            ? mine ? "bg-white" : "bg-accent"
+            : mine ? "bg-white/35" : "bg-mist/35"
+        }`} style={{ height: `${Math.max(12, peak * 100)}%` }} />
+      ))}
+      <input
+        type="range" min={0} max={1000} step={1} value={Math.round(pct * 10)}
+        aria-label="Seek voice message" aria-valuetext={displayTime(pct / 100)}
+        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+        onChange={(e) => onScrub?.(Number(e.target.value) / 1000)}
+        onPointerMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (!rect.width) return;
+          const raw = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+          setHover(document.documentElement.dir === "rtl" ? 1 - raw : raw);
+        }}
+        onPointerLeave={() => setHover(null)}
+      />
+      {hover !== null && duration > 0 && <span className="pointer-events-none absolute bottom-full start-1/2 z-10 -translate-x-1/2 rounded bg-pop px-1 text-[10px] text-ink shadow-pop">{displayTime(hover)}</span>}
     </div>
   );
 }

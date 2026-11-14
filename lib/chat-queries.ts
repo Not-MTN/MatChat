@@ -60,6 +60,9 @@ import {
   type SecretSearchEntry,
 } from "@/lib/secret-search-index";
 import { undoLabelFor, undoWindowMs, useUndoGate } from "@/lib/undo-send";
+import { useCurrentUserId, useOfflineCacheEnabled } from "@/lib/current-user";
+import { loadOfflineMessages, saveOfflineMessages } from "@/lib/offline-messages";
+import { listQueuedSends, saveQueuedSend, removeQueuedSend, notifyQueueChanged } from "@/lib/offline-send-queue";
 
 /**
  * Client data layer — this is what makes conversations live.
@@ -384,8 +387,22 @@ export function useChatsQueryClient() {
 
 /** The caller's conversations, most recently active first. */
 export function useChats() {
-  // While the stream is up, the poll is only a reconcile pass (see the module
-  // docblock); when it is down it is the update path again.
+  /*
+   * Everything is real-time: the stream is the update path, polling is the
+   * safety net.
+   *
+   * These used to be 2.5s (list) and 900ms (messages) while the stream was up,
+   * with a 12s/20s "idle" interval used only when it was not. That is backwards
+   * — a connected client was refetching a list every 2.5 seconds and the open
+   * thread every 0.9 seconds *in addition to* receiving a frame for every change,
+   * which is where most of the app's felt cost came from: a request roughly
+   * every second per open chat, competing with typing, uploads and rendering.
+   *
+   * The stream carries the update, so the poll only has to repair a missed
+   * frame: 20s for the list and 12s for the thread while connected (the cursor
+   * poll also still runs for a reconnect gap), and the fast intervals are kept
+   * for the case they were designed for — a client that is NOT connected.
+   */
   const live = useRealtimeStatus();
   const interval = live ? CHATS_IDLE_POLL_MS : CHATS_POLL_MS;
 
@@ -398,7 +415,7 @@ export function useChats() {
     // so a remount or tab switch should not trigger another full round trip.
     // Bounded by the fast interval either way: going stale later than that would
     // make a reconnect feel sluggish.
-    staleTime: CHATS_POLL_MS,
+    staleTime: live ? CHATS_IDLE_POLL_MS : CHATS_POLL_MS,
   });
 }
 
@@ -582,7 +599,10 @@ export function useTrustSecretIdentity(chatId: string | null) {
  */
 const fullRefreshRequested = new Map<string, boolean>();
 
-export function useMessages(chatId: string | null) {
+export function useMessages(chatId: string | null, ordinaryChat = false) {
+  const userId = useCurrentUserId();
+  const offlineCache = useOfflineCacheEnabled();
+  const hydratedChat = useRef<string | null>(null);
   const queryClient = useQueryClient();
   const activeTopicId = useActiveChatTopic(chatId);
   const key = useMemo(
@@ -604,7 +624,8 @@ export function useMessages(chatId: string | null) {
     queryFn: async () => {
       if (!chatId) return [];
 
-      const existing = queryClient.getQueryData<MessageRow[]>(key) ?? [];
+      const hadOfflineSnapshot = hydratedChat.current === chatId;
+      const existing = hadOfflineSnapshot ? [] : queryClient.getQueryData<MessageRow[]>(key) ?? [];
       // Optimistic rows carry client-only ids (not uuids); using one as the
       // keyset cursor would make the API reject the poll with a 400.
       let last: MessageRow | undefined;
@@ -642,7 +663,14 @@ export function useMessages(chatId: string | null) {
       // Re-read the cache *after* the await: a poll that started before you
       // pressed send would otherwise merge back the optimistic row that the
       // mutation's onSuccess has already replaced, showing the message twice.
-      const current = queryClient.getQueryData<MessageRow[]>(key) ?? [];
+      const allCurrent = queryClient.getQueryData<MessageRow[]>(key) ?? [];
+      // A fresh server page replaces an offline snapshot, including deletions and
+      // revoked content; preserve only optimistic rows, never stale cached rows.
+      const current = hadOfflineSnapshot ? allCurrent.filter((m) => isTempId(m.id)) : allCurrent;
+      if (hadOfflineSnapshot) hydratedChat.current = null;
+      if (offlineCache && ordinaryChat && userId && !activeTopicId) {
+        try { saveOfflineMessages(window.localStorage, userId, chatId, needsFullRefresh ? fresh : mergeMessages(current, fresh)); } catch { /* storage unavailable */ }
+      }
 
       // Initial/full refreshes replace recent metadata; cursor polls merge in
       // new rows. Rows still in flight are kept either way.
@@ -662,6 +690,17 @@ export function useMessages(chatId: string | null) {
       return mergeMessages(current, fresh);
     },
   });
+
+  // Only hydrate while offline and only for a known ordinary conversation. A
+  // secret chat's decrypted React cache must never be persisted by this feature.
+  useEffect(() => {
+    if (!offlineCache || !ordinaryChat || !userId || !chatId || activeTopicId || navigator.onLine) return;
+    if (queryClient.getQueryData<MessageRow[]>(key) !== undefined) return;
+    try {
+      const rows = loadOfflineMessages(window.localStorage, userId, chatId);
+      if (rows) { hydratedChat.current = chatId; queryClient.setQueryData(key, rows); }
+    } catch { /* storage unavailable */ }
+  }, [offlineCache, ordinaryChat, userId, chatId, activeTopicId, queryClient, key]);
 
   // Coming back to the tab: catch up on anything that changed while away.
   const refetch = query.refetch;
@@ -1169,19 +1208,44 @@ export function useSendMessage(
    * only text is restorable, only into an empty box — belong with the send, not
    * at every call site that could ever make one.
    */
-  hooks?: { restoreTo?: Dispatch<SetStateAction<string>> }
+  hooks?: { restoreTo?: Dispatch<SetStateAction<string>>; allowOfflineQueue?: boolean }
 ) {
   const queryClient = useQueryClient();
+  const userId = useCurrentUserId();
 
   const mutation = useMutation({
-    mutationFn: (input: SendMessageInput) =>
-      postSend(chatId, input, () => {
-        // The other person's devices changed under this chat. The banner's
-        // identity check would notice on its own within minutes; it is asked now
-        // because "they are on a new device" is news the sender should not get
-        // later than the message that found it out.
-        if (chatId) void queryClient.invalidateQueries({ queryKey: chatKeys.secretIdentity(chatId) });
-      }),
+    // React Query normally pauses offline mutations in memory. Run this mutation
+    // even offline so the send is durably saved before the UI reports it queued.
+    networkMode: "always",
+    mutationFn: async (input: SendMessageInput): Promise<MessageRow | null> => {
+      const queue = () => {
+        const draft = typeof input === "string" ? { content: input } : input;
+        if (!hooks?.allowOfflineQueue || !chatId || !userId || !draft.clientKey || draft.secretText != null || draft.timedSeconds || draft.attachments?.some((attachment) => attachment.url.startsWith("blob:"))) {
+          throw new Error("This message cannot be queued offline. Reconnect and retry.");
+        }
+        const body = sendPayload(chatId, input);
+        saveQueuedSend(window.localStorage, { userId, chatId, clientKey: draft.clientKey, createdAt: Date.now(), body, error: null });
+        notifyQueueChanged();
+        return null;
+      };
+      if (typeof navigator !== "undefined" && !navigator.onLine) return queue();
+      // Do not overtake a queued earlier message in the same account.
+      let hasQueuedSends = false;
+      if (hooks?.allowOfflineQueue && userId) {
+        try { hasQueuedSends = listQueuedSends(window.localStorage, userId).length > 0; } catch { /* online sends still work without storage */ }
+      }
+      if (hasQueuedSends) return queue();
+      try {
+        return await postSend(chatId, input, () => {
+          if (chatId) void queryClient.invalidateQueries({ queryKey: chatKeys.secretIdentity(chatId) });
+        });
+      } catch (error) {
+        // A network failure can happen after the server accepted the request.
+        // Replaying the same clientKey is safe; HTTP failures remain visible.
+        if (error instanceof TypeError) return queue();
+        throw error;
+      }
+    },
     onMutate: async (input) => {
       if (!chatId) return { tempId: undefined as string | undefined, previous: undefined };
       const key = chatKeys.messages(chatId);
@@ -1285,7 +1349,8 @@ export function useSendMessage(
       );
     },
     onSuccess: async (message, input, context) => {
-      if (!chatId) return;
+      // Null means durably queued, not delivered. Keep the optimistic clock.
+      if (!chatId || !message) return;
       // Where the row lands is decided by the SERVER's answer: if the sender quoted a
       // reply inside a thread, the server flattened that to the root, and the message
       // belongs on the root's page rather than on a page for the id the client guessed.
@@ -1332,7 +1397,16 @@ export function useSendMessage(
     windowMs,
     dispatch: (entry) => mutateRef.current(entry.input, entry.options),
     flush: (entry) => {
-      void flushMessageSend(chatId, entry.input);
+      const input = entry.input;
+      const draft = typeof input === "string" ? { content: input } : input;
+      if (!navigator.onLine && hooks?.allowOfflineQueue && chatId && userId && draft.clientKey && draft.secretText == null && !draft.timedSeconds) {
+        try {
+          saveQueuedSend(window.localStorage, { userId, chatId, clientKey: draft.clientKey, createdAt: Date.now(), body: sendPayload(chatId, input), error: null });
+          notifyQueueChanged();
+          return;
+        } catch { /* fall through to keepalive if storage is unavailable */ }
+      }
+      void flushMessageSend(chatId, input);
     },
     onUndo: ({ input }) => {
       // For a secret chat the undo must hand back the WORDS (secretText), never
@@ -1346,11 +1420,14 @@ export function useSendMessage(
       undoLabelFor(
         typeof input === "string" ? { content: input } : { ...input, content: input.secretText ?? input.content }
       ),
-    skip: ({ input }) => typeof input === "object" && !!input.noUndo,
+    skip: ({ input }) => (typeof input === "object" && !!input.noUndo) || (typeof navigator !== "undefined" && !navigator.onLine),
   });
 
   const mutate = useCallback(
-    (input: SendMessageInput, options?: HeldSend["options"]) => arm({ input, options }),
+    (input: SendMessageInput, options?: HeldSend["options"]) => {
+      const draft = typeof input === "string" ? { content: input } : input;
+      arm({ input: { ...draft, clientKey: draft.clientKey || crypto.randomUUID() }, options });
+    },
     [arm]
   );
 
@@ -1371,9 +1448,14 @@ export function useSendMessage(
  */
 export function useDiscardMessage(chatId: string | null) {
   const queryClient = useQueryClient();
+  const userId = useCurrentUserId();
   return useCallback(
     (messageId: string) => {
       if (!chatId) return;
+      const row = queryClient.getQueryData<MessageRow[]>(chatKeys.messages(chatId))?.find((m) => m.id === messageId);
+      if (userId && row?.senderId === userId && row.clientKey) {
+        try { removeQueuedSend(window.localStorage, { userId, clientKey: row.clientKey }); notifyQueueChanged(); } catch { /* storage unavailable */ }
+      }
       queryClient.setQueryData<MessageRow[]>(chatKeys.messages(chatId), (prev) =>
         (prev ?? []).filter((m) => m.id !== messageId)
       );
@@ -1387,7 +1469,7 @@ export function useDiscardMessage(chatId: string | null) {
           page ? { ...page, replies: page.replies.filter((m) => m.id !== messageId) } : page
       );
     },
-    [queryClient, chatId]
+    [queryClient, chatId, userId]
   );
 }
 
@@ -2421,6 +2503,8 @@ export function useUpdateUserNote() {
 export type ChatFlagPatch = {
   pinned?: boolean;
   muted?: boolean;
+  /** Snooze (7.11): mute until this instant, ISO-8601. */
+  snoozedUntil?: string;
   archived?: boolean;
   folder?: string | null;
 };
@@ -2429,8 +2513,20 @@ export function useUpdateChatFlags() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ chatId, patch }: { chatId: string; patch: ChatFlagPatch }) =>
-      patchJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}`, patch),
+    mutationFn: ({ chatId, patch }: { chatId: string; patch: ChatFlagPatch }) => {
+      // The endpoint takes seconds, not a timestamp: the client owns the clock
+      // the user picked the preset against, and shipping an absolute instant
+      // would let a phone with a skewed clock snooze a chat into last week.
+      const { snoozedUntil, ...rest } = patch;
+      const body: Record<string, unknown> = rest;
+      if (snoozedUntil) {
+        body.snoozeSeconds = Math.max(
+          1,
+          Math.round((new Date(snoozedUntil).getTime() - Date.now()) / 1000)
+        );
+      }
+      return patchJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}`, body);
+    },
     onMutate: async ({ chatId, patch }) => {
       await queryClient.cancelQueries({ queryKey: chatKeys.chats });
       const before = queryClient
@@ -2441,7 +2537,9 @@ export function useUpdateChatFlags() {
       const restore: Partial<ChatSummary> | null = before
         ? {
             ...(patch.pinned !== undefined ? { isPinned: before.isPinned } : {}),
-            ...(patch.muted !== undefined ? { isMuted: before.isMuted } : {}),
+            ...(patch.muted !== undefined || patch.snoozedUntil !== undefined
+              ? { isMuted: before.isMuted, mutedUntil: before.mutedUntil }
+              : {}),
             ...(patch.archived !== undefined ? { isArchived: before.isArchived } : {}),
             ...(patch.folder !== undefined ? { folder: before.folder } : {}),
           }
@@ -2455,6 +2553,9 @@ export function useUpdateChatFlags() {
                 ...c,
                 ...(patch.pinned !== undefined ? { isPinned: patch.pinned } : {}),
                 ...(patch.muted !== undefined ? { isMuted: patch.muted } : {}),
+                ...(patch.snoozedUntil !== undefined
+                  ? { isMuted: true, mutedUntil: patch.snoozedUntil }
+                  : {}),
                 ...(patch.archived !== undefined ? { isArchived: patch.archived } : {}),
                 ...(patch.folder !== undefined ? { folder: patch.folder } : {}),
               }
@@ -2550,6 +2651,50 @@ export function useReorderPinnedChats() {
   });
 }
 
+/**
+ * The rows removed in this tab, so Undo does not have to keep them in React
+ * state: the toast outlives the component that raised it, and an entry is
+ * dropped once it has been used — a second Undo on the same chat would re-add a
+ * row the server may already have refused.
+ */
+const removedChats = new Map<string, ChatSummary>();
+
+/**
+ * Undo "remove chat" (7.9) — POST /api/chats/:id/restore.
+ *
+ * Optimistic in the opposite direction from `useLeaveChatList`: the row goes
+ * back immediately (so the toast's Undo feels instant) and is taken out again if
+ * the server refuses. The refetch on settle reconciles the real order.
+ */
+export function useRestoreChatToList() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (chatId: string) =>
+      postJson<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/restore`, {}),
+    onMutate: async (chatId: string) => {
+      await queryClient.cancelQueries({ queryKey: chatKeys.chats });
+      const removed = removedChats.get(chatId);
+      removedChats.delete(chatId);
+      if (!removed) return { restored: undefined };
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) => {
+        if (!prev) return prev;
+        if (prev.some((c) => c.id === chatId)) return prev;
+        return [...prev, removed].sort(compareChats);
+      });
+      return { restored: removed };
+    },
+    onError: (_err, chatId) => {
+      queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
+        prev?.filter((c) => c.id !== chatId)
+      );
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: chatKeys.chats });
+    },
+  });
+}
+
 /** Remove a chat from the caller's own list (DELETE /api/chats/:id). */
 export function useLeaveChatList() {
   const queryClient = useQueryClient();
@@ -2571,6 +2716,8 @@ export function useLeaveChatList() {
       const removed = queryClient
         .getQueryData<ChatSummary[]>(chatKeys.chats)
         ?.find((c) => c.id === chatId);
+      // Kept for the Undo toast, which outlives this call by a few seconds.
+      if (removed) removedChats.set(chatId, removed);
       queryClient.setQueryData<ChatSummary[]>(chatKeys.chats, (prev) =>
         prev?.filter((c) => c.id !== chatId)
       );
@@ -2667,6 +2814,7 @@ export type MessageSearchHit = {
   senderName: string | null;
   senderUsername: string | null;
   isMine: boolean;
+  filename?: string | null;
 };
 
 /**
@@ -2749,6 +2897,17 @@ export function useSearchMessages(rawQuery: string, filters: MessageSearchFilter
     enabled: term.length >= MIN_SEARCH_QUERY || hasActiveFilter(effective),
     staleTime: 30_000,
     placeholderData: (previous) => previous,
+  });
+}
+
+/** Filename search is a separate, explicitly scoped server query. */
+export function useSearchFiles(rawQuery: string, enabled: boolean) {
+  const term = useDebouncedValue(rawQuery.trim(), SEARCH_DEBOUNCE_MS);
+  return useQuery({
+    queryKey: ["search-files", term],
+    queryFn: () => getJson<MessageSearchHit[]>(`/api/search/messages?${new URLSearchParams({ q: term, filenames: "1" })}`),
+    enabled: enabled && term.length >= MIN_SEARCH_QUERY,
+    staleTime: 30_000,
   });
 }
 

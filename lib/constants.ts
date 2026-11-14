@@ -192,9 +192,14 @@ export const CHATS_POLL_MS = 2500;
  * event is invisible to the user until something else triggers a refetch, so a
  * slow background reconcile is cheap insurance against a permanently stale
  * thread. At these rates it is a correctness backstop, not the update path.
+ *
+ * They were raised from 12s/20s to 20s/30s once the app was confirmed to be
+ * live-streamed end to end: with a stream that replays from a cursor on
+ * reconnect, three reconcile passes a minute is already more insurance than the
+ * failure it insures against.
  */
-export const MESSAGES_IDLE_POLL_MS = 12_000;
-export const CHATS_IDLE_POLL_MS = 20_000;
+export const MESSAGES_IDLE_POLL_MS = 20_000;
+export const CHATS_IDLE_POLL_MS = 30_000;
 
 /* ── Realtime (SSE) ──────────────────────────────────────────────────────── */
 

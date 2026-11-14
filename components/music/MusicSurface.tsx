@@ -162,7 +162,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
     <div className="music-root music-surface-bg flex h-full min-h-0 flex-1 flex-col" data-music-surface="">
       <header
         ref={topbarRef}
-        className="relative shrink-0 border-b border-line/60 bg-panel/70 px-3 pt-2.5 backdrop-blur-2xl sm:px-4"
+        className="relative shrink-0 border-b border-line/60 bg-panel px-3 pt-2.5 sm:px-4"
       >
         {/* One row: brand left, tabs true-centre, actions right. On phones the
             tabs drop to a row of their own. Grid (not an overlay) so nothing
@@ -173,7 +173,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
               type="button"
               onClick={onBack}
               aria-label={translateStaticLabel("Back")}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-all hover:bg-hover hover:text-ink active:scale-95"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink active:scale-95"
             >
               <ArrowBack />
             </button>
@@ -195,7 +195,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
                 setCrateOpen(true);
               }}
               data-crate-dig-button=""
-              className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 text-[12px] font-bold text-amber-300 transition-all hover:bg-amber-500/25 active:scale-95"
+              className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 text-[12px] font-bold text-amber-300 transition-colors hover:bg-amber-500/25 active:scale-95"
             >
               <VinylDiscIcon size={14} /> <Trans text={"Hooks"} />
             </button>
@@ -203,7 +203,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
               type="button"
               onClick={() => setBlendOpen(true)}
               data-music-blend-button=""
-              className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 text-[12px] font-bold text-emerald-300 transition-all hover:bg-emerald-500/25 active:scale-95"
+              className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 text-[12px] font-bold text-emerald-300 transition-colors hover:bg-emerald-500/25 active:scale-95"
             >
               <BlendNodesIcon size={14} /> <Trans text={"Blend"} />
             </button>
@@ -212,7 +212,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
               onClick={() => {
                 window.dispatchEvent(new CustomEvent("matchat:open-music-stats"));
               }}
-              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-all hover:text-ink active:scale-95"
+              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-colors hover:text-ink active:scale-95"
             >
               <Trans text={"Insights"} />
             </button>
@@ -221,7 +221,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
               onClick={() => {
                 window.dispatchEvent(new CustomEvent("matchat:open-audio-studio"));
               }}
-              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-all hover:text-ink active:scale-95"
+              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-colors hover:text-ink active:scale-95"
             >
               <Trans text={"EQ"} />
             </button>
@@ -230,7 +230,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
                 type="button"
                 onClick={() => setStaffOpen(true)}
                 data-music-staff-button=""
-                className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-all hover:text-ink active:scale-95"
+                className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-colors hover:text-ink active:scale-95"
               >
                 <ShieldGlyph />
                 <Trans text={"Team"} />
@@ -241,7 +241,7 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
                 type="button"
                 onClick={() => setAdminOpen(true)}
                 data-admin-music-button=""
-                className="flex h-8 shrink-0 items-center gap-1 rounded-full bg-accent px-3.5 text-[12px] font-bold text-white shadow-md transition-all hover:scale-105 active:scale-95"
+                className="flex h-8 shrink-0 items-center gap-1 rounded-full bg-accent px-3.5 text-[12px] font-bold text-white shadow-md transition-colors hover:scale-105 active:scale-95"
               >
                 <PlusGlyph />
                 <Trans text={"Manage"} />
@@ -470,8 +470,7 @@ function HomeTab({
             src="/music-hero.jpg"
             alt=""
             draggable={false}
-            className="absolute inset-0 h-full w-full object-cover"
-          />
+            className="absolute inset-0 h-full w-full object-cover" loading="lazy" decoding="async" />
           <span className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/45 to-black/15" aria-hidden="true" />
           <div className="relative flex min-h-[200px] flex-col justify-between gap-4 p-4 sm:flex-row sm:items-end sm:p-5">
             <div className="min-w-0 flex-1">
@@ -488,7 +487,7 @@ function HomeTab({
                   className="group mt-4 flex items-center gap-3 text-start"
                 >
                   <span
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white shadow-lg transition-all group-hover:scale-105 active:scale-95 ${
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white shadow-lg transition-colors group-hover:scale-105 active:scale-95 ${
                       featuredLive ? "bg-accent" : "bg-accent/90 group-hover:bg-accent"
                     }`}
                   >
@@ -508,7 +507,7 @@ function HomeTab({
                 onPointerDown={() => unlockAudio()}
                 aria-label={featuredLive ? localizedUi("Pause featured") : localizedUi("Play featured")}
                 title={featuredLive ? "Pause" : "Play"}
-                className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/40 text-white shadow-xl backdrop-blur-md transition-all hover:scale-105 hover:border-accent hover:bg-accent active:scale-95 sm:flex"
+                className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-full border border-white/25 bg-black/40 text-white shadow-xl transition-colors hover:scale-105 hover:border-accent hover:bg-accent active:scale-95 sm:flex"
               >
                 {featuredLive ? <PauseGlyph20 /> : <PlayGlyph20 />}
               </button>
@@ -606,12 +605,8 @@ function LikedCard({ liked, loading }: { liked: MusicTrack[]; loading: boolean }
       onPointerDown={() => unlockAudio()}
       disabled={liked.length === 0}
       data-liked-hero=""
-      className="group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-line/50 bg-panel p-4 text-start transition-all hover:border-line-strong hover:bg-panel-2 active:scale-[0.99] disabled:opacity-60 disabled:hover:scale-100 touch-manipulation"
+      className="group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-line/50 bg-panel p-4 text-start transition-colors hover:border-line-strong hover:bg-panel-2 active:scale-[0.99] disabled:opacity-60 disabled:hover:scale-100 touch-manipulation"
     >
-      <span
-        className="pointer-events-none absolute -end-10 -top-12 h-36 w-36 rounded-full bg-accent/10 blur-2xl"
-        aria-hidden="true"
-      />
       <span className="flex min-w-0 items-center gap-3">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md">
           <Heart size={15} filled />
@@ -637,7 +632,7 @@ function LikedCard({ liked, loading }: { liked: MusicTrack[]; loading: boolean }
         {liked.length === 0 ? (
           <span className="text-[11px] text-fog"><Trans text={"Tap a heart to fill this"} /></span>
         ) : (
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-all group-hover:scale-105 group-active:scale-95">
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-colors group-hover:scale-105 group-active:scale-95">
             <PlayMini />
           </span>
         )}
@@ -668,7 +663,7 @@ function RecentCard({
       type="button"
       onClick={recent.length ? play : onSearch}
       onPointerDown={() => unlockAudio()}
-      className="group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-line/50 bg-panel p-4 text-start transition-all hover:border-line-strong hover:bg-panel-2 active:scale-[0.99] touch-manipulation"
+      className="group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-line/50 bg-panel p-4 text-start transition-colors hover:border-line-strong hover:bg-panel-2 active:scale-[0.99] touch-manipulation"
     >
       <span className="flex min-w-0 items-center gap-3">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line/60 bg-inset text-mist">
@@ -696,7 +691,7 @@ function RecentCard({
         ) : null}
       </span>
       <span className="flex items-center justify-end">
-        <span className="rounded-full bg-accent px-4 py-1.5 text-[12px] font-bold text-white shadow-md transition-all group-hover:scale-105 group-active:scale-95">
+        <span className="rounded-full bg-accent px-4 py-1.5 text-[12px] font-bold text-white shadow-md transition-colors group-hover:scale-105 group-active:scale-95">
           {recent.length ? "Resume" : localizedUi("Start listening")}
         </span>
       </span>
@@ -751,7 +746,7 @@ function Shelf({
               onPlayAll();
             }}
             data-play-all=""
-            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent transition-all hover:bg-accent/10 active:scale-95"
+            className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent transition-colors hover:bg-accent/10 active:scale-95"
           >
             <Trans text={"Play all"} />
           </button>
@@ -760,7 +755,7 @@ function Shelf({
           <button
             type="button"
             onClick={action.onClick}
-            className="rounded-full bg-inset px-3 py-1 text-[12px] font-semibold text-ink transition-all hover:bg-hover active:scale-95"
+            className="rounded-full bg-inset px-3 py-1 text-[12px] font-semibold text-ink transition-colors hover:bg-hover active:scale-95"
           >
             {action.label}
           </button>
@@ -876,7 +871,7 @@ function CardTile({
         >
           <span className="flex w-full items-center gap-2">
             <span
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full shadow-lg transition-all ${
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full shadow-lg transition-colors ${
                 playing
                   ? "bg-accent text-white"
                   : "bg-white/90 text-neutral-900 group-hover:bg-accent group-hover:text-white"
@@ -943,7 +938,7 @@ function MixCard({
       onClick={() => void onPlay()}
       onPointerDown={() => unlockAudio()}
       aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
-      className="group relative aspect-[16/10] w-40 shrink-0 overflow-hidden rounded-xl border border-line/40 text-start transition-all hover:border-line-strong active:scale-[0.99] touch-manipulation sm:w-48"
+      className="group relative aspect-[16/10] w-40 shrink-0 overflow-hidden rounded-xl border border-line/40 text-start transition-colors hover:border-line-strong active:scale-[0.99] touch-manipulation sm:w-48"
       style={track.artworkUrl ? undefined : { background: MIX_GRADIENTS[index % MIX_GRADIENTS.length] }}
     >
       {track.artworkUrl ? (
@@ -963,7 +958,7 @@ function MixCard({
         <span className="block truncate text-[11px] text-white/65">{caption || track.artist}</span>
       </span>
       <span
-        className={`absolute end-2.5 bottom-2.5 flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-all ${
+        className={`absolute end-2.5 bottom-2.5 flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-colors ${
           playing ? "opacity-100" : "translate-y-1 opacity-0 group-hover:translate-y-0 group-hover:opacity-100"
         }`}
         aria-hidden="true"
@@ -997,7 +992,7 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
             AI
           </span>
         ) : null}
-        <span className="absolute bottom-2 end-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+        <span className="absolute bottom-2 end-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white">
           {playlist.songCount}
         </span>
       </span>
@@ -1066,8 +1061,8 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
       className="min-h-0 flex-1 overflow-y-auto"
       style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
     >
-      <div className="sticky top-0 z-10 border-b border-line/60 bg-canvas/80 px-4 py-3 backdrop-blur-xl">
-        <div className="music-search-glow rounded-xl transition-shadow">
+      <div className="sticky top-0 z-10 border-b border-line/60 bg-canvas px-4 py-3">
+        <div className="rounded-xl">
           <input
             ref={inputRef}
             type="search"
@@ -1281,7 +1276,7 @@ function LibraryTab({
                 <span className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-panel-2">
                   {p.coverUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={p.coverUrl} alt="" className="h-full w-full object-cover" />
+                    <img src={p.coverUrl} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
                   ) : (
                     <span className="flex h-full w-full items-center justify-center text-accent/60"><ListGlyph /></span>
                   )}
@@ -1331,8 +1326,7 @@ function LibraryTab({
                     <img
                       src={entry.track.artworkUrl}
                       alt=""
-                      className="h-10 w-10 shrink-0 rounded-lg object-cover"
-                    />
+                      className="h-10 w-10 shrink-0 rounded-lg object-cover" loading="lazy" decoding="async" />
                   ) : null}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] font-semibold text-ink">
@@ -1396,7 +1390,7 @@ function LibraryTab({
                 <span className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-panel-2">
                   {p.coverUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={p.coverUrl} alt="" className="h-full w-full object-cover" />
+                    <img src={p.coverUrl} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
                   ) : (
                     <span className="flex h-full w-full items-center justify-center text-accent/60"><ListGlyph /></span>
                   )}
@@ -1450,11 +1444,11 @@ function LibraryTab({
               <span className="relative block aspect-square w-full overflow-hidden bg-panel-2">
                 {al.coverUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={al.coverUrl} alt="" className="h-full w-full object-cover" />
+                  <img src={al.coverUrl} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
                 ) : (
                   <span className="flex h-full w-full items-center justify-center text-accent/40"><MusicGlyph size={32} /></span>
                 )}
-                <span className="absolute bottom-1.5 end-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                <span className="absolute bottom-1.5 end-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white">
                   {al.count} {al.count === 1 ? localizedUi("song") : localizedUi("songs")}
                 </span>
               </span>
@@ -1704,7 +1698,7 @@ function TrackRow({
   };
 
   return (
-    <div className={`group flex items-center gap-3 px-2.5 py-2 transition-all hover:bg-hover/80 ${isCurrent ? "bg-accent/[0.04]" : ""}`}>
+    <div className={`group flex items-center gap-3 px-2.5 py-2 transition-colors hover:bg-hover/80 ${isCurrent ? "bg-accent/[0.04]" : ""}`}>
       <button
         type="button"
         onClick={() => void onPlay()}
@@ -1803,14 +1797,14 @@ function EmptyHint({
   action?: { label: string; onClick: () => void };
 }) {
   return (
-    <div className="flex flex-col items-center rounded-2xl border border-dashed border-line/60 bg-panel/30 px-6 py-7 text-center backdrop-blur-sm">
+    <div className="flex flex-col items-center rounded-2xl border border-dashed border-line/60 bg-panel/30 px-6 py-7 text-center">
       <span className="text-accent/60">{icon}</span>
       <p className="mt-2 max-w-56 text-[13px] leading-snug text-mist">{text}</p>
       {action ? (
         <button
           type="button"
           onClick={action.onClick}
-          className="mt-3 rounded-full bg-accent px-4 py-1.5 text-[12px] font-semibold text-white shadow-md transition-all hover:scale-105 active:scale-95"
+          className="mt-3 rounded-full bg-accent px-4 py-1.5 text-[12px] font-semibold text-white shadow-md transition-colors hover:scale-105 active:scale-95"
         >
           {action.label}
         </button>

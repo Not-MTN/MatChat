@@ -418,6 +418,8 @@ export const searchMessagesQuerySchema = z.object({
   from: z.string().max(100).optional(),
   /** Attachment-kind filter. */
   has: z.enum(["photo", "video", "voice", "file", "link"]).optional(),
+  /** Search attachment filenames rather than message bodies. */
+  filenames: z.enum(["1"]).optional(),
   /** Inclusive lower bound on sent-at (ISO date or datetime). */
   after: z
     .string()

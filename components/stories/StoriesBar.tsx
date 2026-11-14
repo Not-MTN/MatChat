@@ -48,10 +48,16 @@ export function StoriesBar({
   const t = useT();
   const qc = useQueryClient();
   const [composerOpen, setComposerOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [viewerRingIndex, setViewerRingIndex] = useState<number | null>(null);
   const [viewerStoryIndex, setViewerStoryIndex] = useState(0);
   const [storyProgress, setStoryProgress] = useState(0);
   const [viewerPaused, setViewerPaused] = useState(false);
+  const [viewersOpen, setViewersOpen] = useState(false);
+  const gestureY = useRef<number | null>(null);
+  const [replyFocused, setReplyFocused] = useState(false);
+  const holdStarted = useRef<number | null>(null);
+  const suppressStoryTap = useRef(false);
   const [replyDraft, setReplyDraft] = useState("");
   const [sendingReply, setSendingReply] = useState(false);
 
@@ -77,9 +83,27 @@ export function StoriesBar({
     },
   });
 
+  const archiveQ = useQuery({
+    queryKey: ["story-archive", currentUserId], enabled: archiveOpen && !!currentUserId,
+    queryFn: async ({ signal }) => {
+      const response = await fetch("/api/stories/archive", { signal, cache: "no-store" });
+      if (!response.ok) throw new Error("Could not load archive");
+      return await response.json() as { stories: { id: string; caption: string | null; kind: string; mediaUrl: string | null; bgGradient: string | null; createdAt: string; expiresAt: string }[] };
+    },
+  });
+
   const rings = useMemo(() => storiesQ.data?.rings ?? [], [storiesQ.data?.rings]);
   const activeRing = viewerRingIndex != null ? rings[viewerRingIndex] ?? null : null;
   const activeStory = activeRing?.stories[viewerStoryIndex] ?? null;
+  const viewersQ = useQuery({
+    queryKey: ["story-viewers", activeStory?.id],
+    enabled: viewersOpen && !!activeStory && activeStory.userId === currentUserId,
+    queryFn: async ({ signal }) => {
+      const response = await fetch(`/api/stories/${encodeURIComponent(activeStory!.id)}`, { signal, cache: "no-store" });
+      if (!response.ok) throw new Error("Could not load viewers");
+      return await response.json() as { viewers: { id: string; username: string; name: string | null; displayName: string | null; image: string | null; reaction: string | null }[] };
+    },
+  });
 
   const markViewed = useCallback(
     async (storyId: string, reaction?: string) => {
@@ -100,10 +124,14 @@ export function StoriesBar({
     (idx: number) => {
       const ring = rings[idx];
       if (!ring || ring.stories.length === 0) return;
+      setViewersOpen(false);
       setViewerRingIndex(idx);
       setViewerStoryIndex(0);
       setStoryProgress(0);
       setReplyDraft("");
+      setViewerPaused(false);
+      setReplyFocused(false);
+      holdStarted.current = null;
       const first = ring.stories[0]!;
       void markViewed(first.id);
       if (first.musicTrack) {
@@ -116,6 +144,7 @@ export function StoriesBar({
   const stepStory = useCallback(
     (delta: 1 | -1) => {
       if (!activeRing || viewerRingIndex == null) return;
+      setViewersOpen(false);
       const nextIdx = viewerStoryIndex + delta;
       if (nextIdx >= 0 && nextIdx < activeRing.stories.length) {
         setViewerStoryIndex(nextIdx);
@@ -151,8 +180,9 @@ export function StoriesBar({
   }, [activeStory, stepStory]);
 
   useEffect(() => {
-    if (!activeStory || viewerPaused || replyDraft.trim().length > 0) return;
+    if (!activeStory || viewerPaused || viewersOpen || replyFocused || replyDraft.trim().length > 0) return;
     const interval = window.setInterval(() => {
+      if (document.hidden) return;
       setStoryProgress((prev) => {
         const next = prev + 100 / (STORY_DURATION_MS / 100);
         if (next >= 100) {
@@ -163,7 +193,7 @@ export function StoriesBar({
       });
     }, 100);
     return () => window.clearInterval(interval);
-  }, [activeStory, viewerPaused, replyDraft, stepStory]);
+  }, [activeStory, viewerPaused, viewersOpen, replyFocused, replyDraft, stepStory]);
 
   if (!currentUserId) return null;
 
@@ -292,10 +322,12 @@ export function StoriesBar({
               +
             </span>
           </span>
-          <span className="max-w-13 truncate text-[9.5px] font-semibold text-mist sm:max-w-14 sm:text-[10px]">
+          <span className="max-w-13 truncate text-[10px] font-semibold text-mist sm:max-w-14 sm:text-[10px]">
             {t("Your Story")}
           </span>
         </button>
+
+        <button type="button" onClick={() => setArchiveOpen(true)} className="min-h-11 shrink-0 rounded-xl border border-line px-3 text-xs text-mist hover:bg-hover-2">{t("Archive")}</button>
 
         {/* Active Story Rings */}
         {rings.map((ring, idx) => {
@@ -308,14 +340,8 @@ export function StoriesBar({
               className="flex shrink-0 flex-col items-center gap-0.5 sm:gap-1"
               data-story-ring={ring.username}
             >
-              <span
-                className={`rounded-full p-[2px] transition sm:p-[2.5px] ${
-                  ring.hasUnseen
-                    ? "bg-gradient-to-tr from-amber-400 via-rose-500 to-fuchsia-600 shadow-sm"
-                    : "bg-line"
-                }`}
-              >
-                <span className="block rounded-full bg-panel p-[1.5px]">
+              <span className="mc-story-ring block transition" data-seen={ring.hasUnseen ? "false" : "true"}>
+                <span className="block">
                   <Avatar
                     label={label}
                     src={ring.image}
@@ -324,13 +350,25 @@ export function StoriesBar({
                   />
                 </span>
               </span>
-              <span className="max-w-13 truncate text-[9.5px] font-semibold text-ink sm:max-w-14 sm:text-[10px]">
+              <span className="max-w-13 truncate text-[10px] font-semibold text-ink sm:max-w-14 sm:text-[10px]">
                 {ring.userId === currentUserId ? t("My Story") : label}
               </span>
             </button>
           );
         })}
       </div>
+
+      {archiveOpen && <Modal open onClose={() => setArchiveOpen(false)} label={t("Story archive")} abovePlayer>
+        <div className="max-h-[85dvh] space-y-4 overflow-y-auto p-4">
+          <div className="flex items-center justify-between"><h2 className="text-lg font-bold">{t("Story archive")}</h2><button type="button" onClick={() => setArchiveOpen(false)} className="min-h-11 px-3">{t("Close")}</button></div>
+          <p className="text-sm text-mist">{t("Only you can see these stories. They are kept for 30 days.")}</p>
+          {archiveQ.isPending ? <p role="status">{t("Loading…")}</p> : archiveQ.isError ? <p role="alert">{t("Could not load archive")}</p> : !archiveQ.data?.stories.length ? <p>{t("No stories yet")}</p> : <ul className="space-y-2">{archiveQ.data.stories.map((story) => <li key={story.id} className="flex items-center gap-3 rounded-xl border border-line p-3">
+            {story.mediaUrl && <img src={story.mediaUrl} alt="" loading="lazy" decoding="async" className="h-14 w-14 rounded-lg object-cover" />}
+            <div className="min-w-0 flex-1"><p className="truncate font-semibold">{story.caption || (story.kind === "music" ? t("Music story") : t("Photo story"))}</p><time className="text-xs text-mist" dateTime={story.createdAt}>{new Date(story.createdAt).toLocaleString()}</time></div>
+            <button type="button" className="min-h-11 px-2 text-danger" onClick={async () => { const response = await fetch(`/api/stories/${encodeURIComponent(story.id)}`, { method: "DELETE" }); if (!response.ok) { toast.error(t("Could not delete story")); return; } void qc.invalidateQueries({ queryKey: ["story-archive", currentUserId] }); void qc.invalidateQueries({ queryKey: ["stories", currentUserId] }); }}>{t("Delete")}</button>
+          </li>)}</ul>}
+        </div>
+      </Modal>}
 
       {/* Story Composer Modal */}
       {composerOpen && (
@@ -351,7 +389,7 @@ export function StoriesBar({
                 type="button"
                 onClick={() => setComposerOpen(false)}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-mist hover:bg-hover hover:text-ink"
-              >
+                aria-label={t("Close")}>
                 <CloseXIcon size={15} />
               </button>
             </div>
@@ -398,11 +436,10 @@ export function StoriesBar({
                 <img
                   src={mediaUrl}
                   alt=""
-                  className="max-h-48 rounded-2xl object-contain sm:max-h-56"
-                />
+                  className="max-h-48 rounded-2xl object-contain sm:max-h-56" loading="lazy" decoding="async" />
               )}
               {kind === "music" && pickedTrack && (
-                <div className="flex items-center gap-3 rounded-2xl bg-black/45 p-3 text-start backdrop-blur-md">
+                <div className="flex items-center gap-3 rounded-2xl bg-black/45 p-3 text-start backdrop-blur-sm">
                   <Artwork track={pickedTrack} size={50} />
                   <div className="min-w-0">
                     <div className="truncate text-sm font-bold text-white">
@@ -513,6 +550,7 @@ export function StoriesBar({
       {/* Stories 2.0 Viewer Modal (Auto-advance + Hold-to-Pause + Edge Tap + Direct DM Reply) */}
       {activeRing && activeStory && (
         <Modal
+          fullscreen
           open={Boolean(activeStory)}
           onClose={() => setViewerRingIndex(null)}
           label={t("Story Viewer")}
@@ -520,10 +558,7 @@ export function StoriesBar({
           size="md"
         >
           <div
-            onPointerDown={() => setViewerPaused(true)}
-            onPointerUp={() => setViewerPaused(false)}
-            onPointerCancel={() => setViewerPaused(false)}
-            className="relative flex max-h-[86dvh] min-h-[390px] flex-col justify-between overflow-hidden rounded-2xl p-3.5 text-white select-none sm:min-h-[440px] sm:p-4"
+            className="relative mx-auto flex h-[100dvh] w-full max-w-2xl flex-col justify-between overflow-hidden p-3.5 text-white select-none sm:p-4"
             style={{
               background: activeStory.bgGradient || STORY_GRADIENTS[0],
             }}
@@ -565,12 +600,10 @@ export function StoriesBar({
                       {activeRing.displayName || activeRing.username}
                     </div>
                     {activeStory.userId === currentUserId && (
-                      <div className="inline-flex items-center gap-1 text-[10px] text-white/75">
-                        <EyeViewsIcon size={11} />
-                        <span>
-                          {activeStory.viewCount} {t("views")}
-                        </span>
-                      </div>
+                      <button type="button" onClick={() => setViewersOpen((open) => !open)} aria-expanded={viewersOpen} className="inline-flex min-h-11 items-center gap-1 text-xs text-white/85">
+                        <EyeViewsIcon size={13} />
+                        <span>{activeStory.viewCount} {t("views")}</span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -651,7 +684,7 @@ export function StoriesBar({
                     type="button"
                     onClick={() => setViewerRingIndex(null)}
                     className="flex h-7 w-7 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/60"
-                  >
+                    aria-label={t("Close")}>
                     <CloseXIcon size={14} />
                   </button>
                 </div>
@@ -660,24 +693,41 @@ export function StoriesBar({
 
             {/* Edge-Tap Navigation Zones + Story Body */}
             <div
+              onPointerDown={(e) => {
+                if (!e.isPrimary) return;
+                holdStarted.current = Date.now();
+                gestureY.current = e.clientY;
+                suppressStoryTap.current = false;
+                setViewerPaused(true);
+              }}
+              onPointerUp={(e) => {
+                const swipeUp = gestureY.current !== null && gestureY.current - e.clientY > 60;
+                gestureY.current = null;
+                if (swipeUp && activeStory.userId === currentUserId) { setViewersOpen(true); suppressStoryTap.current = true; }
+                else if (holdStarted.current !== null) suppressStoryTap.current = Date.now() - holdStarted.current >= 350;
+                holdStarted.current = null;
+                setViewerPaused(false);
+              }}
+              onPointerCancel={() => { holdStarted.current = null; suppressStoryTap.current = true; setViewerPaused(false); }}
+              onPointerLeave={() => { if (holdStarted.current !== null) { holdStarted.current = null; suppressStoryTap.current = true; setViewerPaused(false); } }}
               onClick={(e) => {
+                if (suppressStoryTap.current) { suppressStoryTap.current = false; return; }
                 const rect = e.currentTarget.getBoundingClientRect();
                 const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
                 if (ratio < 0.3) stepStory(-1);
                 else if (ratio > 0.7) stepStory(1);
               }}
-              className="my-3 flex flex-1 cursor-pointer flex-col items-center justify-center gap-3 overflow-y-auto text-center"
+              className="my-3 flex flex-1 cursor-pointer flex-col items-center justify-center gap-3 overflow-y-auto text-center touch-pan-x"
             >
               {activeStory.mediaUrl && (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={activeStory.mediaUrl}
                   alt=""
-                  className="max-h-56 rounded-2xl object-contain shadow-xl sm:max-h-64"
-                />
+                  className="max-h-56 rounded-2xl object-contain shadow-xl sm:max-h-64" loading="lazy" decoding="async" />
               )}
               {activeStory.musicTrack && (
-                <div className="flex max-w-full items-center gap-3 rounded-2xl bg-black/50 p-3 text-start backdrop-blur-md">
+                <div className="flex max-w-full items-center gap-3 rounded-2xl bg-black/50 p-3 text-start backdrop-blur-sm">
                   <Artwork track={activeStory.musicTrack} size={48} />
                   <div className="min-w-0">
                     <div className="truncate text-sm font-bold text-white">
@@ -696,6 +746,13 @@ export function StoriesBar({
               )}
             </div>
 
+            {viewersOpen && activeStory.userId === currentUserId && (
+              <section className="relative z-20 max-h-48 overflow-y-auto rounded-xl bg-black/80 p-3" aria-label={t("Story viewers")}>
+                <div className="flex items-center justify-between"><h3 className="font-semibold">{t("Story viewers")}</h3><button type="button" onClick={() => setViewersOpen(false)} className="min-h-11 px-2">{t("Close")}</button></div>
+                {viewersQ.isPending ? <p role="status">{t("Loading…")}</p> : viewersQ.isError ? <p role="alert">{t("Could not load viewers")}</p> : viewersQ.data?.viewers.length ? <ul>{viewersQ.data.viewers.map((viewer) => <li key={viewer.id} className="flex items-center gap-2 py-2"><Avatar label={viewer.displayName || viewer.name || viewer.username} src={viewer.image} size={30} /><span className="min-w-0 flex-1 truncate">{viewer.displayName || viewer.name || viewer.username}</span><span>{viewer.reaction}</span></li>)}</ul> : <p>{t("No views yet")}</p>}
+              </section>
+            )}
+
             {/* Reactions + Direct Story Reply Input */}
             <div className="relative z-10 space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -707,7 +764,7 @@ export function StoriesBar({
                   ← {t("Prev")}
                 </button>
                 {activeStory.userId !== currentUserId && (
-                  <div className="flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 backdrop-blur-md">
+                  <div className="flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 backdrop-blur-sm">
                     {STORY_REACTIONS.map((em) => (
                       <button
                         key={em}
@@ -732,9 +789,11 @@ export function StoriesBar({
               </div>
 
               {activeStory.userId !== currentUserId && (
-                <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1.5 backdrop-blur-md">
+                <div className="flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1.5 backdrop-blur-sm">
                   <input
                     value={replyDraft}
+                    onFocus={() => setReplyFocused(true)}
+                    onBlur={() => setReplyFocused(false)}
                     onChange={(e) => setReplyDraft(e.target.value.slice(0, 240))}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && replyDraft.trim()) {

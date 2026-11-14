@@ -3,6 +3,7 @@ import React from "react";
 import type { MessageSearchHit } from "@/lib/chat-queries";
 import { formatWhen } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
+import { useProfileCard } from "@/components/profile/ProfileCardProvider";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 
 /**
@@ -30,16 +31,32 @@ export function MessageHitRow({
   onOpen: () => void;
   showChat?: boolean;
 }) {
+  const { openPopout } = useProfileCard();
   const title =
     hit.chatName || hit.peerDisplayName || (hit.peerUsername ? `@${hit.peerUsername}` : "Chat");
   const who = hit.isMine ? "You" : hit.senderName || hit.senderUsername || "Someone";
 
   return (
-    <button
-      onClick={onOpen}
-      className="flex w-full items-start gap-3 rounded-xl px-2 py-2 text-start transition-colors hover:bg-hover active:bg-hover-2"
-    >
-      <Avatar label={title} src={hit.peerImage} size={40} />
+    <div className="flex w-full items-start gap-1 rounded-xl transition-colors hover:bg-hover active:bg-hover-2">
+      {/*
+        The avatar opens the person (4.34) while the rest of the row opens the
+        message. Nested buttons are invalid HTML and a tap on one control cannot
+        mean two things, so the row is a div and the two targets are siblings —
+        the whole of the remaining width still opens the hit.
+      */}
+      <button
+        type="button"
+        onClick={(e) => openPopout(hit.senderId, e.currentTarget)}
+        disabled={!hit.senderId}
+        aria-label={`Open ${who}'s profile`}
+        className="shrink-0 rounded-full p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-default"
+      >
+        <Avatar label={title} src={hit.peerImage} size={40} />
+      </button>
+      <button
+        onClick={onOpen}
+        className="flex min-w-0 flex-1 items-start gap-2 py-2 pe-2 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+      >
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
           <span className="flex min-w-0 flex-1 items-center gap-1">
@@ -58,7 +75,8 @@ export function MessageHitRow({
           <Highlight text={hit.content} term={term} />
         </span>
       </span>
-    </button>
+      </button>
+    </div>
   );
 }
 

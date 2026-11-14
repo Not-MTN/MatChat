@@ -236,7 +236,7 @@ function MusicCardInner({
     <div
       data-music-card=""
       data-listen-invite={share.listenInvite ? "1" : undefined}
-      className={`music-card-glow media-well mt-1.5 flex w-[min(300px,100%)] flex-col gap-1.5 rounded-xl border px-2.5 py-2 transition-all ${
+      className={`music-card-glow media-well mt-1.5 flex w-[min(300px,100%)] flex-col gap-1.5 rounded-xl border px-2.5 py-2 transition-colors ${
         hasDedication
           ? "border-fuchsia-400/40 bg-gradient-to-br from-fuchsia-500/15 to-indigo-500/10"
           : mine

@@ -1,3 +1,4 @@
+import { readReplay, withoutReplay } from "@/lib/games/replay-log";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "@/lib/db";
@@ -30,6 +31,73 @@ export type SpectateGameView = {
   isSpectator: boolean;
   replay: ReplayStep[];
 };
+
+/** Reconstruct only complete, reproducible histories. Never display a partial
+ * prefix as if it were the complete game when a legacy move cannot be read. */
+export function reconstructReplay(kind: string, stored: Record<string, unknown>, seats: number, config: Record<string, unknown> | null, viewerSeat: Seat | null): ReplayStep[] {
+  const engine = engineFor(kind);
+  const log = readReplay(stored);
+  if (engine && log && log.events.length) {
+    try {
+      let current = log.initial as unknown as StateEnvelope;
+      const snapshot = (state: StateEnvelope) => (engine.redact ? engine.redact(state, viewerSeat) : state) as unknown as Record<string, unknown>;
+      const frames: ReplayStep[] = [{ ply: 0, state: snapshot(current) }];
+      for (const [index, event] of log.events.entries()) {
+        const applied = event.concede ? engine.concede?.(current, event.seat) : engine.applyMove(current, event.move, event.seat);
+        if (!applied?.ok) return [];
+        current = applied.state;
+        frames.push({ ply: index + 1, state: snapshot(current) });
+      }
+      // A generic resignation is a lifecycle action rather than an engine
+      // move. Preserve the final verdict without fabricating another move.
+      const terminal = withoutReplay(stored) as unknown as StateEnvelope;
+      if (terminal.result && !current.result) {
+        frames.push({ ply: frames.length, state: snapshot(terminal) });
+      }
+      return frames;
+    } catch { return []; }
+  }
+  if (stored.__replayIncomplete) return [];
+  const moves = stored.moves;
+  const seed = stored.seed;
+  if (!engine || !Array.isArray(moves) || moves.length === 0 || moves.length > 200) return [];
+  // Randomized games must carry the original seed; choosing a new seed would
+  // create a convincing but fictional replay of hidden cards or dice.
+  if (typeof seed !== "number" && !["tictactoe", "connect4", "chess"].includes(kind)) return [];
+  try {
+    let current = engine.initialState(typeof seed === "number" ? seed : undefined, { seats, config: config ?? undefined });
+    const snapshot = (state: StateEnvelope) => (engine.redact ? engine.redact(state, viewerSeat) : state) as unknown as Record<string, unknown>;
+    const frames: ReplayStep[] = [{ ply: 0, state: snapshot(current) }];
+    for (const [index, raw] of moves.entries()) {
+      let move: Record<string, unknown>;
+      if (typeof raw === "number") move = kind === "connect4" ? { column: raw } : { cell: raw };
+      else if (kind === "chess" && typeof raw === "string" && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(raw)) {
+        const square = (file: string, rank: string) => (8 - Number(rank)) * 8 + "abcdefgh".indexOf(file);
+        move = { from: square(raw[0], raw[1]), to: square(raw[2], raw[3]), ...(raw[4] ? { promotion: raw[4] } : {}) };
+      } else if (raw && typeof raw === "object" && !Array.isArray(raw)) move = raw as Record<string, unknown>;
+      else return [];
+      const actor = typeof move.seat === "number" ? move.seat as Seat : engine.seatOf(current) ?? ((index % Math.max(2, seats)) as Seat);
+      const applied = engine.applyMove(current, move, actor);
+      if (!applied.ok) return [];
+      current = applied.state;
+      frames.push({ ply: index + 1, state: snapshot(current) });
+    }
+    // A bounded or malformed legacy engine log may be a valid prefix. Only
+    // advertise a replay if it reconstructs the saved position, not a guess.
+    const canonical = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(canonical);
+      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)]));
+      return value;
+    };
+    const expected = withoutReplay(stored);
+    const actual = current as unknown as Record<string, unknown>;
+    const resigned = expected.result && !actual.result;
+    const comparable = resigned ? { ...expected, result: actual.result } : expected;
+    if (JSON.stringify(canonical(comparable)) !== JSON.stringify(canonical(actual))) return [];
+    if (resigned) frames.push({ ply: frames.length, state: snapshot(expected as unknown as StateEnvelope) });
+    return frames;
+  } catch { return []; }
+}
 
 export async function spectateGameForChatMember(
   db: Db,
@@ -91,11 +159,11 @@ export async function spectateGameForChatMember(
   const myPlayer = players.find((p) => p.userId === viewerId) ?? null;
   const yourSeat: Seat | null = myPlayer ? (myPlayer.seat as Seat) : null;
   const engine = engineFor(game.kind);
-  const rawState = (game.state ?? { v: 1, result: null }) as unknown as StateEnvelope;
+  const rawState = withoutReplay((game.state ?? { v: 1, result: null }) as Record<string, unknown>) as unknown as StateEnvelope;
   const visibleState =
     engine?.redact
       ? (engine.redact(rawState, yourSeat) as unknown as Record<string, unknown>)
-      : (game.state as Record<string, unknown>);
+      : withoutReplay(game.state as Record<string, unknown>);
 
   const seatOfUser = (uid: string | null): Seat | null => {
     if (!uid) return null;
@@ -103,49 +171,9 @@ export async function spectateGameForChatMember(
     return found ? (found.seat as Seat) : null;
   };
 
-  // Reconstruct step-by-step replay frames for finished games with deterministic move logs
-  const replay: ReplayStep[] = [];
-  if (game.status === "finished" && engine) {
-    const rawMoves = (game.state as { moves?: unknown[] } | null)?.moves;
-    const rawSeed = (game.state as { seed?: number } | null)?.seed;
-    if (Array.isArray(rawMoves) && rawMoves.length > 0 && rawMoves.length <= 200) {
-      try {
-        let cur = engine.initialState(
-          typeof rawSeed === "number" ? rawSeed : undefined,
-          {
-            seats: players.length,
-            config: game.config ?? undefined,
-          }
-        );
-        const snap = (s: StateEnvelope) =>
-          (engine.redact ? engine.redact(s, yourSeat) : s) as unknown as Record<
-            string,
-            unknown
-          >;
-        replay.push({ ply: 0, state: snap(cur) });
-        for (let i = 0; i < rawMoves.length; i++) {
-          const rawEntry = rawMoves[i];
-          const m = (
-            typeof rawEntry === "number"
-              ? game.kind === "connect4"
-                ? { column: rawEntry }
-                : { cell: rawEntry }
-              : rawEntry
-          ) as Record<string, unknown>;
-          const actor =
-            typeof m?.seat === "number"
-              ? (m.seat as Seat)
-              : (engine.seatOf(cur) ?? ((i % Math.max(2, players.length)) as Seat));
-          const applied = engine.applyMove(cur, m, actor);
-          if (!applied.ok) break;
-          cur = applied.state;
-          replay.push({ ply: i + 1, state: snap(cur) });
-        }
-      } catch {
-        // Fallback: replay unavailable for non-standard move history
-      }
-    }
-  }
+  const replay = game.status === "finished" && game.state && typeof game.state === "object"
+    ? reconstructReplay(game.kind, game.state as Record<string, unknown>, players.length, game.config as Record<string, unknown> | null, yourSeat)
+    : [];
 
   return {
     isSpectator: yourSeat === null,
@@ -709,6 +737,9 @@ export async function actInPartyGameRoom(
     }
     }
   } else if (input.action === "next_round") {
+    // Advancing decides when everyone loses their current round; only its host
+    // may do that, regardless of whether a different client exposes a button.
+    if (room.hostId !== input.userId) return null;
     if (round >= room.totalRounds) {
       status = "finished";
     } else {

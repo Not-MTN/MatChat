@@ -108,6 +108,7 @@ export function DiscordUserBar({
         onSuccess: () => {
           toast.success(`${t("Status")}: ${t(PRESENCE_META[mode].label)}`);
         },
+        onError: () => toast.error(t("Could not update status")),
       }
     );
   };
@@ -129,6 +130,7 @@ export function DiscordUserBar({
             trimmed || em ? t("Custom status updated") : t("Custom status cleared")
           );
         },
+        onError: () => toast.error(t("Could not update status")),
       }
     );
   };
@@ -141,6 +143,7 @@ export function DiscordUserBar({
           setEditingStatus(false);
           toast.success(t("Custom status cleared"));
         },
+        onError: () => toast.error(t("Could not update status")),
       }
     );
   };
@@ -217,6 +220,8 @@ export function DiscordUserBar({
               <DiscordBadgeRow badges={me.badges} />
             </div>
 
+            {me.bio && <p className="mt-2 whitespace-pre-wrap break-words text-xs text-mist" data-self-bio="">{me.bio}</p>}
+
             {/* Presence Switcher */}
             <div className="mt-3 space-y-0.5 rounded-xl border border-line/70 bg-panel-2 p-1">
               {PRESENCE_MODES.map((mode) => {
@@ -227,6 +232,7 @@ export function DiscordUserBar({
                     key={mode}
                     type="button"
                     onClick={() => handleSelectPresence(mode)}
+                    aria-pressed={active}
                     className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start text-xs transition-colors ${
                       active
                         ? "bg-accent/15 font-semibold text-ink"
@@ -244,6 +250,8 @@ export function DiscordUserBar({
                 );
               })}
             </div>
+
+            <p className="mt-1 px-2 text-[11px] text-mist">{t("Do Not Disturb silences message notifications and sounds, including mentions.")}</p>
 
             {/* Custom Status Quick Editor */}
             <div className="mt-2.5 rounded-xl border border-line/70 bg-panel-2 p-2.5">
@@ -283,6 +291,8 @@ export function DiscordUserBar({
                       <button
                         key={tok}
                         type="button"
+                        aria-label={`${t("Status emoji")} ${tok}`}
+                        aria-pressed={statusEmoji === tok}
                         onClick={() =>
                           setStatusEmoji((prev) => (prev === tok ? "" : tok))
                         }
@@ -346,6 +356,8 @@ export function DiscordUserBar({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          aria-haspopup="dialog"
           className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 py-1 text-start transition-colors hover:bg-hover active:bg-hover-2"
         >
           <Avatar
@@ -359,10 +371,10 @@ export function DiscordUserBar({
             cutoutColor="var(--color-panel-2)"
           />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13.5px] font-semibold leading-tight text-ink">
+            <span className="block truncate text-[13px] font-semibold leading-tight text-ink">
               {meName}
             </span>
-            <span className="block truncate text-[11.5px] leading-tight text-mist">
+            <span className="block truncate text-[11px] leading-tight text-mist">
               {me ? subLabel : t("tap to view your profile")}
             </span>
           </span>

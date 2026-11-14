@@ -296,35 +296,16 @@ export function FullPlayerSheet({
 
   return (
     <div className="music-root fixed inset-0 z-[60]" data-full-player="" role="presentation">
-      <div className="mc-backdrop fade-in absolute inset-0 bg-black/65 backdrop-blur-md" onClick={onClose} />
+      <div className="mc-backdrop fade-in absolute inset-0 bg-black/65" onClick={onClose} />
 
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("Now playing")}
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] w-full max-w-[448px] flex-col overflow-hidden rounded-t-[32px] border border-white/12 bg-[#0d1017]/95 shadow-[0_32px_90px_rgba(0,0,0,0.75)] backdrop-blur-2xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(790px,91dvh)] sm:-translate-y-1/2 sm:rounded-[32px]"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] w-full max-w-[448px] flex-col overflow-hidden rounded-t-[32px] border border-white/12 bg-[#0d1017] shadow-[0_32px_90px_rgba(0,0,0,0.75)] sm:bottom-auto sm:top-1/2 sm:max-h-[min(790px,91dvh)] sm:-translate-y-1/2 sm:rounded-[32px]"
         style={{ animation: "playerSheetIn 0.28s cubic-bezier(0.22,1,0.36,1)" }}
       >
-        {/* Atmospheric Multi-Layer Album Mesh Backdrop */}
-        {track.artworkUrl ? (
-          <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={track.artworkUrl}
-              alt=""
-              draggable={false}
-              className="absolute -top-16 -inset-x-12 h-80 w-[130%] object-cover opacity-35 blur-3xl saturate-150"
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-[#0d1017]/40 via-[#0d1017]/88 to-[#0d1017]" />
-          </div>
-        ) : (
-          <div
-            className="pointer-events-none absolute inset-x-0 top-0 h-64 bg-gradient-to-b from-accent/20 via-indigo-500/10 to-transparent"
-            aria-hidden="true"
-          />
-        )}
-
         <BassShaderCanvas className="pointer-events-none absolute inset-0 h-full w-full opacity-70" />
         <style>{`@keyframes playerSheetIn{from{transform:translateY(32px);opacity:0}to{transform:translateY(0);opacity:1}}@media(min-width:640px){@keyframes playerSheetIn{from{transform:translateY(calc(-50% + 20px));opacity:0}to{transform:translateY(-50%);opacity:1}}}`}</style>
 
@@ -349,7 +330,7 @@ export function FullPlayerSheet({
             <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-fog">
               {t("Now playing")}
             </span>
-            <span className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-white/6 px-2 py-0.5 text-[9.5px] font-semibold text-mist">
+            <span className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-white/6 px-2 py-0.5 text-[10px] font-semibold text-mist">
               {state.buffering ? <Trans text={"Buffering…"} /> : sourceBadge}
             </span>
           </div>
@@ -387,7 +368,7 @@ export function FullPlayerSheet({
         {/* Scrollable Stage Body */}
         <div className="relative z-10 flex flex-1 flex-col items-center overflow-y-auto px-5 pb-6 pt-1 sm:px-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {/* Hero Artwork Stage with Apple Music Spring Scale */}
-          <div className="relative mt-1 flex w-full justify-center">
+          {!showLyrics && <div className="relative mt-1 flex w-full justify-center">
             <div
               className={`relative transition-transform duration-300 ease-out ${
                 playing ? "scale-100" : "scale-[0.94] opacity-90"
@@ -432,18 +413,30 @@ export function FullPlayerSheet({
                 type="button"
                 onClick={() => setMotionCover((v) => !v)}
                 title={motionCover ? "Switch to album cover" : "Switch to spinning vinyl"}
-                className="mc-press absolute end-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white/90 backdrop-blur-md transition hover:bg-black/80"
+                className="mc-press absolute end-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-[10px] font-semibold text-white/90 transition hover:bg-black/80"
               >
                 {motionCover ? <VinylDiscIcon size={12} className="text-accent" /> : <StaticArtworkIcon size={12} />}
                 <span>{motionCover ? "Vinyl" : "Cover"}</span>
               </button>
             </div>
-          </div>
+          </div>}
+
+          {/* Expandable Lyrics Panel */}
+          {showLyrics && (
+            <div className="mt-3 w-full" data-lyrics-focus="">
+              <Lyrics
+                key={`${track.provider}:${track.trackId}`}
+                track={track}
+                playing={state.status === "playing"}
+                positionMs={positionMs}
+              />
+            </div>
+          )}
 
           {/* Track Identity + Heart & Studio Quick Triggers */}
           <div className="mt-5 flex w-full items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <h2 className="truncate text-[20px] font-extrabold tracking-tight text-ink">
+              <h2 className="truncate text-[18px] font-extrabold tracking-tight text-ink">
                 {track.title}
               </h2>
               <div className="mt-0.5 flex items-center gap-1.5 truncate">
@@ -491,7 +484,7 @@ export function FullPlayerSheet({
                 data-save-from-full=""
                 className={`mc-press flex h-10 w-10 items-center justify-center rounded-full border transition ${
                   saved
-                    ? "border-accent/40 bg-accent/15 text-accent shadow-[0_0_16px_rgba(16,185,129,0.22)]"
+                    ? "border-accent/40 bg-accent/15 text-accent"
                     : "border-white/10 bg-white/5 text-mist hover:bg-white/10 hover:text-ink"
                 }`}
               >
@@ -506,7 +499,7 @@ export function FullPlayerSheet({
                 title={t("Audio FX & EQ")}
                 className={`mc-press flex h-10 w-10 items-center justify-center rounded-full border transition ${
                   dspActive
-                    ? "border-fuchsia-400/50 bg-fuchsia-500/18 text-fuchsia-300 shadow-[0_0_14px_rgba(217,70,239,0.25)]"
+                    ? "border-fuchsia-400/50 bg-fuchsia-500/18 text-fuchsia-300"
                     : "border-white/10 bg-white/5 text-mist hover:bg-white/10 hover:text-ink"
                 }`}
               >
@@ -549,7 +542,7 @@ export function FullPlayerSheet({
             >
               <ShuffleGlyph />
               {state.shuffle && (
-                <span className="abs-center-x absolute bottom-1 h-1 w-1 rounded-full bg-accent shadow-[0_0_6px_var(--color-accent)]" />
+                <span className="abs-center-x absolute bottom-1 h-1 w-1 rounded-full bg-accent" />
               )}
             </button>
 
@@ -572,8 +565,8 @@ export function FullPlayerSheet({
                 else void resume();
               }}
               aria-label={t(playing ? "Pause" : "Play")}
-              className={`flex h-[68px] w-[68px] items-center justify-center rounded-full bg-gradient-to-br from-accent via-emerald-500 to-accent-strong text-white ring-1 ring-white/25 transition-all duration-200 hover:scale-105 active:scale-95 touch-manipulation ${
-                playing ? "shadow-[0_10px_32px_rgba(16,185,129,0.48)]" : "shadow-xl"
+              className={`flex h-[68px] w-[68px] items-center justify-center rounded-full bg-gradient-to-br from-accent via-emerald-500 to-accent-strong text-white ring-1 ring-white/25 transition-colors duration-200 hover:scale-105 active:scale-95 touch-manipulation ${
+                playing ? "shadow-md" : "shadow-xl"
               }`}
             >
               {state.status === "loading" ? <SpinnerGlyph large /> : playing ? <PauseGlyph large /> : <PlayGlyph large />}
@@ -606,7 +599,7 @@ export function FullPlayerSheet({
               {state.repeat === "one" ? (
                 <span className="absolute bottom-1 end-1.5 text-[9px] font-extrabold leading-none">1</span>
               ) : state.repeat === "all" ? (
-                <span className="abs-center-x absolute bottom-1 h-1 w-1 rounded-full bg-accent shadow-[0_0_6px_var(--color-accent)]" />
+                <span className="abs-center-x absolute bottom-1 h-1 w-1 rounded-full bg-accent" />
               ) : null}
             </button>
           </div>
@@ -660,6 +653,7 @@ export function FullPlayerSheet({
             <button
               type="button"
               onClick={() => setShowLyrics((v) => !v)}
+              aria-label={t(showLyrics ? "Hide lyrics" : "Show lyrics")}
               aria-expanded={showLyrics}
               data-toggle-lyrics=""
               className={`mc-press flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-semibold transition ${
@@ -712,6 +706,7 @@ export function FullPlayerSheet({
               <button
                 type="button"
                 onClick={() => onInvite?.(track)}
+                aria-label={localizedUi("Invite to listen")}
                 data-listen-invite=""
                 className="mc-press flex flex-col items-center justify-center gap-1 rounded-xl bg-accent/10 py-2 text-[11px] font-semibold text-accent transition hover:bg-accent/18"
               >
@@ -732,21 +727,9 @@ export function FullPlayerSheet({
             )}
           </div>
 
-          {/* Expandable Lyrics Panel */}
-          {showLyrics && (
-            <div className="mt-3 w-full">
-              <Lyrics
-                key={`${track.provider}:${track.trackId}`}
-                track={track}
-                playing={state.status === "playing"}
-                positionMs={positionMs}
-              />
-            </div>
-          )}
-
           {/* Clean Bento More Actions Drawer (Replaces the old 14-button pill soup) */}
           {moreOpen && (
-            <div className="mt-3 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3 backdrop-blur-md">
+            <div className="mt-3 w-full rounded-2xl border border-white/10 bg-white/[0.04] p-3">
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-fog">
                   {t("Track & Studio Actions")}
@@ -777,7 +760,7 @@ export function FullPlayerSheet({
                       }`}
                     >
                       <span className="block text-[11px] font-bold">{opt.label}</span>
-                      <span className="block text-[9.5px] opacity-80">{opt.desc}</span>
+                      <span className="block text-[10px] opacity-80">{opt.desc}</span>
                     </button>
                   ))}
                 </div>

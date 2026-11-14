@@ -5,7 +5,7 @@
  * Pure TypeScript — safe to import on both server and client.
  */
 
-import { notoStickerUrl } from "@/lib/sticker-packs";
+import { notoAnimatedWebp, notoStickerUrl } from "@/lib/sticker-packs";
 
 export type CustomEmojiAnim =
   | "float"
@@ -21,6 +21,13 @@ export interface CustomEmojiDef {
   label: string;
   glyph: string;
   imageUrl?: string | null;
+  /**
+   * Which artwork family this item belongs to. `noto` animates (Google's
+   * animated emoji, CC BY 4.0); `fluent` is Microsoft's glossy 3D render (MIT).
+   * The owner's decision was "both": reactions stay animated Noto, the premium
+   * packs are 3D Fluent — which is why this is per item rather than global.
+   */
+  family?: "noto" | "fluent";
   animated?: boolean;
   animStyle: CustomEmojiAnim;
   bgGradient: string;
@@ -50,6 +57,20 @@ export interface CustomEmojiPackDef {
 }
 export type CustomEmojiPackSpec = CustomEmojiPackDef;
 
+/**
+ * A built-in premium item.
+ *
+ * `imageUrl` is now what actually renders. Before this, every built-in item
+ * carried a Noto GIF URL that the renderer ignored in favour of a hand-drawn SVG
+ * badge — so the packs were "animated" in name only. The URL is the inline-sized
+ * WebP (128 px) because these are drawn at ~20 px in text; the jumbo renderer
+ * asks for its own size at paint time.
+ *
+ * `animStyle` is kept as metadata and used for ONE thing now: the entrance pop
+ * on a fresh reaction. The looping wobble it used to drive is gone — a looping
+ * CSS transform on top of a looping animation is what made the old packs look
+ * like a bug.
+ */
 function builtinItem(
   packId: string,
   packTitle: string,
@@ -57,14 +78,18 @@ function builtinItem(
   emoji: string,
   label: string,
   animStyle: CustomEmojiAnim = "pulse",
-  bgGradient = "linear-gradient(135deg, #6366f1 0%, #ec4899 100%)"
+  bgGradient = "linear-gradient(135deg, #6366f1 0%, #ec4899 100%)",
+  family: "noto" | "fluent" = "fluent"
 ): CustomEmojiDef {
   return {
     id: `builtin:${shortcode}`,
     shortcode,
     label,
     glyph: emoji,
-    imageUrl: notoStickerUrl(emoji),
+    // Always the animation: `family` only decides which source the renderer
+    // tries first, and the animation is the better fallback of the two.
+    imageUrl: notoAnimatedWebp(emoji),
+    family,
     animated: true,
     animStyle,
     bgGradient,
@@ -96,7 +121,10 @@ export const BUILTIN_PREMIUM_EMOJI_PACKS: readonly CustomEmojiPackDef[] = [
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_mindblown", "🤯", "Mind Blown", "shake"),
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_sparkles", "✨", "Hyper Sparkles", "sparkle"),
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_heart_fire", "❤️‍🔥", "Blazing Heart", "glow"),
-      builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_rocket", "🚀", "Boost Rocket", "float"),
+      // 2.6 — this used to be a second 🚀, four rows under `nitro_boost`, so
+      // the grid showed the same glyph twice with two names and "pick the
+      // rocket" was a coin toss. A booster is an aura, not another launch.
+      builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_rocket", "🛸", "Boost Aura", "glow"),
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_bolt", "⚡", "Volt Zap", "glow"),
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_skull", "💀", "Animated Skull", "shake"),
       builtinItem("builtin-nitro-animated", "Nitro Animated", "nitro_eyes", "👀", "Side Eyes", "float"),

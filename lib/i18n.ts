@@ -6,6 +6,17 @@ import { usePrefs } from "@/components/providers";
 /** Only explicit interface strings use this dictionary; user content is never translated. */
 const FA: Record<string, string> = {
   ...EXTRA_FA,
+  "Release to refresh": "برای تازه‌سازی رها کنید", "Refreshing chats…": "در حال تازه‌سازی گفت‌وگوها…",
+  "Status emoji": "ایموجی وضعیت", "Could not update status": "به‌روزرسانی وضعیت ناموفق بود",
+  "Self-destruct timer": "زمان‌سنج خودتخریبی", "Send later": "ارسال در آینده",
+  "Mood mixes": "مجموعه‌های حال‌وهوا", "songs": "آهنگ", "Chill": "آرام", "Late Night": "آخر شب", "Workout": "ورزش", "Focus": "تمرکز", "Hype": "پرانرژی", "Dreamy": "رویایی",
+  "Vibe & tempo": "حال‌وهوا و ضرب‌آهنگ", "Browse songs with catalogued mood and tempo tags.": "آهنگ‌ها را بر پایه برچسب‌های ثبت‌شده حال‌وهوا و ضرب‌آهنگ مرور کنید.",
+  "Advanced": "پیشرفته", "More appearance settings": "تنظیمات ظاهری بیشتر", "Aurora": "شفق", "Mint": "نعنایی",
+  "Listening Party": "دورهمی شنیداری", "Could not update the listening party": "به‌روزرسانی دورهمی شنیداری ناموفق بود", "No other listeners yet": "هنوز شنونده دیگری وجود ندارد", "Vote": "رأی",
+  "Offline — new messages cannot be loaded": "آفلاین هستید — پیام‌های جدید بارگیری نمی‌شوند",
+  "Add MatChat to your home screen for quick access.": "برای دسترسی سریع، مت‌چت را به صفحه اصلی اضافه کنید.",
+  "Anywhere": "همه‌جا", "In the conversation list": "در فهرست گفت‌وگوها", "In a conversation": "در گفت‌وگو", "Not keys, on purpose": "میانبرهای تعمداً وجودندارنده",
+  "Jump to a chat, a section or a setting": "رفتن به گفت‌وگو، بخش یا تنظیمات", "Search messages, chats and people": "جست‌وجوی پیام‌ها، گفت‌وگوها و افراد", "This list": "این فهرست", "Close whatever is open": "بستن پنجره باز", "Next conversation": "گفت‌وگوی بعدی", "Previous conversation": "گفت‌وگوی قبلی", "Open the selected one": "باز کردن مورد انتخاب‌شده", "Chat actions (same as long-press)": "عملیات گفت‌وگو (مانند لمس طولانی)", "Search this chat": "جست‌وجو در این گفت‌وگو", "Send if enabled · Shift+Enter for a new line": "ارسال در صورت فعال بودن · شیفت و اینتر برای خط جدید", "Close the search, picker or reply bar": "بستن جست‌وجو، انتخابگر یا نوار پاسخ", "Play / pause": "پخش / مکث", "No global “mute” — muting lives on the chat, not on a chord.": "میانبر بی‌صدای سراسری وجود ندارد؛ بی‌صدا کردن در خود گفت‌وگو است.", "No vim grammar (gg, counts, modes): a shortcut nobody can guess is not a shortcut.": "دستورهای ویم (gg، تعداد و حالت‌ها) پشتیبانی نمی‌شوند.",
   "Menu": "منو", "Main menu": "منوی اصلی", "My account": "حساب من", "Tap to view and edit your profile": "برای مشاهده و ویرایش نمایه ضربه بزنید",
   "Contacts": "مخاطبان", "Your saved people": "مخاطبان ذخیره‌شده", "New chat": "گفت‌وگوی جدید", "Start a conversation": "شروع گفت‌وگو", "New group": "گروه جدید", "Chat with several people": "گفت‌وگو با چند نفر", "New channel": "کانال جدید", "Broadcast to subscribers": "انتشار برای مشترکان", "Discover channels": "کشف کانال‌ها", "Browse public channels": "مرور کانال‌های عمومی", "Music": "موسیقی", "Browse, play, share": "مرور، پخش، اشتراک‌گذاری", "Games": "بازی‌ها", "Challenges & your record": "چالش‌ها و سوابق شما", "Edit profile": "ویرایش نمایه", "Name, bio and photo": "نام، معرفی و عکس", "Settings": "تنظیمات", "Privacy, security & notifications": "حریم خصوصی، امنیت و اعلان‌ها", "Sign out": "خروج از حساب", "Log out": "خروج از حساب", "Staff & permissions": "کارکنان و دسترسی‌ها", "Grant roles to your team": "واگذاری نقش به اعضای تیم", "Who has platform power": "افراد دارای دسترسی مدیریتی",
   "Chats": "گفت‌وگوها", "Inbox": "صندوق ورودی", "Archived": "بایگانی‌شده", "Archived Chats": "گفت‌وگوهای بایگانی‌شده", "Archived chats": "گفت‌وگوهای بایگانی‌شده", "Search": "جست‌وجو", "Search contacts": "جست‌وجوی مخاطبان", "Search conversations": "جست‌وجوی گفت‌وگوها", "Clear search": "پاک کردن جست‌وجو", "Saved Messages": "پیام‌های ذخیره‌شده", "your notes, links and media": "یادداشت‌ها، پیوندها و رسانه‌های شما", "Message": "پیام", "Send": "ارسال", "Cancel": "لغو", "Close": "بستن", "Back": "بازگشت", "Save": "ذخیره", "Saved": "ذخیره شد", "Delete": "حذف", "Edit": "ویرایش", "Search emoji": "جست‌وجوی ایموجی", "Jump to latest message": "رفتن به آخرین پیام", "Mention someone": "نام بردن از کسی", "Attach and send files": "پیوست و ارسال فایل", "Cancel selection": "لغو انتخاب", "Editing message": "ویرایش پیام", "Replying": "در حال پاسخ",
@@ -28,3 +39,45 @@ export function useT() {
 
 /** Render an explicitly marked, static interface string. Never pass user text. */
 export function Trans({ text }: { text: string }) { return useT()(text); }
+
+/** Locale-aware formatting for explicit UI values, never for user-authored text. */
+export type UiLanguage = "en" | "fa";
+export function formatNumber(language: UiLanguage, value: number, options?: Intl.NumberFormatOptions): string {
+  return new Intl.NumberFormat(language, options).format(value);
+}
+export function formatDate(language: UiLanguage, value: Date | number, options?: Intl.DateTimeFormatOptions): string {
+  return new Intl.DateTimeFormat(language, options).format(value);
+}
+export function formatRelativeTime(language: UiLanguage, value: number, unit: Intl.RelativeTimeFormatUnit): string {
+  return new Intl.RelativeTimeFormat(language, { numeric: "auto" }).format(value, unit);
+}
+
+const PLURALS = {
+  openReports: {
+    en: { one: "{count} open report", other: "{count} open reports" },
+    fa: { one: "{count} گزارش باز", other: "{count} گزارش باز" },
+  },
+  messages: {
+    en: { one: "{count} message", other: "{count} messages" },
+    fa: { one: "{count} پیام", other: "{count} پیام" },
+  },
+  queuedMessages: {
+    en: { one: "{count} queued message", other: "{count} queued messages" },
+    fa: { one: "{count} پیام در صف", other: "{count} پیام در صف" },
+  },
+  queuedAttention: {
+    en: { one: "{count} needs attention", other: "{count} need attention" },
+    fa: { one: "{count} مورد نیاز به بررسی دارد", other: "{count} مورد نیاز به بررسی دارد" },
+  },
+} as const;
+export type PluralKey = keyof typeof PLURALS;
+export function translatePlural(language: UiLanguage, key: PluralKey, count: number): string {
+  const forms = PLURALS[key][language];
+  const category = new Intl.PluralRules(language).select(count);
+  const template = category === "one" ? forms.one : forms.other;
+  return template.replace("{count}", formatNumber(language, count));
+}
+export function usePlural() {
+  const { prefs } = usePrefs();
+  return useCallback((key: PluralKey, count: number) => translatePlural(prefs.language, key, count), [prefs.language]);
+}

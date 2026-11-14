@@ -3,7 +3,7 @@ import { Trans as PersianText } from "@/lib/i18n";
 import React from "react";
 import { Popover } from "./Popover";
 import { MenuGroup, MenuItem } from "./MessageList";
-import { FileBoxIcon, GameIcon, MusicIcon, PhotoIcon, PollIcon, VideoIcon } from "./icons";
+import { FileBoxIcon, GameIcon, MusicIcon, PhotoIcon, PollIcon, VideoIcon, TimerIcon } from "./icons";
 
 /**
  * The composer's paperclip menu — one place that answers "what can I send here".
@@ -37,6 +37,9 @@ export function AttachMenu({
   onMusic,
   onPoll,
   onGame,
+  onSchedule,
+  onTimer,
+  timerSeconds,
 }: {
   open: boolean;
   /** Where the popover is pinned; null while the button has not been measured. */
@@ -56,6 +59,9 @@ export function AttachMenu({
    * worse than an absent one (the poll rule).
    */
   onGame?: () => void;
+  onSchedule?: () => void;
+  onTimer?: () => void;
+  timerSeconds?: number | null;
 }) {
   /** Close first, then act: the menu must not stay open over the thing it opened. */
   const run = (fn: () => void) => () => {
@@ -78,7 +84,7 @@ export function AttachMenu({
           composer on every keystroke, and a closed Popover discards its
           children anyway. */}
       {open && anchor && (
-        <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-2xl">
+        <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-sm">
           <MenuGroup>
             <MenuItem icon={<PhotoIcon />} onClick={run(onPhoto)}>
               <PersianText text={"Photo or video"} />
@@ -92,6 +98,8 @@ export function AttachMenu({
             <MenuItem icon={<MusicIcon />} onClick={run(onMusic)}>
               <PersianText text={"Music / audio"} />
             </MenuItem>
+            {onSchedule && <MenuItem icon={<TimerIcon size={16} />} onClick={run(onSchedule)}><PersianText text="Send later" /></MenuItem>}
+            {onTimer && <MenuItem icon={<TimerIcon size={16} />} onClick={run(onTimer)}><PersianText text="Self-destruct timer" />{timerSeconds ? ` · ${timerSeconds}s` : " · off"}</MenuItem>}
             {onPoll && (
               <MenuItem icon={<PollIcon />} onClick={run(onPoll)}>
                 <PersianText text={"Poll"} />

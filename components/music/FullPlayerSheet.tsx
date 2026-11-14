@@ -705,6 +705,7 @@ export function FullPlayerSheet({
               <button
                 type="button"
                 onClick={() => onInvite?.(track)}
+                aria-label={localizedUi("Invite to listen")}
                 data-listen-invite=""
                 className="mc-press flex flex-col items-center justify-center gap-1 rounded-xl bg-accent/10 py-2 text-[11px] font-semibold text-accent transition hover:bg-accent/18"
               >

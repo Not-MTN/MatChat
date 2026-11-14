@@ -90,7 +90,7 @@ export function PlaylistSheet({
     <div className="music-root music-surface-bg flex h-full min-h-0 flex-1 flex-col" data-playlist-sheet="">
       <header
         ref={topbarRef}
-        className="flex shrink-0 items-center gap-2 border-b border-line/60 bg-panel/70 px-3 py-2.5 backdrop-blur-2xl"
+        className="flex shrink-0 items-center gap-2 border-b border-line/60 bg-panel px-3 py-2.5"
       >
         <button
           type="button"
@@ -190,7 +190,7 @@ export function PlaylistSheet({
           <span className="relative h-28 w-28 shrink-0 overflow-hidden rounded-2xl border border-line/60 bg-panel-2 shadow-lg">
             {detail?.coverUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={detail.coverUrl} alt="" className="h-full w-full object-cover" />
+              <img src={detail.coverUrl} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
             ) : (
               <span className="flex h-full w-full items-center justify-center text-accent/50">
                 <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -200,7 +200,7 @@ export function PlaylistSheet({
             )}
           </span>
           <div className="min-w-0 flex-1">
-            <h2 className="text-[20px] font-bold leading-tight text-ink">{detail?.title}</h2>
+            <h2 className="text-[18px] font-bold leading-tight text-ink">{detail?.title}</h2>
             {detail?.description ? (
               <p className="mt-1 line-clamp-3 text-[12px] leading-snug text-mist">{detail.description}</p>
             ) : null}
@@ -216,7 +216,7 @@ export function PlaylistSheet({
                   }}
                   onPointerDown={() => unlockAudio()}
                   data-play-all=""
-                  className="flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-accent to-accent-strong px-5 text-[13px] font-bold text-white shadow-lg transition-all hover:scale-105 hover:shadow-xl active:scale-95 sm:min-h-0 sm:py-2"
+                  className="flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-accent to-accent-strong px-5 text-[13px] font-bold text-white shadow-lg transition-colors hover:scale-105 hover:shadow-xl active:scale-95 sm:min-h-0 sm:py-2"
                 >
                   {shelfPlaying ? (
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
@@ -540,7 +540,7 @@ export function NewPlaylistDialog({
 
   return (
     <div className="fixed inset-0 z-[60]" data-new-playlist="">
-      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="mc-backdrop fade-in absolute inset-0" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"

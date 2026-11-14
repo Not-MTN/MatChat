@@ -9,6 +9,7 @@ import { leaveAfterAuthChange } from "@/lib/auth-boundary";
 import { safeRedirectTarget } from "@/lib/safe-redirect";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { AuthField, AuthPasswordInput } from "@/components/auth/AuthField";
+import { inputClass } from "@/components/ui/Field";
 
 // Build-time opt-in (npm run dev:demo), OR the server's own answer: with no
 // DATABASE_URL the app now auto-boots the seeded in-memory database in
@@ -38,6 +39,8 @@ export default function LoginPage({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [emailError, setEmailError] = useState("");
+  const [passwordError, setPasswordError] = useState("");
   const [loading, setLoading] = useState(false);
 
   /**
@@ -129,11 +132,9 @@ export default function LoginPage({
         then a POST simply renders this page again and nothing is leaked.
       */}
       <form method="post" onSubmit={handleSubmit} aria-busy={loading} className="mt-6 space-y-4">
-        {error && (
-          <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">
-            {error}
-          </div>
-        )}
+        <div className="min-h-10" aria-live="polite">
+          {error && <div role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-sm text-danger">{error}</div>}
+        </div>
         {justReset && !error && (
           <div role="status" className="rounded-xl border border-accent/25 bg-accent/10 px-3 py-2.5 text-sm text-ink">
             <PersianText text={"Password changed. Sign in with the new one — every other device was signed out."} />
@@ -147,18 +148,24 @@ export default function LoginPage({
 
         <AuthField label="Email">
           {(id) => (
+            <>
             <input
               id={id}
               type="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => { setEmail(e.target.value); setEmailError(""); }}
+              onInvalid={(e) => setEmailError(e.currentTarget.validationMessage)}
+              aria-invalid={!!emailError || undefined}
+              aria-describedby={`${id}-error`}
               required
               // `webauthn` last enables the browser's passkey autofill
               // (conditional UI) on this field — see the effect above.
               autoComplete="email webauthn"
-              className="mc-input"
+              className={inputClass}
               placeholder="you@example.com"
             />
+            <p id={`${id}-error`} aria-live="polite" className="min-h-4 text-xs text-danger">{emailError}</p>
+            </>
           )}
         </AuthField>
 
@@ -167,7 +174,9 @@ export default function LoginPage({
             <AuthPasswordInput
               id={id}
               value={password}
-              onChange={setPassword}
+              onChange={(value) => { setPassword(value); setPasswordError(""); }}
+              error={passwordError}
+              onInvalid={setPasswordError}
               autoComplete="current-password"
               placeholder="••••••••"
             />
@@ -190,7 +199,7 @@ export default function LoginPage({
         <button
           type="submit"
           disabled={loading}
-          className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-all hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
+          className="w-full rounded-xl bg-accent py-3 text-[15px] font-semibold text-white glow-accent-lg transition-colors hover:bg-accent-strong active:scale-[0.99] disabled:opacity-60"
         >
           {loading ? localizedUi("Signing in…") : "Sign in"}
         </button>

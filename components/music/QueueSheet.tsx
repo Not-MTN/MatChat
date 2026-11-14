@@ -1,7 +1,7 @@
 "use client";
 import { useT as useUiText } from "@/lib/i18n";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -38,6 +38,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
   const [saveOpen, setSaveOpen] = useState(false);
   const [playlistTitle, setPlaylistTitle] = useState("");
   const [saving, setSaving] = useState(false);
+  const draggingIndex = useRef<number | null>(null);
 
   const tracks = open ? getQueue() : [];
   const idx = state.queueIndex;
@@ -92,13 +93,13 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
 
   return (
     <div className="music-root fixed inset-0 z-[65]" data-queue-sheet="" role="presentation">
-      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="mc-backdrop fade-in absolute inset-0" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={translateStaticLabel("Play queue")}
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[86dvh] w-full max-w-lg flex-col rounded-t-3xl border border-line/60 bg-panel/95 pb-[env(safe-area-inset-bottom)] shadow-modal backdrop-blur-2xl sm:bottom-auto sm:top-1/2 sm:max-h-[min(600px,86vh)] sm:-translate-y-1/2 sm:rounded-3xl"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[86dvh] w-full max-w-lg flex-col rounded-t-3xl border border-line/60 bg-panel pb-[env(safe-area-inset-bottom)] shadow-modal sm:bottom-auto sm:top-1/2 sm:max-h-[min(600px,86vh)] sm:-translate-y-1/2 sm:rounded-3xl"
       >
         {/* Header + Smart Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/60 px-4 py-3">
@@ -227,6 +228,15 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
                   index={i}
                   count={tracks.length}
                   active={i === idx}
+                  onDragStart={() => { draggingIndex.current = i; }}
+                  onDragEnd={() => { draggingIndex.current = null; }}
+                  onDragOver={(event) => { if (draggingIndex.current !== null) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }}
+                  onDrop={(event) => {
+                    if (draggingIndex.current === null) return;
+                    event.preventDefault();
+                    moveInQueue(draggingIndex.current, i);
+                    draggingIndex.current = null;
+                  }}
                   playing={
                     state.status === "playing" || state.status === "loading"
                       ? i === idx
@@ -248,21 +258,33 @@ function QueueRow({
   count,
   active,
   playing,
+  onDragStart,
+  onDragEnd,
+  onDragOver,
+  onDrop,
 }: {
   track: MusicTrack;
   index: number;
   count: number;
   active: boolean;
   playing: boolean;
+  onDragStart: () => void;
+  onDragEnd: () => void;
+  onDragOver: (event: React.DragEvent<HTMLLIElement>) => void;
+  onDrop: (event: React.DragEvent<HTMLLIElement>) => void;
 }) {
   return (
     <li
-      className={`flex items-center gap-2 rounded-xl px-2 py-1.5 transition-all ${
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      className={`flex items-center gap-2 rounded-xl px-2 py-1.5 transition-colors ${
         active ? "bg-accent/[0.08] now-playing-ring" : "hover:bg-hover"
       }`}
     >
-      <span
-        className={`w-5 shrink-0 text-center text-[11px] font-bold tabular-nums ${
+      <span draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", String(index)); onDragStart(); }} onDragEnd={onDragEnd}
+        title="Drag to reorder; use the move buttons with a keyboard or touch"
+        data-queue-drag=""
+        className={`w-5 shrink-0 cursor-grab text-center text-[11px] font-bold tabular-nums ${
           active ? "text-accent" : "text-fog"
         }`}
         aria-hidden="true"

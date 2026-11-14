@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import "./globals.css";
 import { Providers } from "@/components/providers";
 import { ThemedToaster } from "@/components/ThemedToaster";
+import { splashImages } from "@/lib/splash-images";
 import { PREFS_STORAGE_KEY } from "@/lib/app-prefs";
 
 export const metadata: Metadata = {
@@ -15,6 +16,7 @@ export const metadata: Metadata = {
     capable: true,
     title: "MatChat",
     statusBarStyle: "black-translucent",
+    startupImage: splashImages,
   },
   formatDetection: {
     telephone: false,

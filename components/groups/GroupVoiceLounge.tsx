@@ -28,6 +28,8 @@ import {
   getVoiceScreenStream,
   joinGroupVoiceRoom,
   leaveGroupVoiceRoom,
+  dismissCallSummary,
+  type CallSummary,
   refreshActiveVoiceRoster,
   sendVoiceFloatingReaction,
   sendVoiceSoundboardEffect,
@@ -112,8 +114,18 @@ function LiveCameraTile({
 }
 
 /**
- * Global Incoming Call Banner — watches SSE chat events across all conversations
- * and surfaces a sleek accept/decline banner whenever a peer rings in 1:1 or group.
+ * The ringing screen.
+ *
+ * A call arriving used to be a toast in the top corner — the same shape and the
+ * same place as "Chat archived", with a 24px avatar and two 9px buttons, and a
+ * ringtone that stopped when it felt like it. A call is the one notification in
+ * this app that has to be answered, so it takes the screen: who is calling, at a
+ * size you can recognise them at, what kind of call it is, and two buttons big
+ * enough to hit without looking.
+ *
+ * It is still dismissible from the keyboard (`Escape` declines), still shows
+ * nothing when there is nothing to show, and the ringtone stops the moment the
+ * decision is made rather than waiting for the panel to unmount.
  */
 export function IncomingCallBanner({
   currentUserId,
@@ -134,69 +146,184 @@ export function IncomingCallBanner({
     });
   }, [currentUserId]);
 
-  if (!currentUserId || !voice.incomingCall) return null;
   const inc = voice.incomingCall;
+
+  useEffect(() => {
+    if (!inc) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") void declineIncomingCall();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [inc]);
+
+  if (!currentUserId || !inc) return null;
+
+  const answer = (withVideo: boolean) => {
+    void acceptIncomingCall(currentUserId, withVideo).then((cid) => {
+      if (cid) onAcceptOpenChat(cid);
+    });
+  };
 
   return (
     <div
       data-incoming-call=""
-      className="fixed inset-x-3 top-3 z-[90] mx-auto flex max-w-md items-center justify-between gap-2.5 rounded-2xl border border-emerald-400/40 bg-panel/95 px-3.5 py-2.5 shadow-2xl backdrop-blur-2xl sm:inset-x-auto sm:end-5 sm:top-4 sm:w-[380px]"
+      role="dialog"
+      aria-modal="true"
+      aria-label={inc.withVideo ? t("Incoming Video Call…") : t("Incoming Voice Call…")}
+      /*
+       * `backdrop-blur-sm` and a 95% canvas: the blur budget (§6.3) allows
+       * nothing thicker, and at 95% opacity the blur is doing almost nothing
+       * anyway — the point is that the call is on top, not that the app behind
+       * it is soft.
+       */
+      className="fixed inset-0 z-[95] flex flex-col items-center justify-center gap-7 bg-canvas/95 px-6 backdrop-blur-sm"
     >
-      <div className="flex min-w-0 items-center gap-2.5">
-        <div className="relative shrink-0">
-          <span className="absolute -inset-1 animate-ping rounded-full bg-emerald-400/35" />
-          <Avatar label={inc.callerName} src={inc.callerImage} size={38} />
+      <div className="flex flex-col items-center gap-4 text-center">
+        <div className="relative">
+          {/* Two rings, offset, so the call reads as ongoing without a spinner. */}
+          <span className="absolute -inset-3 animate-ping rounded-full bg-emerald-400/20 [animation-duration:2.4s]" />
+          <span className="absolute -inset-1.5 rounded-full border border-emerald-400/40" />
+          <Avatar label={inc.callerName} src={inc.callerImage} size={104} />
         </div>
-        <div className="min-w-0">
-          <div className="truncate text-sm font-extrabold text-ink">
-            {inc.callerName}
-          </div>
-          <div className="text-[11px] font-semibold text-emerald-400">
-            {inc.withVideo
-              ? t("Incoming Video Call…")
-              : t("Incoming Voice Call…")}
-          </div>
+        <div>
+          <p className="text-[22px] font-extrabold leading-tight text-ink">{inc.callerName}</p>
+          <p className="mt-1 text-[13px] font-semibold text-emerald-400">
+            {inc.withVideo ? t("Incoming Video Call…") : t("Incoming Voice Call…")}
+          </p>
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => {
-            void acceptIncomingCall(currentUserId, false).then((cid) => {
-              if (cid) onAcceptOpenChat(cid);
-            });
-          }}
-          className="flex h-9 items-center gap-1 rounded-xl bg-emerald-500 px-2.5 text-xs font-extrabold text-white shadow hover:bg-emerald-600"
-          title={t("Accept audio")}
-        >
-          <MicVocalIcon size={14} />
-          <span className="hidden xs:inline">{t("Accept")}</span>
-        </button>
-        {inc.withVideo && (
+      <div className="flex items-center gap-8">
+        <div className="flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              void acceptIncomingCall(currentUserId, true).then((cid) => {
-                if (cid) onAcceptOpenChat(cid);
-              });
-            }}
-            className="flex h-9 items-center gap-1 rounded-xl bg-accent px-2.5 text-xs font-extrabold text-white shadow hover:brightness-110"
-            title={t("Accept with video")}
+            onClick={() => void declineIncomingCall()}
+            aria-label={t("Decline call")}
+            className="flex h-16 w-16 items-center justify-center rounded-full bg-danger text-white shadow-lg transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/60 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
           >
-            <CameraStoryIcon size={14} />
-            <span>{t("Video")}</span>
+            <CloseXIcon size={24} />
           </button>
+          <span className="text-[12px] font-semibold text-fog">{t("Decline")}</span>
+        </div>
+
+        <div className="flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={() => answer(false)}
+            className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500 text-white shadow-lg transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+            aria-label={t("Accept audio")}
+          >
+            <MicVocalIcon size={24} />
+          </button>
+          <span className="text-[12px] font-semibold text-fog">{t("Accept")}</span>
+        </div>
+
+        {inc.withVideo && (
+          <div className="flex flex-col items-center gap-2">
+            <button
+              type="button"
+              onClick={() => answer(true)}
+              className="flex h-16 w-16 items-center justify-center rounded-full bg-accent text-white shadow-lg transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+              aria-label={t("Accept with video")}
+            >
+              <CameraStoryIcon size={24} />
+            </button>
+            <span className="text-[12px] font-semibold text-fog">{t("Video")}</span>
+          </div>
         )}
-        <button
-          type="button"
-          onClick={() => void declineIncomingCall()}
-          aria-label={t("Decline call")}
-          className="flex h-9 w-9 items-center justify-center rounded-xl bg-danger text-white hover:opacity-90"
-        >
-          <CloseXIcon size={14} />
-        </button>
       </div>
+
+      {/* A visible way out for a call you do not want to answer at all — and
+          the hint that Escape does the same thing without a pointer. */}
+      <button
+        type="button"
+        onClick={() => void declineIncomingCall()}
+        className="rounded-lg px-3 py-1.5 text-[12px] text-fog underline-offset-4 hover:bg-hover hover:text-ink"
+      >
+        {t("Dismiss")} · Esc
+      </button>
+    </div>
+  );
+}
+
+function formatCallLength(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${String(sec).padStart(2, "0")}s`;
+  return `${sec}s`;
+}
+
+/**
+ * How the connection actually is, as one dot.
+ *
+ * There is no server to ask, so this is derived from what the mesh already
+ * knows about each peer: everyone connected is good, anyone still negotiating is
+ * fair, and anyone whose NAT punched through to nothing is bad — that person
+ * cannot hear you, and a green dot while they are silent is a lie.
+ */
+function connectionQuality(peerStatuses: Record<string, "connecting" | "connected" | "nat_blocked">): {
+  tone: "good" | "fair" | "bad";
+  label: string;
+} {
+  const statuses = Object.values(peerStatuses);
+  if (statuses.some((s) => s === "nat_blocked")) return { tone: "bad", label: "Connection problems" };
+  if (statuses.some((s) => s === "connecting")) return { tone: "fair", label: "Connecting to some people" };
+  return { tone: "good", label: "Connected to everyone" };
+}
+
+const QUALITY_TONE: Record<"good" | "fair" | "bad", string> = {
+  good: "bg-emerald-400",
+  fair: "bg-amber-400",
+  bad: "bg-rose-500",
+};
+
+/** What a call leaves behind: how long, with whom, and how it went. */
+export function CallEndedCard({
+  summary,
+  onDismiss,
+}: {
+  summary: CallSummary;
+  onDismiss: () => void;
+}) {
+  const t = useT();
+  const failed = summary.reason === "connection-failed";
+  const facts = [
+    formatCallLength(summary.durationMs),
+    summary.others === 1 ? t("1 other person") : `${summary.others} ${t("other people")}`,
+  ];
+  if (summary.screenShared) facts.push(t("screen shared"));
+  if (summary.unreachable > 0) {
+    facts.push(
+      summary.unreachable === 1
+        ? t("1 connection never came through")
+        : `${summary.unreachable} ${t("connections never came through")}`
+    );
+  }
+
+  return (
+    <div
+      data-call-summary=""
+      role="status"
+      className="flex items-center justify-between gap-3 border-b border-line bg-panel-2/95 px-3 py-2.5 text-xs backdrop-blur-sm sm:px-3.5"
+    >
+      <div className="min-w-0">
+        <p className="truncate font-bold text-ink">
+          {failed ? t("The call could not connect") : t("Call ended")}
+        </p>
+        <p className="mt-0.5 truncate text-[11px] text-fog">{facts.join(" · ")}</p>
+      </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label={t("Dismiss")}
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-mist hover:bg-hover hover:text-ink"
+      >
+        <CloseXIcon size={13} />
+      </button>
     </div>
   );
 }
@@ -351,6 +478,23 @@ export function GroupVoiceLounge({
     );
   }
 
+  /*
+   * The call is over. Rather than snapping back to a "Voice Call" button with
+   * no acknowledgement, the panel says what just happened — and only for the
+   * chat the call was in, so an unrelated chat opening does not inherit it.
+   */
+  if (!voice.activeChatId && voice.lastCall && (voice.lastCall.chatId === chatId || expanded)) {
+    return (
+      <CallEndedCard
+        summary={voice.lastCall}
+        onDismiss={() => {
+          dismissCallSummary();
+          onClosePanel();
+        }}
+      />
+    );
+  }
+
   if (!chatId || (!expanded && !isConnectedHere && !isJoiningHere)) return null;
 
   const roster = isConnectedHere
@@ -366,9 +510,11 @@ export function GroupVoiceLounge({
     typeof navigator !== "undefined" &&
     typeof navigator.mediaDevices?.getDisplayMedia === "function";
 
+  const quality = connectionQuality(voice.peerStatuses);
+
   return (
     <div
-      className="relative border-b border-line bg-panel-2/95 px-2.5 py-2 backdrop-blur-xl sm:px-3.5 sm:py-3"
+      className="relative border-b border-line bg-panel-2/95 px-2.5 py-2 backdrop-blur-sm sm:px-3.5 sm:py-3"
       data-voice-lounge=""
     >
       {/* Floating Spatial Reactions */}
@@ -410,6 +556,15 @@ export function GroupVoiceLounge({
             <span className="rounded-full bg-white/10 px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums text-ink">
               {formatCallDuration(voice.connectedAt, nowMs)}
             </span>
+          )}
+          {isConnectedHere && (
+            <span
+              data-call-quality={quality.tone}
+              role="img"
+              aria-label={t(quality.label)}
+              title={t(quality.label)}
+              className={`h-2 w-2 shrink-0 rounded-full ${QUALITY_TONE[quality.tone]}`}
+            />
           )}
           {voice.djMode && (
             <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-500/40 bg-fuchsia-500/15 px-2 py-0.5 text-[10px] font-bold text-fuchsia-300">

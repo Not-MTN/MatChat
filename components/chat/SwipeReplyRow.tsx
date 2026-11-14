@@ -93,6 +93,48 @@ export function SwipeReplyRow({
   useEffect(() => clearPress, []);
 
   const hintRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  /*
+   * Double-click → reply (7.13, the pointer half). A swipe is the phone's way
+   * to answer without opening a menu; a double-click is the mouse's, and it is
+   * the gesture people already make on a message they want to answer.
+   *
+   * Two things it must not steal. A double-click on a CONTROL inside the bubble
+   * — a reaction pill, a link, the ⋯ trigger — belongs to that control, so the
+   * gesture is claimed only on the message itself. And a double-click selects a
+   * word on the way in, which would leave a highlighted word sitting behind a
+   * freshly opened reply bar; that selection is dropped once the reply is open.
+   *
+   * Bound imperatively rather than as a JSX prop: the row is a scrollable
+   * surface, not a button, and a `onDoubleClick` prop here reads to the a11y
+   * linter as a control that takes no keyboard focus — which is exactly what
+   * this is not.
+   */
+  const enabledRef = useRef(enabled);
+  useEffect(() => {
+    enabledRef.current = enabled;
+  }, [enabled]);
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const onDoubleClick = (e: MouseEvent) => {
+      if (!enabledRef.current) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          "button, a, input, textarea, select, label, [role='button'], [role='link'], [contenteditable='true']"
+        )
+      ) {
+        return;
+      }
+      suppressClick.current = true;
+      onReplyRef.current();
+      el.ownerDocument.getSelection?.()?.removeAllRanges();
+    };
+    el.addEventListener("dblclick", onDoubleClick);
+    return () => el.removeEventListener("dblclick", onDoubleClick);
+  }, []);
 
   /**
    * Slide the bubble and reveal the reply affordance behind it. Both are
@@ -117,6 +159,7 @@ export function SwipeReplyRow({
 
   return (
     <div
+      ref={rootRef}
       className="relative w-full touch-pan-y"
       onTouchStart={(e) => {
         const t = e.touches[0];

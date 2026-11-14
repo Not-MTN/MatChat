@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { chatTitle, isTempId } from "@/lib/chat-format";
+import { countUsage } from "@/lib/usage-stats";
 import { useTypingIndicator, useActivitySignal, activityLabel } from "@/lib/use-typing";
 import {
   useDeleteMessage,
@@ -14,7 +15,6 @@ import {
   useGroupDetail,
   useLoadMessageContext,
   useMarkChatRead,
-  useRecordViews,
   useMe,
   usePinnedMessage,
   useMessages,
@@ -29,7 +29,6 @@ import {
 } from "@/lib/chat-queries";
 import {
   MAX_MESSAGE_LENGTH,
-  MAX_MESSAGES_PER_PAGE,
   TIMED_MEDIA_OPTIONS,
   } from "@/lib/constants";
 import { QUICK_REACTIONS } from "@/lib/emoji-data";
@@ -37,9 +36,15 @@ import { Avatar } from "@/components/ui/Avatar";
 import { IconButton } from "@/components/ui/IconButton";
 import { ForwardModal } from "@/components/chat/ForwardModal";
 import { EditHistoryModal } from "@/components/chat/EditHistoryModal";
-import { DraftAttachmentChips } from "@/components/chat/DraftAttachmentChips";
 import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
-import { ComposerQuote } from "./ComposerQuote";
+import { ThreadSkeleton } from "@/components/chat/ThreadSkeleton";
+import { JumpToLatest } from "@/components/chat/JumpToLatest";
+import { useThreadScroll } from "@/components/chat/use-thread-scroll";
+import { useThreadMarks } from "@/components/chat/use-thread-marks";
+import { haptics } from "@/lib/haptics";
+import { ComposerStatusStrip } from "./ComposerStatusStrip";
+import { UploadRing, XGlyphMini } from "./UploadRing";
+import { HiddenFileInputs } from "./HiddenFileInputs";
 import { encodeMessageWithEffect, type MessageSendEffectId } from "@/lib/chat-themes";
 import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
@@ -60,6 +65,11 @@ import { AttachmentComposer } from "./AttachmentComposer";
 import { useComposerCaret } from "./use-composer-caret";
 import { ComposerActions } from "./ComposerActions";
 import { CreatePollModal } from "./CreatePollModal";
+import { ReactionRosterSheet, useReactionRoster } from "./ReactionRosterSheet";
+import { useMessageTranslations } from "./use-message-translations";
+import { sounds } from "@/lib/sounds";
+import { useThreadOpenTone } from "./use-thread-open-tone";
+import { useSharedDraft } from "./use-shared-draft";
 import { AttachMenu } from "./AttachMenu";
 import { StartGameModal } from "@/components/games/StartGameModal";
 import {
@@ -67,22 +77,23 @@ import {
   MenuItem,
   MessageGroup,
   TypingIndicator,
+  dayLabel,
   senderLabel,
 } from "./MessageList";
 import {
   CheckIcon,
   CopyIcon,
   Dots,
-  Down,
   EditIcon,
   ForwardIcon,
   Paperclip,
   PinIcon,
   ReplyIcon,
   Spinner,
-  TimerIcon,
   TrashIcon,
   XMini,
+  LinkIcon,
+  TranslateIcon,
   } from "./icons";
 
 import { RecorderBar } from "./RecorderBar";
@@ -112,8 +123,12 @@ export function ChatWindow({
   onOpenMemberProfile,
   onSearch,
   focusComposerToken = 0,
+  initialDraft,
+  onDraftConsumed,
   jumpRequest,
   subHeader,
+  focusMode,
+  onToggleFocus,
 }: {
   chatId: string;
   chat: ChatSummary | null;
@@ -130,9 +145,18 @@ export function ChatWindow({
    * second request for the same chat still fires.
    */
   focusComposerToken?: number;
+  /**
+   * Text to seed the composer with — a message shared from another app (7.7).
+   * Consumed once and reported back, so switching conversations does not paste
+   * the same thing twice.
+   */
+  initialDraft?: string;
+  onDraftConsumed?: () => void;
   /** Land on one message: what tapping a search result asks for (see use-jump-request). */
   jumpRequest?: { messageId: string; token: number } | null;
   subHeader?: React.ReactNode;
+  focusMode?: boolean;
+  onToggleFocus?: () => void;
 }) {
   const {
     data: messages = [],
@@ -141,7 +165,7 @@ export function ChatWindow({
     error,
     loadOlder,
     hasMoreOlder,
-  } = useMessages(chatId);
+  } = useMessages(chatId, !!chat && chat.type !== "secret");
   const [loadingOlder, setLoadingOlder] = useState(false);
   /** Scroll position captured before older rows are prepended. */
   const pendingAnchor = useRef<{ height: number; top: number } | null>(null);
@@ -177,6 +201,7 @@ export function ChatWindow({
 
   const { draft, setDraft, draftAttachments, setDraftAttachments, replyTo, setReplyTo,
     editing, setEditing, secretTimer, setSecretTimer } = useComposerState(chatId);
+  useSharedDraft(initialDraft, setDraft, onDraftConsumed);
   // Persist the draft across tabs/devices (load on chat change, debounced
   // autosave, flush on leave) without changing the composer's own state shape.
   // The snapshot is the whole composer state — text, quote, staged uploads — so a
@@ -221,7 +246,7 @@ export function ChatWindow({
   );
   // The undo window lives on the send mutation (lib/undo-send), so the chat
   // composer and the thread panel's both get it without either one knowing.
-  const sendMessage = useSendMessage(chatId, sender, { restoreTo: setDraft });
+  const sendMessage = useSendMessage(chatId, sender, { restoreTo: setDraft, allowOfflineQueue: !!chat && chat.type !== "secret" });
   /** The same handshake, aimed at a chat that is not on screen (deliver-upload.ts). */
   const postMessageToChat = usePostMessageToChat();
 
@@ -235,17 +260,7 @@ export function ChatWindow({
   const attachBtnRef = useRef<HTMLButtonElement>(null);
   // Answering from a notification: the caret goes in the composer (the hook explains when).
   useComposerFocusRequest(focusComposerToken, inputRef);
-  /**
-   * Self-destruct timer for the next message in a SECRET chat, in seconds, or
-   * null for a message that stays.
-   *
-   * Timed media already had its own toggle in the attachment composer; this is
-   * the same clock applied to the words. It is offered only here because it is
-   * only honest here — in an ordinary chat the text is stored in the clear, so a
-   * countdown would be theatre, and the send route refuses it.
-   */
 
-  const [atBottom, setAtBottom] = useState(true);
   /** Messages queued for the "forward to…" picker. */
   const [forwarding, setForwarding] = useState<MessageRow[] | null>(null);
   /** Message whose edit history is open in the modal. */
@@ -290,6 +305,12 @@ export function ChatWindow({
     ? { text: activityText, online: true }
     : baseSubtitle;
   const hasVisibleMessages = messages.some((message) => !message.deletedAt);
+  /**
+   * The day the newest message belongs to, for the jump pill's "… · Today".
+   * A reader scrolled up has lost track of when they are; the pill is already
+   * pointing at the newest thing, so it may as well say when that is.
+   */
+
 
   // Mentions only resolve against real members, matching the server's rule.
   // DMs need no roster: the two usernames present are the only ones possible,
@@ -380,10 +401,7 @@ export function ChatWindow({
     selectFromHold,
   } = useMessageSelection(chatId, messages);
 
-  const stickToBottom = useCallback(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, []);
+
 
   /**
    * Bring the reader to a message and flash it.
@@ -428,6 +446,11 @@ export function ChatWindow({
   // The in-chat search box under the header.
   const { open: searchOpen, toggle: toggleSearch, close: closeSearch } = useChatSearchPanel();
 
+  const { atBottom, nearTop, onScroll, stickToBottom, jumpToLatest } = useThreadScroll({
+    chatId,
+    scrollRef,
+  });
+
   // Auto-scroll on load and when a new message arrives, but only if the user
   // hasn't scrolled up to read history. The typing row is the same height as a
   // short bubble, so it is included — otherwise the indicator would hide below
@@ -436,87 +459,25 @@ export function ChatWindow({
     if (atBottom) stickToBottom();
   }, [messages.length, typingPeople.length, stickToBottom, atBottom]);
 
-  /**
-   * Mark the thread read — but only when it is genuinely being looked at.
-   *
-   * "Open" is not the same as "read": a chat left open in a background tab, or
-   * scrolled up in history while new messages land below, has not been seen. So
-   * this requires the tab to be visible AND the view to be at the bottom, and
-   * it marks up to the newest message actually rendered rather than to
-   * wall-clock now (which would silently swallow anything that arrived between
-   * the last render and the request).
-   *
-   * `markedUpTo` keeps the request from firing on every poll: it only re-marks
-   * when a genuinely newer message has been seen.
-   */
-  const markedUpTo = useRef<string | null>(null);
+  // Read marker and channel views — see components/chat/use-thread-marks.ts.
+  useThreadOpenTone(chatId);
   const markReadMutate = markRead.mutate;
+  const markReadStable = useCallback(
+    (input: { chatId: string; readAt: string }) => markReadMutate(input),
+    [markReadMutate]
+  );
+  const reactionRoster = useReactionRoster();
+  const { translations, translatingId, requestTranslate } = useMessageTranslations(
+    prefs.language === "fa" ? "en" : "fa"
+  );
 
-  useEffect(() => {
-    markedUpTo.current = null;
-  }, [chatId]);
-
-  useEffect(() => {
-    if (!chatId || !atBottom) return;
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-
-    // Newest non-optimistic message: a temp row has no server timestamp to
-    // anchor the marker to.
-    let newest: MessageRow | undefined;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (!isTempId(messages[i].id)) {
-        newest = messages[i];
-        break;
-      }
-    }
-    if (!newest) return;
-    if (markedUpTo.current && markedUpTo.current >= newest.createdAt) return;
-
-    markedUpTo.current = newest.createdAt;
-    markReadMutate({ chatId, readAt: newest.createdAt });
-  }, [chatId, atBottom, messages, markReadMutate]);
-
-  /**
-   * Channel posts additionally report a view, which is what lets the author see
-   * how many people read each broadcast. Mirrors the read-marking rule above:
-   * only while the tab is visible, and `viewedIds` stops the same posts being
-   * re-reported on every poll. Failures are ignored by the hook — a missed view
-   * is not worth interrupting the reader for.
-   */
-  const viewedIds = useRef<Set<string>>(new Set());
-  const recordViews = useRecordViews(chatId);
-  const recordViewsMutate = recordViews.mutate;
-
-  useEffect(() => {
-    viewedIds.current = new Set();
-  }, [chatId]);
-
-  useEffect(() => {
-    if (!chatId || chat?.type !== "channel") return;
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-
-    const seen = viewedIds.current;
-    const fresh = messages
-      .filter((m) => !isTempId(m.id) && !m.deletedAt && !seen.has(m.id))
-      .map((m) => m.id);
-    if (fresh.length === 0) return;
-
-    for (const id of fresh) seen.add(id);
-    recordViewsMutate(fresh.slice(0, MAX_MESSAGES_PER_PAGE));
-  }, [chatId, chat?.type, messages, recordViewsMutate]);
-
-  // Returning to the tab with the thread already at the bottom counts as
-  // reading it, so re-run the check when visibility changes.
-  const [, forceVisibilityCheck] = useState(0);
-  useEffect(() => {
-    const onVisible = () => forceVisibilityCheck((n) => n + 1);
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("focus", onVisible);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("focus", onVisible);
-    };
-  }, []);
+  useThreadMarks({
+    chatId,
+    chatType: chat?.type,
+    messages,
+    atBottom,
+    markRead: markReadStable,
+  });
 
   const toggleAttach = () => toggleAttachAt(attachBtnRef.current);
 
@@ -556,6 +517,12 @@ export function ChatWindow({
     }
   }, [loadOlder, loadingOlder, hasMoreOlder]);
 
+  // Near the top: pull the next page. The guard inside `fetchOlder` makes this
+  // idempotent, so a scroll that stays near the top costs nothing.
+  useEffect(() => {
+    if (nearTop) void fetchOlder();
+  }, [nearTop, fetchOlder]);
+
   /**
    * Restore the anchor in a layout effect rather than a rAF: this runs after
    * React has committed the prepended rows but before the browser paints, so
@@ -568,15 +535,6 @@ export function ChatWindow({
     pendingAnchor.current = null;
     el.scrollTop = el.scrollHeight - anchor.height + anchor.top;
   }, [messages]);
-
-  const onScroll = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-    setAtBottom((prev) => (prev === near ? prev : near));
-    // Start fetching a screen early so history is usually already there.
-    if (el.scrollTop < 240) void fetchOlder();
-  }, [fetchOlder]);
 
   const toggleEmoji = () => toggleEmojiAt(emojiBtnRef.current);
 
@@ -687,10 +645,15 @@ export function ChatWindow({
             {
               onSuccess: () => {
                 sendAttempt.current = null;
+                haptics.success();
+                sounds.send();
+                countUsage("message.sent");
                 requestAnimationFrame(stickToBottom);
               },
               onError: (err) => {
                 sendAttempt.current = { content, key: clientKey, failed: true };
+                haptics.error();
+                sounds.error();
                 console.error("secret send failed:", err);
               },
             }
@@ -715,19 +678,24 @@ export function ChatWindow({
       {
         onSuccess: () => {
           sendAttempt.current = null;
+          // "It left" — buzz + tone, each on its own switch; neither can fail a send.
+          haptics.success();
+          sounds.send();
+          // 5.10 — a local tally, on the success path only, so a failed send is
+          // not counted as use. Nothing here leaves the device.
+          countUsage("message.sent");
           setDraft("");
           setReplyTo(null);
           setDraftAttachments([]);
           closeAllPopovers();
           requestAnimationFrame(stickToBottom);
         },
-        // The draft is deliberately NOT cleared here: this is the one case where
-        // the user might still want to edit what they typed, and the failed bubble
-        // already offers retry/discard. The optimistic row keeps the key, so both
-        // paths — tapping the bubble, or sending the same text again — repeat the
-        // same attempt rather than duplicating it.
+        // The draft is NOT cleared here: the failed bubble offers retry/discard,
+        // and keeping the key means either path repeats one attempt.
         onError: (err) => {
           sendAttempt.current = { content, key: clientKey, failed: true };
+          haptics.error();
+          sounds.error();
           console.error("send failed:", err);
         },
       }
@@ -946,6 +914,7 @@ export function ChatWindow({
     setPendingCaption,
     setPendingTimed,
     stageFiles,
+    cancelUpload,
     cancelPending,
     sendFiles,
     uploadRecording,
@@ -972,6 +941,26 @@ export function ChatWindow({
       inputRef.current?.focus();
     },
   });
+
+  // An external file may enter anywhere in the window, not only over the chat
+  // pane. Dialogs own their own drops; handled pane events are not repeated.
+  useEffect(() => {
+    const fileDrag = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+    const blocked = () => !!document.querySelector('[role="dialog"][aria-modal="true"]');
+    const over = (e: DragEvent) => {
+      if (e.defaultPrevented || !fileDrag(e) || blocked()) return;
+      e.preventDefault();
+      if (!readOnlyChannel) setDragging(true);
+    };
+    const drop = (e: DragEvent) => {
+      if (e.defaultPrevented || !fileDrag(e) || blocked()) return;
+      e.preventDefault(); setDragging(false);
+      if (!readOnlyChannel && e.dataTransfer?.files.length) void stageFiles(Array.from(e.dataTransfer.files));
+    };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) setDragging(false); };
+    window.addEventListener("dragover", over); window.addEventListener("drop", drop); window.addEventListener("dragleave", leave);
+    return () => { window.removeEventListener("dragover", over); window.removeEventListener("drop", drop); window.removeEventListener("dragleave", leave); };
+  }, [readOnlyChannel, stageFiles]);
 
   // The press-and-hold recording gesture and its engine (voice ⇄ video
   // messages). Everything pointer-related lives in the hook; this window only
@@ -1026,6 +1015,27 @@ export function ChatWindow({
     onActivity("recording", !!recording);
     return () => onActivity("recording", false);
   }, [recording, onActivity]);
+
+  /**
+   * Copy a link to one message — no visible UI beyond the menu row.
+   *
+   * The link is the app's own deep link (`/?chat=…&m=…`), which the shell
+   * already understands and now jumps to the bubble. Sealed content is excluded
+   * by the caller, not here: a link to a message whose body the server cannot
+   * read is a link to something the recipient may not be able to open.
+   */
+  const copyMessageLink = async (message: MessageRow) => {
+    closeAllPopovers();
+    const url = new URL(window.location.origin + "/");
+    url.searchParams.set("chat", chatId);
+    url.searchParams.set("m", message.id);
+    try {
+      await navigator.clipboard.writeText(url.toString());
+      toast("Link copied", { description: "Anyone in this chat can open it." });
+    } catch {
+      toast.error("Couldn't copy the link");
+    }
+  };
 
   const copyMessage = async (message: MessageRow) => {
     closeAllPopovers();
@@ -1089,13 +1099,7 @@ export function ChatWindow({
     });
   }, [selectedMessages, currentUserId, clearSelection, deleteMessage, discardMessage]);
 
-  /**
-   * Scroll to a message and flash it.
-   *
-   * If it is not in the loaded page (a reply to something from last month, or
-   * the pinned banner), fetch the window around it first — previously this just
-   * gave up with a toast.
-   */
+  /** Scroll to a message and flash it, fetching the window around it if needed. */
   /** Tapping @someone opens their profile — the same place the header goes. */
   const handleMention = useCallback(
     (username: string) => {
@@ -1255,6 +1259,8 @@ export function ChatWindow({
         onNotAvailable={notAvailable}
         onSearchInChat={toggleSearch}
         searching={searchOpen}
+        focusMode={focusMode}
+        onToggleFocus={onToggleFocus}
       />
 
       {subHeader}
@@ -1283,7 +1289,7 @@ export function ChatWindow({
 
       {/* Bulk-selection bar, replacing the pinned banner while it is active. */}
       {selectable && (
-        <div className="flex items-center gap-2 border-b border-line/60 bg-panel/80 px-3 py-1.5 backdrop-blur-2xl sm:px-6">
+        <div className="flex items-center gap-2 border-b border-line/60 bg-panel/80 px-3 py-1.5 backdrop-blur-sm sm:px-6">
           <IconButton label={t("Cancel selection")} onClick={clearSelection}>
             <XMini />
           </IconButton>
@@ -1318,6 +1324,7 @@ export function ChatWindow({
       {/* Messages */}
       <div
         ref={scrollRef}
+        data-thread-scroll=""
         onScroll={onScroll}
         className="chat-backdrop min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-[calc(0.75rem+var(--mc-mini-player-h,0px))] sm:px-6"
       >
@@ -1357,6 +1364,9 @@ export function ChatWindow({
           </div>
         )}
 
+        {/* Shaped placeholders on a cold open — see components/chat/ThreadSkeleton. */}
+        {isLoading && !hasVisibleMessages ? <ThreadSkeleton /> : null}
+
         {!isLoading && !hasVisibleMessages && <ChatEmptyState chat={chat} />}
 
         {/*
@@ -1388,6 +1398,8 @@ export function ChatWindow({
           onToggleReactionPicker={openReaction}
           onToggleMoreMenu={openMore}
           onReact={reactToMessage}
+          onShowReactors={reactionRoster.open}
+          translations={translations}
           onJumpToMessage={jumpToMessage}
           onRetryMessage={retryMessage}
           onOpenTimed={openTimed}
@@ -1407,6 +1419,16 @@ export function ChatWindow({
           />
         ) : null}
       </div>
+
+      {!atBottom && hasVisibleMessages ? (
+        <JumpToLatest
+          onJump={jumpToLatest}
+          // Both facts on one control: where to go, and which day you land in.
+          day={dayLabel(messages[messages.length - 1]!.createdAt)}
+        />
+      ) : null}
+
+      <ReactionRosterSheet messageId={reactionRoster.messageId} onClose={reactionRoster.close} />
 
       {/* Reaction picker — portal, viewport clamped (never overflows) */}
       <Popover
@@ -1444,7 +1466,7 @@ export function ChatWindow({
         width={200}
         zIndex={70}
       >
-        <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-2xl">
+        <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-sm">
           {moreMessage && (
             <MenuGroup>
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
@@ -1473,9 +1495,36 @@ export function ChatWindow({
                   {moreMessage.timedSeconds ? "Timed media can't be forwarded or copied" : "Secret messages can't be forwarded"}
                 </div>
               )}
+              {/*
+               * 7.14 — translate the one message you cannot read, in place.
+               * Only for real text (no deleted bodies, no timed media), and only
+               * for somebody else's: your own words need no translation.
+               */}
+              {!moreMsgDeleted && !isSecret && !!moreMessage.content && !moreMessage.timedSeconds &&
+                moreMessage.senderId !== currentUserId && (
+                  <MenuItem
+                    icon={<TranslateIcon />}
+                    onClick={() => moreMessage && void requestTranslate(moreMessage)}
+                  >
+                    {translations[moreMessage.id] ? (
+                      <Trans text="Show original" />
+                    ) : translatingId === moreMessage.id ? (
+                      <Trans text="Translating…" />
+                    ) : (
+                      <Trans text="Translate" />
+                    )}
+                  </MenuItem>
+                )}
               {!moreMsgDeleted && moreMessage.content && !moreMessage.timedSeconds && (
                 <MenuItem icon={<CopyIcon />} onClick={() => moreMessage && copyMessage(moreMessage)}>
                   <Trans text={"Copy text"} />
+                </MenuItem>
+              )}
+              {/* Timed media and secret content get no link: their body is
+                  either sealed or does not outlive the viewer. */}
+              {!moreMsgDeleted && !moreMessage.timedSeconds && !isSecret && (
+                <MenuItem icon={<LinkIcon />} onClick={() => moreMessage && copyMessageLink(moreMessage)}>
+                  <Trans text={"Copy link"} />
                 </MenuItem>
               )}
               {!moreMsgDeleted && moreMessage.content && !!moreMessage.editedAt && !moreMessage.timedSeconds && (
@@ -1534,8 +1583,8 @@ export function ChatWindow({
 
       {/* Drag-and-drop target hint */}
       {dragging && !readOnlyChannel && (
-        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-md">
-          <span className="rounded-full bg-panel/90 px-5 py-2.5 text-[14px] font-semibold text-ink shadow-modal backdrop-blur-xl">
+        <div data-file-drop-overlay="" className="pointer-events-none fixed inset-3 z-[55] flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-sm">
+          <span className="rounded-full bg-panel/90 px-5 py-2.5 text-[14px] font-semibold text-ink shadow-modal backdrop-blur-sm">
             <Trans text={"Drop files to attach"} />
           </span>
         </div>
@@ -1621,17 +1670,6 @@ export function ChatWindow({
         canRestore={!!editHistoryFor && editHistoryFor.senderId === currentUserId}
       />
 
-      {!atBottom && hasVisibleMessages && (
-        <button
-          onClick={stickToBottom}
-          aria-label={t("Jump to latest message")}
-          className="abs-center-x absolute z-10 flex h-10 w-10 items-center justify-center rounded-full border border-line/60 bg-panel/90 text-mist shadow-lg backdrop-blur-xl transition-all hover:text-ink hover:shadow-xl hover:scale-105 active:scale-95"
-          style={{ bottom: "96px" }}
-        >
-          <Down />
-        </button>
-      )}
-
       {(sendMessage.isError || editMessage.isError || deleteMessage.isError || toggleReaction.isError || pinMessage.isError) && (
         <div className="px-5 pb-1 text-center text-xs text-danger">
           {(sendMessage.error as Error)?.message ||
@@ -1658,7 +1696,7 @@ export function ChatWindow({
           <ul
             role="listbox"
             aria-label={t("Mention someone")}
-            className="mb-1 overflow-hidden rounded-2xl border border-line/60 bg-pop/90 shadow-pop backdrop-blur-2xl"
+            className="mb-1 overflow-hidden rounded-2xl border border-line/60 bg-pop/90 shadow-pop backdrop-blur-sm"
           >
             {mentionSuggestions.map((m, i) => (
               <li key={m.userId}>
@@ -1689,10 +1727,8 @@ export function ChatWindow({
         }`}
       >
         {mediaProgress && (
-          <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line/60 bg-pop/90 px-3 py-2 shadow-sm backdrop-blur-xl">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
-              <Spinner className="h-4 w-4" />
-            </span>
+          <div className="mb-1.5 flex items-center gap-3 rounded-2xl border border-line/60 bg-pop/90 px-3 py-2 shadow-sm backdrop-blur-sm">
+            <UploadRing fraction={mediaProgress.fraction} />
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline justify-between gap-2">
                 <span className="truncate text-sm text-ink">{mediaProgress.label}</span>
@@ -1708,6 +1744,14 @@ export function ChatWindow({
                 />
               </span>
             </span>
+            <button
+              type="button"
+              onClick={cancelUpload}
+              aria-label={t("Cancel upload")}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover-2 hover:text-ink"
+            >
+              <XGlyphMini />
+            </button>
           </div>
         )}
 
@@ -1717,19 +1761,26 @@ export function ChatWindow({
           onSendNow={sendMessage.sendUndoNow}
         />
 
-        {replyTo || editing ? (
-          <ComposerQuote
-            label={t(editing ? "Editing message" : "Replying")}
-            message={editing ?? replyTo!}
-            onCancel={clearComposerMode}
-          />
-        ) : null}
-
-        {/* Uploaded-but-unsent attachments, staged and saved with the draft. */}
-        <DraftAttachmentChips
+        {/*
+          4.7 — the reply quote, the attachment chips and the edit state were
+          three separately-designed cards stacked above the input. One surface
+          now carries all three, and the chips are a count until there is
+          something to remove.
+        */}
+        <ComposerStatusStrip
+          editing={editing as never}
+          replyTo={replyTo as never}
           attachments={draftAttachments}
-          onRemove={(index) => setDraftAttachments((prev) => prev.filter((_, idx) => idx !== index))}
+          onCancel={clearComposerMode}
+          onRemoveAttachment={(index) =>
+            setDraftAttachments((prev) => prev.filter((_, idx) => idx !== index))
+          }
         />
+
+        {isSecret && secretTimer != null && <div className="mb-1 flex items-center gap-2 text-xs text-danger" role="status">
+          <span>{t("Self-destruct timer")}: {secretTimer}s</span>
+          <button type="button" onClick={() => setSecretTimer(null)} className="font-semibold underline">{t("Clear")}</button>
+        </div>}
 
         {/* Emoji picker (composer insert) */}
         <Popover
@@ -1777,7 +1828,7 @@ export function ChatWindow({
         )}
         {!recording && pendingMode && (
           <div className="mb-1.5">
-            <div className="modal-in flex items-center gap-2 rounded-full border border-line bg-pop/95 px-3 py-1.5 shadow-lg backdrop-blur-xl">
+            <div className="modal-in flex items-center gap-2 rounded-full border border-line bg-pop/95 px-3 py-1.5 shadow-lg backdrop-blur-sm">
               <span className="relative flex h-2 w-2">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-danger" />
@@ -1790,41 +1841,7 @@ export function ChatWindow({
         )}
 
         {/* Hidden file inputs driven by the attach menu */}
-        <input
-          ref={imageInputRef}
-          type="file"
-          accept="image/*,video/*"
-          multiple
-          hidden
-          onChange={(e) => {
-            const files = e.target.files;
-            if (files && files.length) void stageFiles(Array.from(files));
-            e.target.value = "";
-          }}
-        />
-        <input
-          ref={docInputRef}
-          type="file"
-          multiple
-          hidden
-          onChange={(e) => {
-            const files = e.target.files;
-            if (files && files.length) void stageFiles(Array.from(files));
-            e.target.value = "";
-          }}
-        />
-        <input
-          ref={musicInputRef}
-          type="file"
-          accept="audio/*"
-          multiple
-          hidden
-          onChange={(e) => {
-            const files = e.target.files;
-            if (files && files.length) void stageFiles(Array.from(files), "audio");
-            e.target.value = "";
-          }}
-        />
+        <HiddenFileInputs imageInputRef={imageInputRef} docInputRef={docInputRef} musicInputRef={musicInputRef} onFiles={stageFiles} />
 
         <AttachMenu
           open={attachOpen}
@@ -1837,6 +1854,13 @@ export function ChatWindow({
           onMusic={() => setMusicShareOpen(true)}
           onPoll={isSecret ? undefined : () => setPollOpen(true)}
           onGame={chat?.type === "direct" && chat.peer ? () => setGameOpen(true) : undefined}
+          onSchedule={!isSecret ? () => window.dispatchEvent(new CustomEvent("matchat:open-scheduled", { detail: chatId })) : undefined}
+          onTimer={isSecret ? () => {
+            const options = TIMED_MEDIA_OPTIONS as readonly number[];
+            const at = secretTimer == null ? -1 : options.indexOf(secretTimer);
+            setSecretTimer(at >= options.length - 1 ? null : options[at + 1]);
+          } : undefined}
+          timerSeconds={secretTimer}
         />
 
         {!isSecret && (
@@ -1850,41 +1874,16 @@ export function ChatWindow({
           />
         )}
 
-        <div className="flex items-center gap-1.5 rounded-[24px] border border-line/80 bg-panel-2/90 px-2 py-1.5 shadow-composer backdrop-blur-sm transition-all focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20 focus-within:shadow-lg">
-          {isSecret ? (
-            <button
-              type="button"
-              onClick={() => {
-                const options = TIMED_MEDIA_OPTIONS as readonly number[];
-                const at = secretTimer == null ? -1 : options.indexOf(secretTimer);
-                setSecretTimer(at >= options.length - 1 ? null : options[at + 1]);
-              }}
-              aria-label={
-                secretTimer
-                  ? `Next message self-destructs ${secretTimer} seconds after it is seen. Tap to change.`
-                  : "Send a self-destructing message"
-              }
-              aria-pressed={!!secretTimer}
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
-                secretTimer ? "bg-danger/15 text-danger" : "text-mist hover:bg-hover hover:text-ink"
-              }`}
-            >
-              <span className="text-[10px] font-bold tabular-nums">
-                {secretTimer ? `${secretTimer}s` : <TimerIcon size={16} />}
-              </span>
-            </button>
-          ) : null}
-              {!isSecret ? (
-                <ScheduledSend
-                  chatId={chatId}
-                  getDraft={() => draft}
-                  replyToId={replyTo?.id ?? null}
-                  onScheduled={() => {
-                    setDraft("");
-                    setReplyTo(null);
-                  }}
-                />
-              ) : null}
+        {/*
+          4.5 — one bar, one shadow token, one radius.
+          The elevation used to change SHAPE on focus (shadow-composer, then
+          shadow-lg), so the bar visibly jumped when you clicked into it, and
+          the radius was a literal 24px that matched nothing else on screen.
+          Focus is now a ring and a border, and the elevation never moves.
+        */}
+        <div className="flex items-center gap-1.5 rounded-[var(--radius-md)] border border-line/80 bg-panel-2/90 px-2 py-1.5 shadow-composer backdrop-blur-sm transition-colors focus-within:border-accent/40 focus-within:ring-2 focus-within:ring-accent/20">
+          {!isSecret && <ScheduledSend menuTrigger returnFocusRef={attachBtnRef} chatId={chatId} getDraft={() => draft}
+            replyToId={replyTo?.id ?? null} onScheduled={() => { setDraft(""); setReplyTo(null); }} />}
           <button
             ref={attachBtnRef}
             onClick={toggleAttach}
@@ -1899,6 +1898,7 @@ export function ChatWindow({
 
           <textarea
             ref={inputRef}
+            data-composer={chatId}
             dir="auto"
             value={draft}
             onChange={(e) => {

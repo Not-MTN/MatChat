@@ -80,6 +80,18 @@ export function proxy(request: NextRequest) {
   const publicRoutes = [
     "/",
     "/login",
+    /*
+     * The 404 has to be reachable while signed out.
+     *
+     * Every unknown path is redirected to /login by the rule below, so a mistyped
+     * URL and an expired invite link both landed on a sign-in form — the app's
+     * own not-found page existed but nothing could reach it without a session,
+     * which is exactly the audience that hits a dead link. This is a Next.js
+     * *route* (`app/not-found.tsx` serves the 404 body at this path when a route
+     * calls notFound()), so it is not catch-all: only this literal path escapes
+     * the gate.
+     */
+    "/_not-found",
     "/register",
     "/forgot-password",
     "/reset-password",

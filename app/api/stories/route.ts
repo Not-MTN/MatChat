@@ -11,6 +11,7 @@ import {
 } from "@/lib/api";
 import { createUserStory, isSafeStoryGradient, listFeedStories } from "@/lib/stories";
 import { musicTrackRefSchema } from "@/lib/music/track-schema";
+import { consumableIntents, markIntentsAttached } from "@/lib/uploads";
 import { resolveVerifiedTrack } from "@/lib/music/resolve-track";
 
 export const dynamic = "force-dynamic";
@@ -76,6 +77,8 @@ export async function POST(req: NextRequest) {
     return badRequest("Write a message for your text story");
   }
 
+  const mediaKey = parsed.data.mediaUrl?.startsWith("/api/files/") ? parsed.data.mediaUrl.slice("/api/files/".length) : null;
+  if (mediaKey && (await consumableIntents(db, user.id, [mediaKey])).rejected.length) return badRequest("Photo upload is not available");
   try {
     const story = await createUserStory(db, user.id, {
       kind: parsed.data.kind,
@@ -84,6 +87,7 @@ export async function POST(req: NextRequest) {
       bgGradient: parsed.data.bgGradient ?? null,
       musicTrack,
     });
+    if (mediaKey) await markIntentsAttached(db, user.id, [mediaKey]);
     return NextResponse.json({ story }, { status: 201 });
   } catch (err) {
     return badRequest((err as Error).message || "Could not post story");

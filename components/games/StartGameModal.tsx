@@ -147,7 +147,7 @@ function Body({
       <h2 className="px-1 pb-1 text-[15px] font-semibold text-ink">
         <PersianText text={"Challenge"} /> {opponentName}
       </h2>
-      <p className="px-1 pb-2 text-[12.5px] text-mist">
+      <p className="px-1 pb-2 text-[12px] text-mist">
         {againstBot
           ? "The computer accepts instantly — pick a difficulty to start."
           : "They'll get an invite in this chat. Nothing starts until they accept."}
@@ -199,7 +199,7 @@ function Body({
                     data-testid={`sheet-bot-${mode}`}
                     className="flex items-center gap-2.5 rounded-lg bg-black/5 px-2.5 py-2 text-start transition-colors hover:bg-black/10 disabled:opacity-50"
                   >
-                    <span className="text-[13.5px] font-semibold text-ink">
+                    <span className="text-[13px] font-semibold text-ink">
                       {BOT_MODE_LABEL[mode]}
                     </span>
                     {picked === kind && challenge.isPending && (

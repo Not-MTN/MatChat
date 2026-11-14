@@ -53,6 +53,7 @@ export function MusicPlayerBridge() {
   const [pendingPlaylistSongId, setPendingPlaylistSongId] = useState<string | null>(null);
   const stripRef = useRef<HTMLDivElement>(null);
 
+
   useEffect(() => {
     const onOpenArtist = (e: Event) => {
       const name = (e as CustomEvent<{ artist?: string }>).detail?.artist?.trim();
@@ -96,6 +97,44 @@ export function MusicPlayerBridge() {
    * matter which surface is open.
    */
   const inMusicSection = useMusicSectionActive();
+
+  /**
+   * The bar hides on scroll-down and returns on scroll-up.
+   *
+   * On a phone the strip sits under the header, which is exactly where a
+   * conversation's first unread line appears; keeping 56 px of player pinned
+   * there permanently costs a message per screen for the whole time you are
+   * reading. It comes back the moment you scroll the other way, and any
+   * interaction with it (pointer over, focus inside) keeps it up regardless.
+   */
+  const [scrollingAway, setScrollingAway] = useState(false);
+  useEffect(() => {
+    if (!showMini) return;
+    let last = 0;
+    let source: HTMLElement | null = null;
+    let raf = 0;
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !target.matches("[data-thread-scroll]")) return;
+      if (target !== source) { source = target; last = target.scrollTop; return; }
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        const y = target.scrollTop;
+        const delta = y - last;
+        if (Math.abs(delta) < 12) return;
+        last = y;
+        setScrollingAway(delta > 0 && y > 72);
+      });
+    };
+    // Element scroll events do not bubble; capture at the document so the
+    // currently mounted thread works even when a conversation is replaced.
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      document.removeEventListener("scroll", onScroll, true);
+    };
+  }, [showMini]);
 
   // Measure the real strip (wraps on narrow phones) and publish CSS clearance.
   useLayoutEffect(() => {
@@ -185,7 +224,12 @@ export function MusicPlayerBridge() {
     <>
       {showMini ? (
         <div
-          className="pointer-events-none fixed inset-x-0 top-0 z-40 flex justify-center"
+          data-mini-player-dock=""
+          onPointerEnter={() => setScrollingAway(false)}
+          onFocusCapture={() => setScrollingAway(false)}
+          className={`pointer-events-none fixed inset-x-0 top-0 z-40 flex justify-center transition-transform duration-200 ${
+            scrollingAway ? "-translate-y-[140%]" : "translate-y-0"
+          }`}
           style={{
             // Clear the surface's own top bar, then the notch above it.
             paddingTop: "calc(var(--mc-topbar-h, 64px) + env(safe-area-inset-top, 0px))",

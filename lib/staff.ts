@@ -27,6 +27,8 @@ import { musicKeys } from "@/lib/music/client";
 export const staffKeys = {
   verified: ["users", "verified"] as const,
   roster: ["admin", "roles"] as const,
+  /** 5.13 — the feature-flag list the staff panel renders. */
+  flags: ["admin", "flags"] as const,
 };
 
 async function getJson<T>(url: string): Promise<T> {
@@ -190,6 +192,60 @@ export function useSetStaffNickname() {
       // rename everywhere at once rather than "new in search, old in Library".
       void queryClient.invalidateQueries({ queryKey: ["music", "catalog"] });
       void queryClient.invalidateQueries({ queryKey: ["music", "playlists"] });
+    },
+  });
+}
+
+/**
+ * The feature flags, for the staff toggle screen (5.13).
+ *
+ * Read with `staff.read` and written with `flags.write` — two different rungs, so
+ * an admin who can see the switches but not throw them still gets a truthful
+ * list instead of an empty panel. The server decides both; `enabled` here only
+ * stops a member's panel from issuing a request that can only be refused.
+ */
+export type FeatureFlagRow = {
+  key: string;
+  enabled: boolean;
+  /** False when nothing has been stored and the code default is in force. */
+  overridden: boolean;
+  description: string;
+  updatedAt: string | null;
+};
+
+export function useFeatureFlags(enabled: boolean) {
+  return useQuery({
+    queryKey: staffKeys.flags,
+    enabled,
+    queryFn: () => getJson<{ flags: FeatureFlagRow[] }>("/api/flags"),
+  });
+}
+
+/**
+ * Flip one flag.
+ *
+ * No optimistic write. Every flag here governs something with a visible effect
+ * (previews, animation, the offline cache), and a switch that flips before the
+ * server agrees is a switch that lies when the request fails. The list is
+ * re-read on success, which is also what makes `overridden` become true.
+ */
+export function useSetFeatureFlag() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { key: string; enabled: boolean }) =>
+      fetch("/api/flags", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      }).then(async (res) => {
+        const body = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(body?.error ?? `Request failed (${res.status})`);
+        return body as { flag: FeatureFlagRow };
+      }),
+    onSuccess: (data) => {
+      queryClient.setQueryData<{ flags: FeatureFlagRow[] }>(staffKeys.flags, (prev) =>
+        prev ? { flags: prev.flags.map((f) => (f.key === data.flag.key ? data.flag : f)) } : prev
+      );
     },
   });
 }

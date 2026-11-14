@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, ne } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import {
   chatParticipants,
@@ -13,6 +13,7 @@ import type { MusicTrack } from "@/lib/player";
 import { musicTrackSchema } from "@/lib/music/track-schema";
 
 export const STORY_TTL_MS = 24 * 60 * 60_000;
+export const STORY_ARCHIVE_MS = 30 * 24 * 60 * 60_000;
 
 export function isSafeStoryGradient(value: string | null | undefined): boolean {
   if (!value) return true;
@@ -32,7 +33,7 @@ export function isSafeStoryGradient(value: string | null | undefined): boolean {
     /^#[0-9a-f]{3,8}$/i.test(value.trim());
 }
 
-async function allowedStoryAuthorIdsForViewer(
+export async function allowedStoryAuthorIdsForViewer(
   db: Db,
   viewerId: string
 ): Promise<Set<string>> {
@@ -211,6 +212,16 @@ export async function listFeedStories(
   });
 }
 
+/** Own stories remain private after the feed expires, for 30 days. */
+export async function listStoryArchive(db: Db, userId: string) {
+  const rows = await db.select().from(userStories).where(and(eq(userStories.userId, userId),
+    gt(userStories.createdAt, new Date(Date.now() - STORY_ARCHIVE_MS))))
+    .orderBy(desc(userStories.createdAt)).limit(200);
+  return rows.map((s) => ({ id: s.id, kind: s.kind, caption: s.caption, mediaUrl: s.mediaUrl,
+    bgGradient: isSafeStoryGradient(s.bgGradient) ? s.bgGradient : null,
+    createdAt: s.createdAt.toISOString(), expiresAt: s.expiresAt.toISOString() }));
+}
+
 export async function createUserStory(
   db: Db,
   userId: string,
@@ -284,6 +295,20 @@ export async function markStoryViewed(
       },
     });
   return true;
+}
+
+/** Viewer identities are visible only to the author of an unexpired story. */
+export async function listStoryViewers(db: Db, storyId: string, authorId: string) {
+  const [story] = await db.select({ id: userStories.id }).from(userStories).where(and(
+    eq(userStories.id, storyId), eq(userStories.userId, authorId), gt(userStories.expiresAt, new Date())
+  )).limit(1);
+  if (!story) return null;
+  const rows = await db.select({ id: users.id, username: users.username, name: users.name,
+    displayName: users.displayName, image: users.image, reaction: userStoryViews.reaction, viewedAt: userStoryViews.viewedAt,
+  }).from(userStoryViews).innerJoin(users, eq(users.id, userStoryViews.viewerId)).where(and(
+    eq(userStoryViews.storyId, storyId), ne(userStoryViews.viewerId, authorId), eq(users.accountStatus, "active")
+  )).orderBy(desc(userStoryViews.viewedAt));
+  return rows.map((row) => ({ ...row, viewedAt: row.viewedAt.toISOString() }));
 }
 
 export async function deleteUserStory(

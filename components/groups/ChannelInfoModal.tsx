@@ -7,6 +7,7 @@ import {
   useAddChannelMembers,
   useChannelDetail,
   useDeleteChat,
+  useRestoreChatToList,
   useMe,
   useRemoveChannelMember,
   useRenameChannel,
@@ -72,6 +73,7 @@ function Body({
   const channel = detail.data ?? null;
 
   const remove = useRemoveChannelMember(chatId);
+  const rejoin = useRestoreChatToList();
   const add = useAddChannelMembers(chatId);
   const rename = useRenameChannel(chatId);
   const deleteChannel = useDeleteChat("channel");
@@ -185,8 +187,15 @@ function Body({
 
   const doLeave = () => {
     if (!myId || !channel) return;
+    const name = channel.name || "the channel";
     remove.mutate(myId, {
-      onSuccess: () => onLeft(channel.id),
+      onSuccess: () => {
+        onLeft(channel.id);
+        toast(`Unsubscribed from ${name}`, {
+          description: "Its posts will stop arriving.",
+          action: { label: "Undo", onClick: () => rejoin.mutate(channel.id) },
+        });
+      },
       onError: (err) => toast((err as Error)?.message || "Couldn't unsubscribe"),
     });
   };
@@ -431,6 +440,11 @@ function Body({
 
             {myRole === "member" && (
               <div className="mt-4">
+                {/*
+                 * 7.9 — unsubscribing is reversible, so it does not get a
+                 * dialog: the sheet closes, and the toast offers the one thing
+                 * the user might want next, for as long as they might want it.
+                 */}
                 <button onClick={doLeave} disabled={remove.isPending} className="w-full rounded-xl border border-danger/40 py-2.5 text-[14px] font-semibold text-danger transition-colors hover:bg-danger/10 disabled:opacity-50">
                   {remove.isPending ? localizedUi("Unsubscribing…") : localizedUi("Unsubscribe")}
                 </button>

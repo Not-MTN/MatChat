@@ -83,6 +83,8 @@ export function ScheduledSend({
   getDraft,
   replyToId,
   onScheduled,
+  menuTrigger = false,
+  returnFocusRef,
 }: {
   chatId: string;
   /** The composer's current text, read when the user confirms. */
@@ -91,6 +93,9 @@ export function ScheduledSend({
   replyToId?: string | null;
   /** Called once the message is queued, so the composer can clear itself. */
   onScheduled: () => void;
+  /** The composer can open this from its attachment menu instead of showing a second button. */
+  menuTrigger?: boolean;
+  returnFocusRef?: React.RefObject<HTMLButtonElement | null>;
 }) {
   const localizedUi = useUiText();
   const translateStaticLabel = usePersianText();
@@ -102,12 +107,21 @@ export function ScheduledSend({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
+    if (!menuTrigger) return;
+    const show = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === chatId) setOpen(true);
+    };
+    window.addEventListener("matchat:open-scheduled", show);
+    return () => window.removeEventListener("matchat:open-scheduled", show);
+  }, [chatId, menuTrigger]);
+
+  useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
       setOpen(false);
-      triggerRef.current?.focus();
+      (returnFocusRef?.current ?? triggerRef.current)?.focus();
     };
     const onPointerDown = (event: PointerEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
@@ -118,7 +132,7 @@ export function ScheduledSend({
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [open]);
+  }, [open, returnFocusRef]);
 
   const { data } = useScheduledMessages(chatId);
   const schedule = useScheduleMessage(chatId);
@@ -171,10 +185,11 @@ export function ScheduledSend({
       <button
         ref={triggerRef}
         type="button"
+        hidden={menuTrigger}
         onClick={() => setOpen((v) => !v)}
         aria-label={translateStaticLabel("Send this message later")}
         aria-expanded={open}
-        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+        className={menuTrigger ? "hidden" : `flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
           open || pending.length > 0 ? "bg-accent/15 text-accent" : "text-mist hover:bg-hover hover:text-ink"
         }`}
       >
@@ -187,7 +202,7 @@ export function ScheduledSend({
       </button>
 
       {open ? (
-        <div className="absolute bottom-11 start-0 z-30 w-72 rounded-2xl border border-line/60 bg-panel/95 p-3 shadow-pop backdrop-blur-xl">
+        <div className="absolute bottom-11 start-0 z-30 w-72 rounded-2xl border border-line/60 bg-panel/95 p-3 shadow-pop backdrop-blur-sm">
           <div className="mb-2 flex items-center justify-between">
             <h3 className="text-[13px] font-semibold text-ink"><PersianText text={"Send later"} /></h3>
             <button

@@ -3,6 +3,7 @@ import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
 import { ChatListSidebar } from "@/components/chat/ChatListSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { NewChatModal } from "@/components/chat/NewChatModal";
@@ -22,13 +23,36 @@ import { ChannelInfoModal } from "@/components/groups/ChannelInfoModal";
 import { chatTitle, userLabel } from "@/lib/chat-format";
 import { useChatTheme } from "@/lib/chat-themes";
 import { startDirectCall } from "@/lib/voice-room-rtc";
-import { SettingsModal } from "@/components/settings/SettingsModal";
-import { SecurityModal } from "@/components/settings/SecurityModal";
-import { EditProfileModal } from "@/components/profile/EditProfileModal";
+/*
+ * 6.10 — the five heaviest surfaces nobody needs on first paint.
+ *
+ * They are all MODALS or full-screen routes behind an explicit tap (Settings is
+ * 1,911 lines, Edit Profile 2,412, Security 745, Contacts 612, Discover 115), and
+ * every one of them was in the chat route's initial chunk: the critical path
+ * downloaded a settings form before it could draw a message. `dynamic` with
+ * `ssr: false` keeps them out of the shared bundle and loads the chunk on the
+ * open flag — the same treatment Music and Games already had.
+ */
+const EditProfileModal = dynamic(
+  () => import("@/components/profile/EditProfileModal").then((m) => m.EditProfileModal),
+  { ssr: false }
+);
+const ContactsModal = dynamic(
+  () => import("@/components/contacts/ContactsModal").then((m) => m.ContactsModal),
+  { ssr: false }
+);
+const DiscoverChannelsModal = dynamic(
+  () => import("@/components/channels/DiscoverChannelsModal").then((m) => m.DiscoverChannelsModal),
+  { ssr: false }
+);
+import { CommandPaletteHost } from "@/components/chat/CommandPalette";
+import { ShortcutsHost } from "@/components/ShortcutsSheet";
+import { GlobalSearchHost } from "@/components/GlobalSearchSheet";
+import { OnboardingCoach } from "@/components/OnboardingCoach";
+import { InstallPrompt } from "@/components/InstallPrompt";
+import { PerfHud } from "@/components/dev/PerfHud";
 import { ContactProfileModal } from "@/components/profile/ContactProfileModal";
 import { ProfileCardProvider } from "@/components/profile/ProfileCardProvider";
-import { ContactsModal } from "@/components/contacts/ContactsModal";
-import { DiscoverChannelsModal } from "@/components/channels/DiscoverChannelsModal";
 import {
   useChats,
   useCreateSecretChat,
@@ -44,6 +68,8 @@ import { useMainPaneBack } from "@/components/use-back-navigation";
 import { usePrefs } from "@/components/providers";
 import { DEFAULT_CHAT_PREFS, type ChatPrefs } from "@/lib/app-prefs";
 import { chatListClass } from "@/components/pane-layout";
+import { SidebarResizeHandle, useSidebarWidth } from "@/components/chat/SidebarResizeHandle";
+import { useSurfaceThemeColor } from "@/components/use-surface-theme-color";
 import {
   useMessageNotifications,
   useUnreadBadge,
@@ -81,8 +107,10 @@ const StaffPanel = dynamic(
 
 export default function ChatApp() {
   const localizedUi = useUiText();
+  const router = useRouter();
   // Provided by app/(app)/layout.tsx from the already-validated server session.
   const currentUserId = useCurrentUserId();
+  const sidebarWidth = useSidebarWidth();
 
   // Mark this user online + keep last-seen fresh (privacy settings gate who sees it).
   usePresenceHeartbeat();
@@ -101,6 +129,7 @@ export default function ChatApp() {
   }, [me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [focusMode, setFocusMode] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [showNewChannel, setShowNewChannel] = useState(false);
@@ -121,8 +150,6 @@ export default function ChatApp() {
    */
   const [staffOpen, setStaffOpen] = useState(false);
   const [editProfile, setEditProfile] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [securityOpen, setSecurityOpen] = useState(false);
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
   const [groupSidebarOpen, setGroupSidebarOpen] = useState(true);
   const [voiceLoungeExpanded, setVoiceLoungeExpanded] = useState(false);
@@ -221,6 +248,39 @@ export default function ChatApp() {
       "matchat:open-chat-theme",
       onOpenChatTheme as EventListener
     );
+    /*
+     * The jump switchboard, for the command palette and keyboard shortcuts.
+     * These are the same window events the composer, the header and the drawer
+     * already dispatch; the palette only needs a typed way to pull the lever.
+     */
+    const onOpenSettings = (e: Event) => {
+      const page = (e as CustomEvent<{ page?: string }>).detail?.page;
+      const allowed = ["home", "account", "chat", "privacy", "blocked", "devices", "themes", "notifications"];
+      router.push(page && allowed.includes(page) && page !== "home" ? `/settings/${page}` : "/settings");
+    };
+    const onOpenContacts = () => setContactsOpen(true);
+    const onOpenDiscover = () => setDiscoverOpen(true);
+    const onOpenProfileEdit = () => setEditProfile(true);
+    const onNewChat = () => setShowNew(true);
+    const onOpenMusic = () => {
+      setActiveChatId(null);
+      setGamesOpen(false);
+      setInitialGameId(null);
+      setMusicOpen(true);
+    };
+    const onOpenGames = () => {
+      setActiveChatId(null);
+      setMusicOpen(false);
+      setInitialGameId(null);
+      setGamesOpen(true);
+    };
+    window.addEventListener("matchat:open-settings", onOpenSettings as EventListener);
+    window.addEventListener("matchat:open-contacts", onOpenContacts);
+    window.addEventListener("matchat:open-discover", onOpenDiscover);
+    window.addEventListener("matchat:open-profile-edit", onOpenProfileEdit);
+    window.addEventListener("matchat:new-chat", onNewChat);
+    window.addEventListener("matchat:open-music", onOpenMusic);
+    window.addEventListener("matchat:open-games", onOpenGames);
     const onToggleSidebar = () => setGroupSidebarOpen((v) => !v);
     const onToggleVoice = () => setVoiceLoungeExpanded((v) => !v);
     window.addEventListener("matchat:toggle-group-sidebar", onToggleSidebar);
@@ -233,10 +293,17 @@ export default function ChatApp() {
         "matchat:open-chat-theme",
         onOpenChatTheme as EventListener
       );
+      window.removeEventListener("matchat:open-settings", onOpenSettings as EventListener);
+      window.removeEventListener("matchat:open-contacts", onOpenContacts);
+      window.removeEventListener("matchat:open-discover", onOpenDiscover);
+      window.removeEventListener("matchat:open-profile-edit", onOpenProfileEdit);
+      window.removeEventListener("matchat:new-chat", onNewChat);
+      window.removeEventListener("matchat:open-music", onOpenMusic);
+      window.removeEventListener("matchat:open-games", onOpenGames);
       window.removeEventListener("matchat:toggle-group-sidebar", onToggleSidebar);
       window.removeEventListener("matchat:toggle-voice-lounge", onToggleVoice);
     };
-  }, [currentUserId]);
+  }, [currentUserId, router]);
 
   // Publish this device's public key for every secret chat in the list, so the
   // counterpart can derive the shared key as soon as the app is open — not only
@@ -264,7 +331,7 @@ export default function ChatApp() {
   useMessageNotifications({
     chats,
     activeChatId,
-    enabled: me?.notificationsEnabled ?? true,
+    enabled: (me?.notificationsEnabled ?? true) && me?.presenceStatus !== "dnd",
   });
 
   // Deep link from a clicked notification: /?chat=<id> opens that thread once
@@ -282,6 +349,32 @@ export default function ChatApp() {
    * on a phone means the keyboard jumping up on every chat you tap.
    */
   const [focusRequest, setFocusRequest] = React.useState<{ chatId: string; token: number } | null>(null);
+  /**
+   * 7.7 — text handed over by the OS share sheet, waiting for a chat.
+   *
+   * `/share` shows the payload and links back here with it in the query; the
+   * composer takes it once a conversation is open. It is held in state rather
+   * than written into a draft immediately because there is no chat yet at the
+   * moment the link is followed — and a draft belongs to a conversation, not to
+   * the window.
+   */
+  const [sharedText, setSharedText] = React.useState<string | null>(null);
+  const sharedConsumed = React.useRef(false);
+  React.useEffect(() => {
+    if (sharedConsumed.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const shared = params.get("share");
+    if (!shared) return;
+    sharedConsumed.current = true;
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+    /*
+     * Deferred out of the effect body for the same reason the deep link above
+     * is queued: reading the URL is a reaction to navigation, not state the
+     * first render depends on, and setting it synchronously here would cascade
+     * a second render pass before anything is on screen.
+     */
+    queueMicrotask(() => setSharedText(shared.slice(0, 2000)));
+  }, []);
   React.useEffect(() => {
     if (deepLinked.current || chats.length === 0) return;
     const params = new URLSearchParams(window.location.search);
@@ -289,6 +382,11 @@ export default function ChatApp() {
     if (!wanted) return;
     deepLinked.current = true;
     const wantsFocus = params.get("focus") === "1";
+    // A message-level deep link (`/?chat=<id>&m=<messageId>`) lands on the
+    // bubble and flashes it, not merely at the top of the thread: this is what
+    // "Copy link to message" produces, and a link that opens the conversation
+    // but not the message is not a link to the message.
+    const wantedMessage = params.get("m");
     /*
      * Drop the query string, keep the ENTRY's state.
      *
@@ -304,6 +402,9 @@ export default function ChatApp() {
     if (chats.some((c) => c.id === wanted)) {
       queueMicrotask(() => {
         setActiveChatId(wanted);
+        if (wantedMessage) {
+          setJumpRequest({ chatId: wanted, messageId: wantedMessage, token: Date.now() });
+        }
         if (wantsFocus) setFocusRequest((prev) => ({ chatId: wanted, token: (prev?.token ?? 0) + 1 }));
       });
     }
@@ -327,7 +428,19 @@ export default function ChatApp() {
    * closing the list traps nobody — and the width is what lets the two panes
    * lay themselves out as the full-bleed surfaces they are.
    */
+  const focusActive = focusMode && !!activeChatId && !musicOpen && !gamesOpen;
+  useEffect(() => {
+    if (!focusActive) return;
+    const onKey = (event: KeyboardEvent) => {
+      // An open dialog/menu owns Escape before the layout does.
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="dialog"], [role="menu"]')) return;
+      setFocusMode(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [focusActive]);
   const immersivePane = musicOpen || gamesOpen;
+  useSurfaceThemeColor(immersivePane);
 
   /**
    * Give that main pane a real history entry, so a phone's back button closes
@@ -337,6 +450,7 @@ export default function ChatApp() {
    * chat list rather than replaying every conversation opened since launch.
    */
   useMainPaneBack(showMain, () => {
+    setFocusMode(false);
     setActiveChatId(null);
     setMusicOpen(false);
     setGamesOpen(false);
@@ -348,7 +462,8 @@ export default function ChatApp() {
       onEditSelfProfile={() => setEditProfile(true)}
     >
       <div
-        className={chatListClass({ showList, immersive: immersivePane })}
+        className={chatListClass({ showList, immersive: immersivePane || focusActive })}
+        style={{ "--chat-list-width": `${sidebarWidth.width}px` } as React.CSSProperties}
       >
         <ChatListSidebar
           chats={chats}
@@ -362,7 +477,7 @@ export default function ChatApp() {
           onNewChat={() => setShowNew(true)}
           onMenu={() => setMenuOpen(true)}
           onMyProfile={() => setEditProfile(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => router.push("/settings")}
           onViewSelfProfile={(uid) => setProfileUserId(uid)}
           loading={isLoading}
           searchTerm={searchTerm}
@@ -377,6 +492,8 @@ export default function ChatApp() {
           }}
         />
       </div>
+
+      {!immersivePane && !focusActive && <SidebarResizeHandle width={sidebarWidth.width} onChange={sidebarWidth.change} />}
 
       <div
         className={`${
@@ -428,7 +545,11 @@ export default function ChatApp() {
                   <ChatWindow
                     chatId={activeChat.id}
                     chat={activeChat}
+                    focusMode={focusActive}
+                    onToggleFocus={() => setFocusMode((value) => !value)}
                     focusComposerToken={focusRequest?.chatId === activeChat.id ? focusRequest.token : 0}
+                    initialDraft={sharedText ?? undefined}
+                    onDraftConsumed={() => setSharedText(null)}
                     jumpRequest={
                       jumpRequest?.chatId === activeChat.id
                         ? { messageId: jumpRequest.messageId, token: jumpRequest.token }
@@ -437,6 +558,7 @@ export default function ChatApp() {
                     currentUserId={currentUserId ?? undefined}
                     onBack={() => {
                       setInChatGameId(null);
+                      setFocusMode(false);
                       setActiveChatId(null);
                     }}
                     onOpenProfile={() => {
@@ -544,6 +666,23 @@ export default function ChatApp() {
         onClose={() => setThemeSheetChatId(null)}
       />
 
+      {/* ⌘K and `?`: mounted once each, render nothing until asked. */}
+      <CommandPaletteHost />
+      <ShortcutsHost />
+      {/* One line, once, and never while the app is still being met. */}
+      <InstallPrompt />
+      {/* 6.13 — dev-only, and only with ?perf=1. Renders nothing otherwise. */}
+      <PerfHud />
+      <GlobalSearchHost
+        onOpenChat={(chatId, messageId) => {
+          setMusicOpen(false);
+          setGamesOpen(false);
+          setActiveChatId(chatId);
+          if (messageId) setJumpRequest({ chatId, messageId, token: Date.now() });
+        }}
+      />
+
+      <OnboardingCoach userId={currentUserId} />
       {/* Overlays */}
       <NewChatModal
         open={showNew}
@@ -561,7 +700,7 @@ export default function ChatApp() {
         onNewGroup={() => setShowNewGroup(true)}
         onNewChannel={() => setShowNewChannel(true)}
         onEditProfile={() => setEditProfile(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => router.push("/settings")}
         onOpenContacts={() => setContactsOpen(true)}
         onOpenDiscover={() => setDiscoverOpen(true)}
         onOpenMusic={() => {
@@ -579,21 +718,6 @@ export default function ChatApp() {
       />
 
       <StaffPanel open={staffOpen} onClose={() => setStaffOpen(false)} />
-
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        onOpenEditProfile={() => {
-          setSettingsOpen(false);
-          setEditProfile(true);
-        }}
-        onOpenSecurity={() => {
-          setSettingsOpen(false);
-          setSecurityOpen(true);
-        }}
-      />
-
-      <SecurityModal open={securityOpen} onClose={() => setSecurityOpen(false)} />
 
       <NewGroupModal
         open={showNewGroup}
@@ -718,7 +842,7 @@ function TwoStepGate({ enabled }: { enabled: boolean }) {
   if (!enabled || !needed) return null;
   return (
     <div className="fixed inset-0 z-[85] flex items-center justify-center bg-canvas/95 p-6 backdrop-blur-sm">
-      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel/90 p-5 shadow-modal backdrop-blur-xl">
+      <div className="w-full max-w-sm rounded-2xl border border-line bg-panel/90 p-5 shadow-modal backdrop-blur-sm">
         <h2 className="text-lg font-bold text-ink"><PersianText text={"Two-step verification"} /></h2>
         <p className="mt-1 text-sm text-mist"><PersianText text={"Enter your extra password to unlock MatChat on this device."} /></p>
         {error && <p className="mt-2 text-sm text-danger">{error}</p>}
@@ -828,7 +952,7 @@ function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
       }}
       className="mt-4 space-y-2 border-t border-line pt-3"
     >
-      <p className="text-[12.5px] leading-snug text-mist">
+      <p className="text-[12px] leading-snug text-mist">
         <PersianText text={"Spend one recovery code to choose a new two-step password. Your other devices are signed out, and the reset appears in your security history."} />
       </p>
       <input
@@ -847,7 +971,7 @@ function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
         placeholder={translateStaticLabel("New two-step password")}
         autoComplete="new-password"
       />
-      {error && <p className="text-[12.5px] text-danger">{error}</p>}
+      {error && <p className="text-[12px] text-danger">{error}</p>}
       <button
         type="submit"
         disabled={recover.isPending || code.trim().length < 10 || password.length < 8}

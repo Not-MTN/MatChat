@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n";
 import { Avatar } from "@/components/ui/Avatar";
+import { RowSkeletonList } from "@/components/ui/RowSkeleton";
 import { Modal } from "@/components/ui/Modal";
 import { useProfileCard } from "@/components/profile/ProfileCardProvider";
 import { EmojiStatusBadge } from "@/components/chat/CustomEmoji";
@@ -87,7 +88,7 @@ export function GroupMemberSidebar({
   return (
     <>
       <aside
-        className="flex h-full w-64 shrink-0 flex-col border-s border-line bg-panel/80 backdrop-blur-xl"
+        className="flex h-full w-64 shrink-0 flex-col border-s border-line bg-panel/80 backdrop-blur-sm"
         aria-label={t("Group Members")}
         data-group-member-sidebar=""
       >
@@ -131,7 +132,7 @@ export function GroupMemberSidebar({
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
           {isLoading ? (
-            <p className="px-2 py-6 text-center text-xs text-fog">{t("Loading…")}</p>
+            <RowSkeletonList rows={5} avatarSize={38} className="px-0" />
           ) : (
             <>
               {roleBuckets.map(({ role, items }) => (

@@ -119,16 +119,16 @@ export function GameBoardSurface({
       ? "relative flex h-full min-h-0 flex-1 flex-col bg-gradient-to-b from-[#0a0f1f] via-[#0c1225] to-[#0a0f1f] text-white"
       : "flex h-full min-h-0 flex-1 flex-col bg-canvas",
     header: dark
-      ? "shrink-0 border-b border-white/10 bg-white/5 px-3 pb-2.5 pt-2.5 backdrop-blur-2xl"
-      : "shrink-0 border-b border-line/60 bg-panel/70 px-3 pb-2.5 pt-2.5 backdrop-blur-2xl",
+      ? "shrink-0 border-b border-white/10 bg-white/5 px-3 pb-2.5 pt-2.5 backdrop-blur-sm"
+      : "shrink-0 border-b border-line/60 bg-panel/70 px-3 pb-2.5 pt-2.5 backdrop-blur-sm",
     back: dark
-      ? "flex h-9 w-9 items-center justify-center rounded-full text-white/60 transition-all hover:bg-white/10 hover:text-white active:scale-95"
-      : "flex h-9 w-9 items-center justify-center rounded-full text-mist transition-all hover:bg-hover hover:text-ink active:scale-95",
+      ? "flex h-9 w-9 items-center justify-center rounded-full text-white/60 transition-colors hover:bg-white/10 hover:text-white active:scale-95"
+      : "flex h-9 w-9 items-center justify-center rounded-full text-mist transition-colors hover:bg-hover hover:text-ink active:scale-95",
     h1: dark ? "text-white" : "text-ink",
     sub: dark ? "text-white/50" : "text-fog",
     openChat: dark
-      ? "flex h-8 items-center rounded-full bg-white/10 px-3 text-[12px] font-bold text-white/80 transition-all hover:bg-white/20 hover:text-white active:scale-95"
-      : "flex h-8 items-center rounded-full bg-inset px-3 text-[12px] font-bold text-mist transition-all hover:bg-hover hover:text-ink active:scale-95",
+      ? "flex h-8 items-center rounded-full bg-white/10 px-3 text-[12px] font-bold text-white/80 transition-colors hover:bg-white/20 hover:text-white active:scale-95"
+      : "flex h-8 items-center rounded-full bg-inset px-3 text-[12px] font-bold text-mist transition-colors hover:bg-hover hover:text-ink active:scale-95",
     errorBox: dark
       ? "rounded-lg border border-white/10 bg-white/5 px-4 py-3 text-center"
       : "rounded-lg border border-line bg-panel px-4 py-3 text-center",
@@ -159,6 +159,71 @@ export function GameBoardSurface({
       : "flex min-h-11 items-center rounded-lg border border-line px-4 text-[14px] font-semibold text-ink transition-colors hover:bg-black/10 disabled:opacity-50 sm:min-h-0 sm:py-2",
     rematchNote: dark ? "mt-3 text-[13px] font-medium text-white/60" : "mt-3 text-[13px] font-medium text-mist",
   };
+
+  const replayControls = <>
+            {replayOpen && spectateQ.isPending && <p role="status" className={t.loading}>Loading replay…</p>}
+            {replayOpen && spectateQ.isError && <p role="alert" className={t.noBoard}>Replay could not be loaded. Close and reopen it to retry.</p>}
+            {replayOpen && spectateQ.isSuccess && replayFrames.length === 0 && <p role="status" className={t.noBoard}>Replay is unavailable for this game.</p>}
+            {replayOpen && replayFrames.length > 0 && (
+              <div
+                data-replay-scrubber=""
+                className="mt-3 flex w-full max-w-md flex-col gap-2 rounded-2xl border border-white/15 bg-black/35 p-3 backdrop-blur-sm"
+              >
+                <div className="flex items-center justify-between text-xs font-bold">
+                  <span>
+                    📼 {localizedUi("Move")} {replayPly ?? 0} / {replayFrames.length - 1}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReplayPly(0)}
+                    aria-label={translateStaticLabel("First move")}
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ⏮
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReplayPly((p) => Math.max(0, (p ?? 0) - 1))}
+                    aria-label={translateStaticLabel("Previous move")}
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ◀
+                  </button>
+                  <input
+                    type="range"
+                    aria-label={translateStaticLabel("Replay move")}
+                    min={0}
+                    max={Math.max(0, replayFrames.length - 1)}
+                    value={replayPly ?? 0}
+                    onChange={(e) => setReplayPly(Number(e.target.value))}
+                    className="flex-1 accent-emerald-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReplayPly((p) =>
+                        Math.min(replayFrames.length - 1, (p ?? 0) + 1)
+                      )
+                    }
+                    aria-label={translateStaticLabel("Next move")}
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ▶
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReplayPly(replayFrames.length - 1)}
+                    aria-label={translateStaticLabel("Last move")}
+                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
+                  >
+                    ⏭
+                  </button>
+                </div>
+              </div>
+            )}
+  </>;
 
   return (
     <div className={t.root} data-game-board="">
@@ -195,7 +260,7 @@ export function GameBoardSurface({
                   {view.aiMode && (
                     <span
                       data-testid="board-ai-mode"
-                      className={`shrink-0 rounded-full px-1.5 py-px text-[9.5px] font-bold uppercase tracking-wide ${
+                      className={`shrink-0 rounded-full px-1.5 py-px text-[10px] font-bold uppercase tracking-wide ${
                         dark ? "bg-white/15 text-white/80" : "bg-inset text-mist"
                       }`}
                     >
@@ -242,11 +307,12 @@ export function GameBoardSurface({
         <div className="games-sheet-fs relative z-10 flex min-h-0 flex-1 flex-col">
           <div className="games-sheet-fs-board min-h-0 w-full text-white">
             {engineFor(view.kind) ? (
-              <GameBoard view={view} actions={actions} size="full" />
+              <GameBoard view={effectiveBoardView ?? view} actions={actions} size="full" />
             ) : (
               <p className="p-4 text-[13px] text-white/60"><PersianText text={"No board to draw for this game."} /></p>
             )}
           </div>
+          {replayOpen && <div className="flex shrink-0 justify-center px-3 pb-2">{replayControls}</div>}
           {view.status === "active" && !actions.isInvitee && !actions.isInviter && (
             <div className="flex shrink-0 justify-center pb-1">
               <ResignButton pending={actions.resign.isPending} onResign={actions.giveUp} dark={dark} />
@@ -297,60 +363,7 @@ export function GameBoardSurface({
               <p className={t.noBoard}><PersianText text={"No board to draw for this game."} /></p>
             )}
 
-            {replayOpen && replayFrames.length > 0 && (
-              <div
-                data-replay-scrubber=""
-                className="mt-3 flex w-full max-w-md flex-col gap-2 rounded-2xl border border-white/15 bg-black/35 p-3 backdrop-blur-md"
-              >
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span>
-                    📼 {localizedUi("Move")} {replayPly ?? 0} / {replayFrames.length - 1}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setReplayPly(0)}
-                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
-                  >
-                    ⏮
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReplayPly((p) => Math.max(0, (p ?? 0) - 1))}
-                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
-                  >
-                    ◀
-                  </button>
-                  <input
-                    type="range"
-                    min={0}
-                    max={Math.max(0, replayFrames.length - 1)}
-                    value={replayPly ?? 0}
-                    onChange={(e) => setReplayPly(Number(e.target.value))}
-                    className="flex-1 accent-emerald-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setReplayPly((p) =>
-                        Math.min(replayFrames.length - 1, (p ?? 0) + 1)
-                      )
-                    }
-                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
-                  >
-                    ▶
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReplayPly(replayFrames.length - 1)}
-                    className="rounded bg-white/10 px-2 py-1 text-xs font-bold"
-                  >
-                    ⏭
-                  </button>
-                </div>
-              </div>
-            )}
+            {replayControls}
 
             <p className={t.status} data-game-status="" aria-live="polite">
               {statusLine(view)}

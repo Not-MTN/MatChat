@@ -2,11 +2,12 @@
 
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
+import { TradeOverlay } from "./EstatesTradeOverlay";
 import { useEscapeClose } from "@/components/use-escape-close";
 import type { GamePlayerInfo } from "@/lib/games/client";
 import type { Seat } from "@/lib/games/types";
 import { estatesLegalMoves, estatesNetWorth, type EstatesState, type EstatesMove } from "@/lib/games/estates/engine";
-import type { EstatesView, EstatesTradeView, EstatesLogView } from "./game-ui";
+import { turnBadge, type EstatesView, type EstatesTradeView, type EstatesLogView } from "./game-ui";
 
 /**
  * MatChat Estates — the reference-picture edition.
@@ -687,7 +688,7 @@ export function EstatesBoard({
             <button type="button" aria-label={translateStaticLabel("Rules panel")} className={`estates-tab ${activeTab === "settings" ? "estates-tab-active" : ""}`} aria-pressed={activeTab === "settings"} data-testid="estates-tab-settings" onClick={() => handleTab("settings")}><EstIcon name="gear" size={15} /> <span className="estates-tab-label"><PersianText text={"Rules"} /></span></button>
           </nav>
           <div className="estates-topbar-right">
-            <span className="estates-yourturn-badge" data-testid="estates-turnflag"><i /> {finished ? "Game over" : myTurn ? "Your turn" : `${floorName}'s turn`}</span>
+            <span className="estates-yourturn-badge" data-testid="estates-turnflag" data-turn={finished ? "over" : myTurn ? "mine" : "theirs"}><i /> {turnBadge({ status: finished ? "finished" : "active", turnSeat: game.turn, yourSeat: me }, (seat) => shortName(playerLabel(playerFor(players, seat), seat)))}</span>
           </div>
         </div>
 
@@ -960,8 +961,15 @@ export function EstatesBoard({
                 <div className="estates-shelf-left">
                   <span className="estates-shelf-avatar" aria-hidden>{me !== null ? SEAT_MASCOTS[me % SEAT_MASCOTS.length] : "🎩"}</span>
                   <span className="estates-shelf-turn">
-                    <b>{myTurn ? "Your turn" : `${floorName}'s turn`}</b>
-                    <small>{myTurn ? status : status}</small>
+                    {/*
+                     * The pill says whose turn it is ONCE. It used to print the
+                     * same sentence twice (`myTurn ? status : status` — both
+                     * branches identical, so the second line never differed and
+                     * the first often repeated it verbatim). The subtitle is the
+                     * guidance label, which for a non-active seat is "waiting".
+                     */}
+                    <b>{turnBadge({ status: finished ? "finished" : "active", turnSeat: game.turn, yourSeat: me }, (seat) => shortName(playerLabel(playerFor(players, seat), seat)))}</b>
+                    <small>{myTurn ? status : ""}</small>
                   </span>
                 </div>
                 <div className="estates-shelf-actions">
@@ -1206,7 +1214,7 @@ export function EstatesBoard({
       )}
 
       {game.phase.t === "trade" && !composingTrade && !finished && (
-        <div className="estates-overlay" data-testid="estates-trade-overlay" role="dialog" aria-label={translateStaticLabel("Trade")}>
+        <TradeOverlay testId="estates-trade-overlay" label={translateStaticLabel("Trade")}>
           <div className="estates-overlay-card estates-overlay-card-trade">
             <p className="estates-overlay-kicker"><span aria-hidden><EstIcon name="briefcase" size={15} /></span> <PersianText text={"Trade Offer"} /></p>
             <TradeTerms game={game} offer={game.phase.offer} players={players} />
@@ -1221,17 +1229,17 @@ export function EstatesBoard({
               <p className="estates-auction-watch" data-testid="estates-trade-banner"><PersianText text={"Private envelope — not yours to judge."} /></p>
             )}
           </div>
-        </div>
+        </TradeOverlay>
       )}
 
       {composingTrade && tradeDraft !== null && me !== null && !finished && (
-        <div className="estates-overlay" role="dialog" aria-label={translateStaticLabel("Compose a trade")}>
+        <TradeOverlay label={translateStaticLabel("Compose a trade")}>
           <div className="estates-overlay-card estates-overlay-card-trade" data-testid="estates-trade">
             <div className="estates-trade-head">
               <b><PersianText text={"Offer to"} /> {shortName(playerLabel(playerFor(players, tradeDraft.to), tradeDraft.to))}</b>
               <span className="estates-trade-who">
                 {counterpartChips.map((seat) => (
-                  <button key={seat} type="button" data-testid="estates-trade-counterpart" className={`estates-chip ${tradeDraft.to === seat ? "estates-chip-on" : ""}`} style={{ ["--chip" as string]: SEAT_HUES[seat % SEAT_HUES.length] }} onClick={() => setTradeDraft({ ...tradeDraft, to: seat, takeSpaces: tradeDraft.takeSpaces.filter((s) => myDeedIndexes(seat).includes(s)) })}>
+                  <button key={seat} type="button" data-testid="estates-trade-counterpart" aria-pressed={tradeDraft.to === seat} className={`estates-chip ${tradeDraft.to === seat ? "estates-chip-on" : ""}`} style={{ ["--chip" as string]: SEAT_HUES[seat % SEAT_HUES.length] }} onClick={() => setTradeDraft({ ...tradeDraft, to: seat, takeSpaces: tradeDraft.takeSpaces.filter((s) => myDeedIndexes(seat).includes(s)) })}>
                     {SEAT_MASCOTS[seat % SEAT_MASCOTS.length]} {shortName(playerLabel(playerFor(players, seat), seat))}
                   </button>
                 ))}
@@ -1252,14 +1260,14 @@ export function EstatesBoard({
                   <div key={dir} className="estates-trade-col" data-dir={dir}>
                     <b className="estates-trade-col-name">{dir === "give" ? "You offer" : `${shortName(playerLabel(playerFor(players, tradeDraft.to), tradeDraft.to))} offers`}</b>
                     <div className="estates-trade-row">
-                      <button type="button" className="estates-btn estates-btn-step" disabled={money <= 0} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveMoney" : "takeMoney"]: Math.max(0, money - 10) })}>−</button>
+                      <button type="button" aria-label={translateStaticLabel(dir === "give" ? "Decrease offered cash" : "Decrease requested cash")} className="estates-btn estates-btn-step" disabled={money <= 0} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveMoney" : "takeMoney"]: Math.max(0, money - 10) })}>−</button>
                       <span data-testid={`estates-trade-${dir}-money`}>{fmtCoin(money)}</span>
-                      <button type="button" className="estates-btn estates-btn-step" disabled={money >= moneyCap} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveMoney" : "takeMoney"]: Math.min(moneyCap, money + 10) })}>+</button>
+                      <button type="button" aria-label={translateStaticLabel(dir === "give" ? "Increase offered cash" : "Increase requested cash")} className="estates-btn estates-btn-step" disabled={money >= moneyCap} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveMoney" : "takeMoney"]: Math.min(moneyCap, money + 10) })}>+</button>
                       {(keys > 0 || keyCap > 0) && (
                         <span className="estates-trade-row">
-                          <button type="button" className="estates-btn estates-btn-step" disabled={keys <= 0} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveKeys" : "takeKeys"]: Math.max(0, keys - 1) })}>−</button>
+                          <button type="button" aria-label={translateStaticLabel(dir === "give" ? "Decrease offered keys" : "Decrease requested keys")} className="estates-btn estates-btn-step" disabled={keys <= 0} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveKeys" : "takeKeys"]: Math.max(0, keys - 1) })}>−</button>
                           <span data-testid={`estates-trade-${dir}-keys`}>🗝 {keys}</span>
-                          <button type="button" className="estates-btn estates-btn-step" disabled={keys >= keyCap} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveKeys" : "takeKeys"]: Math.min(keyCap, keys + 1) })}>+</button>
+                          <button type="button" aria-label={translateStaticLabel(dir === "give" ? "Increase offered keys" : "Increase requested keys")} className="estates-btn estates-btn-step" disabled={keys >= keyCap} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveKeys" : "takeKeys"]: Math.min(keyCap, keys + 1) })}>+</button>
                         </span>
                       )}
                     </div>
@@ -1268,7 +1276,7 @@ export function EstatesBoard({
                       {myDeedIndexes(seat).map((i) => {
                         const on = pickedSpaces.includes(i);
                         return (
-                          <button key={i} type="button" data-testid={`estates-trade-${dir}-deed`} data-space={i} className={`estates-chip ${on ? "estates-chip-on" : ""}`} style={{ ["--chip" as string]: (game.spaces[i]?.color as string) ?? "#888" }} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveSpaces" : "takeSpaces"]: on ? pickedSpaces.filter((s) => s !== i) : [...pickedSpaces, i] })}>
+                          <button key={i} type="button" data-testid={`estates-trade-${dir}-deed`} data-space={i} aria-pressed={on} className={`estates-chip ${on ? "estates-chip-on" : ""}`} style={{ ["--chip" as string]: (game.spaces[i]?.color as string) ?? "#888" }} onClick={() => setTradeDraft({ ...tradeDraft, [dir === "give" ? "giveSpaces" : "takeSpaces"]: on ? pickedSpaces.filter((s) => s !== i) : [...pickedSpaces, i] })}>
                             {(game.spaces[i]?.name as string) ?? `space ${i}`}
                           </button>
                         );
@@ -1293,7 +1301,7 @@ export function EstatesBoard({
               <button type="button" data-testid="estates-trade-send" className="estates-btn estates-btn-primary" disabled={tradeEmpty(tradeDraft)} onClick={sendTrade}><PersianText text={"Send offer"} /></button>
             </div>
           </div>
-        </div>
+        </TradeOverlay>
       )}
     </div>
   );

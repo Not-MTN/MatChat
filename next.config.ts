@@ -36,6 +36,8 @@ const ON_VERCEL = !!process.env.VERCEL;
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // Opt-in trial: compare production builds before enabling for all users.
+  reactCompiler: process.env.MATCHAT_REACT_COMPILER === "1",
   async headers() {
     return [{
       source: "/:path*",

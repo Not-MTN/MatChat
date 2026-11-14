@@ -311,7 +311,7 @@ function SecretVerifyContent({
                 type="button"
                 disabled={trust.isPending || mismatch}
                 onClick={() => trust.mutate(undefined)}
-                className="flex-1 rounded-full bg-gradient-to-r from-accent to-accent-strong px-4 py-2 text-[13px] font-semibold text-white shadow-md transition-all hover:shadow-lg disabled:opacity-50"
+                className="flex-1 rounded-full bg-gradient-to-r from-accent to-accent-strong px-4 py-2 text-[13px] font-semibold text-white shadow-md transition-colors hover:shadow-lg disabled:opacity-50"
               >
                 {trust.isPending ? localizedUi("Trusting…") : localizedUi("We compared them — trust this number")}
               </button>

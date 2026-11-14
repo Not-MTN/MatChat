@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { useT } from "@/lib/i18n";
 import { toast } from "sonner";
 import {
   playMusicBatch,
@@ -11,7 +12,7 @@ import {
   useIsTrackSaved,
   useToggleSave,
 } from "@/lib/music/client";
-import { inferSongMeta, songToTrack } from "@/lib/music/song-track";
+import { songToTrack } from "@/lib/music/song-track";
 import { pause, unlockAudio, usePlayerState, type MusicTrack } from "@/lib/player";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
@@ -43,6 +44,7 @@ export function MoodBpmFilterShelf({
 }: {
   onShare?: (track: MusicTrack) => void;
 }) {
+  const t = useT();
   const [filter, setFilter] = useState<string>("all");
   const catalog = useCatalogBrowse(true);
   const songs = useMemo(() => catalog.data?.items ?? [], [catalog.data?.items]);
@@ -50,13 +52,12 @@ export function MoodBpmFilterShelf({
   const enriched = useMemo(
     () =>
       songs.map((s) => {
-        const meta = inferSongMeta(s);
         return {
           song: s,
           track: songToTrack(s),
-          bpm: meta.bpm,
-          musicalKey: meta.musicalKey,
-          mood: meta.mood,
+          bpm: s.bpm ?? null,
+          musicalKey: s.musicalKey?.trim() || null,
+          mood: s.mood?.trim() || null,
         };
       }),
     [songs]
@@ -64,23 +65,40 @@ export function MoodBpmFilterShelf({
 
   const filtered = useMemo(() => {
     if (filter === "all") return enriched.slice(0, 14);
-    if (filter === "bpm_fast") return enriched.filter((x) => x.bpm >= 120);
-    if (filter === "bpm_lofi") return enriched.filter((x) => x.bpm < 95);
-    return enriched.filter((x) => x.mood.toLowerCase() === filter.toLowerCase());
+    if (filter === "bpm_fast") return enriched.filter((x) => x.bpm !== null && x.bpm >= 120);
+    if (filter === "bpm_lofi") return enriched.filter((x) => x.bpm !== null && x.bpm < 95);
+    return enriched.filter((x) => x.mood?.toLowerCase() === filter.toLowerCase());
   }, [enriched, filter]);
+
+  const moodMixes = useMemo(() => MOOD_FILTERS.filter((f) => f.id !== "all" && !f.id.startsWith("bpm_"))
+    .map((f) => ({ ...f, tracks: enriched.filter((item) => item.mood?.toLowerCase() === f.id.toLowerCase()).map((item) => item.track) }))
+    .filter((mix) => mix.tracks.length > 0), [enriched]);
 
   if (songs.length === 0) return null;
 
   return (
     <section className="mt-5 px-4" data-mood-bpm-shelf="">
+      {moodMixes.length > 0 && <section className="mb-5" aria-label={t("Mood mixes")} data-mood-mixes="">
+        <h3 className="mb-2 text-[16px] font-bold text-ink">{t("Mood mixes")}</h3>
+        <div className="flex gap-2.5 overflow-x-auto pb-2">
+          {moodMixes.map((mix) => <button key={mix.id} type="button" onPointerDown={() => unlockAudio()}
+            onClick={() => void playMusicBatch(mix.tracks, 0, "library")}
+            aria-label={`${t("Play")} ${t(mix.label)} · ${mix.tracks.length}`}
+            className="w-36 shrink-0 overflow-hidden rounded-2xl border border-line bg-panel p-2 text-start hover:bg-hover">
+            <Artwork track={mix.tracks[0]} size={128} className="!h-28 !w-full !rounded-xl" />
+            <span className="mt-2 block truncate text-sm font-bold text-ink">{t(mix.label)}</span>
+            <span className="block text-xs text-mist">{mix.tracks.length} {t("songs")}</span>
+          </button>)}
+        </div>
+      </section>}
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div>
           <h3 className="inline-flex items-center gap-2 text-[16px] font-extrabold tracking-tight text-ink">
             <SlidersFxIcon size={16} className="text-accent" />
-            <span>Vibe, BPM &amp; Key Explorer</span>
+            <span>{t("Vibe & tempo")}</span>
           </h3>
           <p className="text-[11px] text-fog">
-            Filter catalog songs by tempo, harmonic key, or mood
+            {t("Browse songs with catalogued mood and tempo tags.")}
           </p>
         </div>
         {filtered.length > 0 && (
@@ -108,6 +126,7 @@ export function MoodBpmFilterShelf({
             key={f.id}
             type="button"
             onClick={() => setFilter(f.id)}
+            aria-pressed={filter === f.id}
             className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition ${
               filter === f.id
                 ? "border-accent bg-accent text-white shadow"
@@ -145,9 +164,9 @@ export function MoodBpmFilterShelf({
               >
                 <div className="relative">
                   <Artwork track={item.track} size={152} className="!h-36 !w-full !rounded-xl" />
-                  <span className="absolute start-1.5 bottom-1.5 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 backdrop-blur-sm">
-                    {item.bpm} BPM · {item.musicalKey}
-                  </span>
+                  {(item.bpm !== null || item.musicalKey) && <span className="absolute start-1.5 bottom-1.5 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                    {[item.bpm !== null ? `${item.bpm} BPM` : null, item.musicalKey].filter(Boolean).join(" · ")}
+                  </span>}
                 </div>
                 <p className="mt-2 truncate text-[13px] font-bold text-ink">
                   {item.track.title}
@@ -155,9 +174,7 @@ export function MoodBpmFilterShelf({
                 <p className="truncate text-[11px] text-mist">{item.track.artist}</p>
               </button>
               <div className="mt-1.5 flex items-center justify-between text-[10px]">
-                <span className="rounded-full bg-inset px-2 py-0.5 font-semibold text-fuchsia-300">
-                  {item.mood}
-                </span>
+                {item.mood ? <span className="rounded-full bg-inset px-2 py-0.5 font-semibold text-mist">{item.mood}</span> : <span /> }
                 {onShare && (
                   <button
                     type="button"

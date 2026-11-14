@@ -395,3 +395,20 @@ export function useMediaUrl(
 
   return { blobUrl, progress, error, errorDetail, load };
 }
+
+/** Normalised peak amplitudes for equal slices of decoded PCM audio. */
+export function audioPeaks(channels: Float32Array[], count = 22): number[] {
+  if (!Number.isInteger(count) || count < 1 || count > 256) return [];
+  const length = Math.max(0, ...channels.map((channel) => channel.length));
+  if (!length) return Array(count).fill(0);
+  const peaks = Array(count).fill(0) as number[];
+  for (const channel of channels) {
+    for (let i = 0; i < channel.length; i++) {
+      const value = Math.abs(channel[i]);
+      const bucket = Math.min(count - 1, Math.floor(i * count / length));
+      if (Number.isFinite(value)) peaks[bucket] = Math.max(peaks[bucket], value);
+    }
+  }
+  const max = Math.max(...peaks);
+  return max > 0 ? peaks.map((peak) => Math.min(1, peak / max)) : peaks;
+}

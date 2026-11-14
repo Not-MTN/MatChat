@@ -1,3 +1,4 @@
+import { appendReplay, withoutReplay } from "@/lib/games/replay-log";
 import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { randomUUID } from "crypto";
@@ -183,7 +184,7 @@ function toWire(state: StateEnvelope): Record<string, unknown> {
 }
 
 function fromWire(raw: unknown): StateEnvelope {
-  return (raw && typeof raw === "object" ? raw : { v: 0, result: null }) as StateEnvelope;
+  return (raw && typeof raw === "object" ? withoutReplay(raw as Record<string, unknown>) : { v: 0, result: null }) as unknown as StateEnvelope;
 }
 
 /* ── The one load every mutating path shares ─────────────────────────────── */
@@ -390,7 +391,7 @@ export async function hydrateGameView(
   const engine = engineFor(game.kind);
   const state = engine?.redact
     ? (engine.redact(fromWire(rawState), viewerSeat) as unknown as Record<string, unknown>)
-    : rawState;
+    : withoutReplay(rawState);
 
   return {
     id: game.id,
@@ -608,7 +609,7 @@ async function playBotGame(
     const [moved] = await db
       .update(games)
       .set({
-        state: toWire(applied.state),
+        state: appendReplay(current.state as Record<string, unknown>, applied.state, current.moveCount, { seat: bot.seat, move }),
         moveCount: sql`${games.moveCount} + 1`,
         turnUserId: nextTurnUserId,
         winnerUserId,
@@ -1052,7 +1053,7 @@ export async function applyGameMove(
   const [moved] = await db
     .update(games)
     .set({
-      state: toWire(applied.state),
+      state: appendReplay(game.state as Record<string, unknown>, applied.state, game.moveCount, { seat: ctx.mySeat, move: parsed.data }),
       moveCount: sql`${games.moveCount} + 1`,
       turnUserId: nextTurnUserId,
       winnerUserId,
@@ -1141,7 +1142,7 @@ export async function resignGame(
     const [done] = await db
       .update(games)
       .set({
-        state: toWire(conceded.state),
+        state: appendReplay(game.state as Record<string, unknown>, conceded.state, game.moveCount, { seat: ctx.mySeat, concede: true }),
         moveCount: sql`${games.moveCount} + 1`,
         turnUserId: nextTurnUserId,
         winnerUserId,

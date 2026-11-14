@@ -10,7 +10,7 @@ import {
   requireUser,
   unauthorized,
 } from "@/lib/api";
-import { deleteUserStory, markStoryViewed } from "@/lib/stories";
+import { deleteUserStory, listStoryViewers, markStoryViewed } from "@/lib/stories";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +24,18 @@ async function storyIdParam(
   const raw = Array.isArray(params.id) ? params.id[0] : params.id;
   const parsed = z.uuid().safeParse(raw);
   return parsed.success ? parsed.data : null;
+}
+
+export async function GET(req: NextRequest, { params }: { params: Promise<Record<string, string | string[] | undefined>> }) {
+  const user = await requireUser(req);
+  if (!user) return unauthorized();
+  const locked = await gateTwoStep(req, user.id);
+  if (locked) return locked;
+  const id = await storyIdParam(await params);
+  if (!id) return badRequest("Invalid story id");
+  const viewers = await listStoryViewers(db, id, user.id);
+  if (!viewers) return notFound("Story");
+  return NextResponse.json({ viewers }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function POST(

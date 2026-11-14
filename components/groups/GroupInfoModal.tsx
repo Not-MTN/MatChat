@@ -10,6 +10,7 @@ import {
   useMe,
   useRemoveMember,
   useRenameGroup,
+  useRestoreChatToList,
   useSearchUsers,
   useSetMemberRole,
   useUpdateGroup,
@@ -32,7 +33,7 @@ import { Modal } from "@/components/ui/Modal";
  * ownership to the longest-serving remaining member).
  *
  * The body mounts only while `open`, so its local state (rename, add-people,
- * leave confirmation) is fresh each time it's opened.
+ * delete confirmation) is fresh each time it's opened.
  */
 export function GroupInfoModal({
   open,
@@ -76,6 +77,7 @@ function Body({
   const group = detail.data ?? null;
 
   const removeMember = useRemoveMember(chatId);
+  const rejoin = useRestoreChatToList();
   const addMembers = useAddMembers(chatId);
   const renameGroup = useRenameGroup(chatId);
   const setRole = useSetMemberRole(chatId);
@@ -90,7 +92,6 @@ function Body({
   const [addQuery, setAddQuery] = useState("");
   const addSearch = useSearchUsers(addQuery);
 
-  const [confirmLeave, setConfirmLeave] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const [editingDesc, setEditingDesc] = useState(false);
@@ -181,8 +182,15 @@ function Body({
 
   const doLeave = () => {
     if (!myId || !group) return;
+    const name = group.name || "the group";
     removeMember.mutate(myId, {
-      onSuccess: () => onLeft(group.id),
+      onSuccess: () => {
+        onLeft(group.id);
+        toast(`Left ${name}`, {
+          description: "You'll stop seeing its messages.",
+          action: { label: "Undo", onClick: () => rejoin.mutate(group.id) },
+        });
+      },
       onError: (err) => toast((err as Error)?.message || "Couldn't leave the group"),
     });
   };
@@ -491,14 +499,20 @@ function Body({
             </ul>
 
             <div className="mt-4">
+              {/*
+               * 7.9 — leave first, offer the way back, skip the two-tap
+               * confirmation. `doLeave` already reports success and closes the
+               * sheet; the second tap it used to demand ("Confirm — leave
+               * group?") was asking the same question twice, and the honest
+               * safety net is an Undo that appears AFTER the removal, because
+               * that is the only moment you know what you actually did.
+               */}
               <button
-                onClick={() => (confirmLeave ? doLeave() : setConfirmLeave(true))}
+                onClick={doLeave}
                 disabled={removeMember.isPending}
-                className={`w-full rounded-xl py-2.5 text-[14px] font-semibold transition-colors disabled:opacity-50 ${
-                  confirmLeave ? "bg-danger text-white" : "border border-danger/40 text-danger hover:bg-danger/10"
-                }`}
+                className="w-full rounded-xl border border-danger/40 py-2.5 text-[14px] font-semibold text-danger transition-colors hover:bg-danger/10 disabled:opacity-50"
               >
-                {removeMember.isPending ? localizedUi("Leaving…") : confirmLeave ? localizedUi("Confirm — leave group?") : localizedUi("Leave group")}
+                {removeMember.isPending ? localizedUi("Leaving…") : localizedUi("Leave group")}
               </button>
               <p className="mt-1.5 px-1 text-center text-xs text-fog">
                 {owner && group.members.length > 1

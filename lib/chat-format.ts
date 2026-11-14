@@ -216,6 +216,45 @@ export const PRIVACY_LABELS: Record<PrivacyScope, string> = {
   nobody: "Nobody",
 };
 
+/**
+ * Snooze presets, in the order the row menu shows them (7.11).
+ *
+ * Two choices, not five: "an hour" and "tomorrow". Any more and the menu
+ * becomes a time picker, which is a different feature with a different UI.
+ */
+export type SnoozePreset = "1h" | "tomorrow";
+
+/**
+ * The instant a preset ends, given now.
+ *
+ * "Tomorrow" is 09:00 local the next day, not now+24h: a snooze is about being
+ * left alone until you are back at your desk, and 24 hours from 16:00 lands in
+ * the middle of tomorrow afternoon. If it is already before 09:00 today, the
+ * "next" 09:00 is today's — waking a chat in an hour would be worse than the
+ * snooze doing nothing.
+ */
+export function snoozeUntil(preset: SnoozePreset, now: Date = new Date()): Date {
+  if (preset === "1h") return new Date(now.getTime() + 60 * 60 * 1000);
+  const next = new Date(now);
+  next.setDate(next.getDate() + 1);
+  next.setHours(9, 0, 0, 0);
+  if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+  return next;
+}
+
+/**
+ * Is this chat quiet right now — muted outright, or snoozed and not yet awake?
+ *
+ * This is the one predicate the list row, the notification path and the tests
+ * share, so "muted" cannot mean one thing in the UI and another in the code
+ * that actually decides whether a phone buzzes.
+ */
+export function isChatQuiet(chat: Pick<ChatSummary, "isMuted" | "mutedUntil">, now: number): boolean {
+  if (!chat.isMuted) return false;
+  if (!chat.mutedUntil) return true;
+  return new Date(chat.mutedUntil).getTime() > now;
+}
+
 export interface ChatSummary {
   id: string;
   type: string;
@@ -231,6 +270,14 @@ export interface ChatSummary {
    */
   pinnedOrder: number | null;
   isMuted: boolean | null;
+  /**
+   * When a snooze (7.11) lifts, ISO-8601 — null for an ordinary mute.
+   *
+   * A snooze is a mute with an end, so it rides on the same flag: `isMuted` is
+   * true while the snooze runs, and this is what tells the row to say "until
+   * 9:00" instead of "muted", and what the cleanup sweep looks at to lift it.
+   */
+  mutedUntil: string | null;
   isArchived: boolean | null;
   folder: string | null;
   /** How many people are in a group chat (including you). Null for direct chats. */
@@ -540,6 +587,9 @@ export interface MessageReplyPreview {
   musicLabel?: string | null;
   /** The quoted message is a secret envelope this device could not open. */
   secretLocked?: boolean;
+  /** First attachment's URL and mime type, for the quote's thumbnail. */
+  thumbUrl?: string | null;
+  thumbMime?: string | null;
 }
 
 /**

@@ -31,6 +31,9 @@ test("synced lyrics follow the existing player, seek, cache and support keyboard
   await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(before);
   await lines.first().click();
   await expect(lines.first()).toHaveAttribute("data-active", "true");
+  // The expanded lyrics panel can push the scrubber below the viewport.
+  // Pointer coordinates only hit it after scrolling it into view.
+  await slider.scrollIntoViewIfNeeded();
   const bounds = await slider.boundingBox();
   expect(bounds).toBeTruthy();
   const total = Number(await slider.getAttribute("max"));

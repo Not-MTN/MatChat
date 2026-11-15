@@ -20738,6 +20738,91 @@ async function main() {
     check(problem === null, "the stylesheet parses (an unbalanced brace is a blank app)", problem ?? "");
   }
 
+  section("73. A poll bubble names its voters — unless the poll promised not to");
+  {
+    /*
+     * The composer offers "Hide who voted", and the server decides what that
+     * means: an anonymous poll answers with an empty votersByOption map. What is
+     * left — and what this section is for — is that the bubble draws both cases:
+     * names under the option they picked, nothing at all when the poll is
+     * anonymous. A toggle whose two states render identically is the bug the
+     * review found; a component test is the only place it can be seen.
+     */
+    const { PollBubble } = await import("../components/chat/PollBubble");
+    const realFetch = g.fetch;
+    const row = (pollId: string) => ({
+      id: "2b7c1f5e-0000-4000-8000-000000000001",
+      type: "poll",
+      content: "Which day?",
+      metadata: { poll: { id: pollId, allowMultiple: false, options: [
+        { index: 0, label: "Monday" }, { index: 1, label: "Tuesday" }] } },
+      senderId: "2b7c1f5e-0000-4000-8000-000000000002",
+      createdAt: new Date().toISOString(),
+    });
+    const answer = (pollId: string, anonymous: boolean) => ({
+      poll: {
+        id: pollId,
+        chatId: "2b7c1f5e-0000-4000-8000-000000000003",
+        messageId: "2b7c1f5e-0000-4000-8000-000000000001",
+        question: "Which day?",
+        options: [
+          { index: 0, label: "Monday", votes: 1 },
+          { index: 1, label: "Tuesday", votes: 1 },
+        ],
+        allowMultiple: false,
+        anonymous,
+        closesAt: null,
+        closedAt: null,
+        totalVoters: 2,
+        myVotes: [],
+        votersByOption: anonymous ? {} : { 0: [{ id: "u-alice", name: "Alice" }], 1: [{ id: "u-bob", name: "Bob" }] },
+        votersTruncated: false,
+        creatorId: "2b7c1f5e-0000-4000-8000-000000000002",
+      },
+    });
+    // Distinct poll ids: usePoll caches per id for 30s, so reusing one would show
+    // the first answer twice and the check would pass for the wrong reason.
+    const signedId = "11111111-1111-4111-8111-111111111111";
+    const anonymousId = "22222222-2222-4222-8222-222222222222";
+    // Only the poll route answers with the tally; everything else the provider
+    // tree asks for (the chat list, presence) answers with an empty list, or the
+    // render dies on a `.filter` over a poll body.
+    const serve = (body: unknown) => {
+      g.fetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const payload = url.includes("/api/polls/") ? body : [];
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+    };
+
+    serve(answer(signedId, false));
+    const signed = await render(withProviders(el(PollBubble, { message: row(signedId), mine: true })));
+    await until(() => (signed.host.textContent ?? "").includes("Alice"));
+    const signedText = signed.host.textContent ?? "";
+    check(signedText.includes("Alice") && signedText.includes("Bob"),
+      "a signed poll lists who picked each option", signedText.slice(0, 120));
+    check(signed.host.querySelectorAll("[data-poll-voters-for]").length === 2,
+      "…under the option they picked, not in one undifferentiated list");
+    await act(async () => { signed.root.unmount(); });
+
+    serve(answer(anonymousId, true));
+    const anonymous = await render(withProviders(el(PollBubble, { message: row(anonymousId), mine: true })));
+    // Wait for the tally, not for the option labels: the labels come from the
+    // message row the bubble already has, so "Monday" is on screen before the
+    // answer is — and asserting then is a race that passes on a fast machine.
+    await until(() => (anonymous.host.textContent ?? "").includes("Anonymous to other members"));
+    const anonymousText = anonymous.host.textContent ?? "";
+    check(!anonymousText.includes("Alice") && !anonymousText.includes("Bob"),
+      "an anonymous poll names nobody, while still showing the counts", anonymousText.slice(0, 120));
+    check(anonymousText.includes("Anonymous to other members") && anonymousText.includes("2 votes"),
+      "…and says so, so a reader does not wonder where the names went");
+    await act(async () => { anonymous.root.unmount(); });
+    g.fetch = realFetch;
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

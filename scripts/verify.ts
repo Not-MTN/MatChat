@@ -11260,6 +11260,10 @@ async function main() {
       "npm run verify\n",
       "npm run verify:ui",
       "npm run verify:storage",
+      "npm run verify:player",
+      "npm run verify:resumable",
+      "npm run verify:blob-pools",
+      "npm run verify:upload-lock-browser",
       "npm run verify:auth",
       "npm run verify:email-change",
       "npm run audit:routes",
@@ -13806,6 +13810,11 @@ async function main() {
     const anonymousView = await pollViewForUser(db, deadlinePoll.pollId, aliceId);
     check(anonymousVote.ok && anonymousView?.anonymous === true && anonymousView.totalVoters === 1 && anonymousView.myVotes.length === 0,
       "anonymous polls expose counts and the viewer's own ballot, not another member's ballot");
+    // The flag has to DO something: an "anonymous" poll that still listed the
+    // voters would be the worst of both — a privacy promise in the composer and a
+    // roster in the bubble.
+    check(anonymousView !== null && Object.keys(anonymousView.votersByOption).length === 0 && anonymousView.votersTruncated === false,
+      "…and names their voters to nobody, while the ballots remain in the table");
     await db.update(schema.polls).set({ closesAt: new Date(Date.now() - 1000) }).where(eq(schema.polls.id, deadlinePoll.pollId));
     const lateVote = await setPollVotes(db, deadlinePoll.pollId, bob.id, [0]);
     check(!lateVote.ok && lateVote.reason === "closed" && !!(await pollViewForUser(db, deadlinePoll.pollId, aliceId))?.closedAt,
@@ -13852,6 +13861,14 @@ async function main() {
       "…but only MY ballot is reported as mine",
       JSON.stringify(aliceSees?.myVotes)
     );
+    // A poll that did not opt out of names lists them, per option: it is the only
+    // behaviour that makes the composer's toggle mean anything.
+    const namedZero = aliceSees?.votersByOption[0]?.map((v) => v.id) ?? [];
+    const namedTwo = aliceSees?.votersByOption[2]?.map((v) => v.id) ?? [];
+    check(namedZero.length === 1 && namedZero[0] === bob.id && namedTwo.length === 1 && namedTwo[0] === aliceId,
+      "a signed poll lists who picked each option, and nobody under an option they did not pick",
+      JSON.stringify(aliceSees?.votersByOption));
+    check(aliceSees?.votersTruncated === false, "…and reports that the list is complete");
 
     // Retracting is a ballot of zero, and it also removes the voter from the count.
     const retract = await setPollVotes(db, created.pollId, bob.id, []);
@@ -23034,6 +23051,125 @@ async function main() {
       crossTour === null && crossParty === null,
       "Tournaments and Party Arcade block cross-chat IDOR and non-member actions"
     );
+  }
+
+  /* ══ REVIEW FIXES ═══════════════════════════════════════════════════════════
+   *
+   * Four things that a diff of thirty-eight thousand lines hides, and that no
+   * other section of this file was asking about:
+   *
+   *   1. a LIKE pattern built from user text (a `_` in a username is a wildcard);
+   *   2. a read endpoint with no bucket (the activity feed scans 200 messages);
+   *   3. two new tables with no retention (nothing ever deleted them);
+   *   4. the Blob SDK's API-host override, which a production process must ignore
+   *      because it decides where upload credentials are POSTed.
+   */
+  section("73 · review fixes: escaped patterns, a bounded feed, retention, and the SDK host");
+  {
+    // 1. Patterns. The escaper is the one the activity feed, the file library,
+    //    the music catalog and user search all build their ILIKE from.
+    const { escapeLikePattern, containsPattern } = await import("../lib/like");
+    check(
+      escapeLikePattern("50%_off\\") === "50\\%\\_off\\\\",
+      "LIKE metacharacters (and the escape character itself) are escaped",
+      escapeLikePattern("50%_off\\")
+    );
+    check(containsPattern("a_b") === "%a\\_b%", "…and wrapped exactly once", containsPattern("a_b"));
+
+    // The behaviour, not just the string: a viewer whose username contains an
+    // underscore must not be "mentioned" by a message that only matches the
+    // wildcard.
+    const { recentActivity } = await import("../lib/activity");
+    const [underscoreUser] = await db
+      .insert(schema.users)
+      .values({ email: "review-underscore@example.com", username: "review_user" } as any)
+      .returning({ id: schema.users.id });
+    const activityChat = await createDirectChat(db, bob.id, underscoreUser.id);
+    const exactMessage = await db.insert(schema.messages)
+      .values({ chatId: activityChat, senderId: bob.id, content: "hey @review_user look", type: "text" } as any)
+      .returning({ id: schema.messages.id });
+    const wildcardMessage = await db.insert(schema.messages)
+      .values({ chatId: activityChat, senderId: bob.id, content: "hey @reviewXuser look", type: "text" } as any)
+      .returning({ id: schema.messages.id });
+    const feed = await recentActivity(db, underscoreUser.id, "review_user");
+    const feedIds = feed.messages.map((m) => m.id);
+    check(feedIds.includes(exactMessage[0]!.id), "an exact @mention reaches the activity feed");
+    check(!feedIds.includes(wildcardMessage[0]!.id),
+      "…and a name that only matches the LIKE wildcard does not",
+      "an unescaped `_` would have matched @reviewXuser");
+
+    // 2. The bucket. The route audit only covers mutations, so a read that scans
+    //    200 rows has to be asserted here or it has no ceiling at all.
+    const activitySrc = readFileSync(join(process.cwd(), "app", "api", "activity", "route.ts"), "utf8");
+    check(LIMITS.activityFeed?.max === 30 && LIMITS.activityFeed.windowSeconds === 60,
+      "the activity feed has its own rate-limit bucket");
+    check(/enforceLimit\(db, "activityFeed"/.test(activitySrc),
+      "…and the route enforces it rather than merely declaring it");
+
+    // 3. Retention: the reminders that already fired and the call history past
+    //    its window are deleted by the same job every other expiry runs in. A row
+    //    that is still owed a notification must survive, whatever its age.
+    const jobs = await import("../lib/jobs");
+    const { REMINDER_RETENTION_MS, CALL_HISTORY_RETENTION_MS } = await import("../lib/constants");
+    check(jobs.CLEANUP_SWEEPS.some((sweep) => sweep === jobs.sweepNotifiedReminders) &&
+      jobs.CLEANUP_SWEEPS.some((sweep) => sweep === jobs.sweepOldCallHistory),
+      "both new retention sweeps are registered in CLEANUP_SWEEPS",
+      `${jobs.CLEANUP_SWEEPS.length} sweeps`);
+    const now = new Date();
+    const [keptReminder, spentReminder, pendingReminder] = await db.insert(schema.messageReminders).values([
+      { userId: aliceId, messageId: exactMessage[0]!.id, chatId: activityChat,
+        remindAt: new Date(now.getTime() - 2 * 86400_000), notifiedAt: new Date(now.getTime() - 86400_000) },
+      { userId: aliceId, messageId: wildcardMessage[0]!.id, chatId: activityChat,
+        remindAt: new Date(now.getTime() - REMINDER_RETENTION_MS - 86400_000),
+        notifiedAt: new Date(now.getTime() - REMINDER_RETENTION_MS - 86400_000) },
+      { userId: aliceId, messageId: wildcardMessage[0]!.id, chatId: activityChat,
+        remindAt: new Date(now.getTime() - REMINDER_RETENTION_MS - 86400_000) },
+    ] as any).returning({ id: schema.messageReminders.id, notifiedAt: schema.messageReminders.notifiedAt });
+    const reminderSweep = await jobs.sweepNotifiedReminders(db, now);
+    const survivingReminders = await db.select({ id: schema.messageReminders.id })
+      .from(schema.messageReminders)
+      .where(inArray(schema.messageReminders.id, [keptReminder!.id, pendingReminder!.id]));
+    check(reminderSweep["reminders.pruned"] === 1 && survivingReminders.length === 2,
+      "a spent reminder is pruned, a recent one and an unsent one are kept",
+      JSON.stringify(reminderSweep));
+    check(!(await db.select({ id: schema.messageReminders.id }).from(schema.messageReminders)
+      .where(eq(schema.messageReminders.id, spentReminder!.id))).length,
+      "…and the pruned row is really gone");
+
+    await db.insert(schema.directCallHistory).values([
+      { chatId: activityChat, callerId: bob.id, recipientId: underscoreUser.id, signalId: 9_100_001,
+        startedAt: new Date(now.getTime() - CALL_HISTORY_RETENTION_MS - 86400_000) },
+      { chatId: activityChat, callerId: bob.id, recipientId: underscoreUser.id, signalId: 9_100_002,
+        startedAt: new Date(now.getTime() - 86400_000) },
+      // Never closed: retention is measured from started_at, so a crashed caller
+      // cannot leave a row behind forever.
+      { chatId: activityChat, callerId: bob.id, recipientId: underscoreUser.id, signalId: 9_100_003,
+        startedAt: new Date(now.getTime() - CALL_HISTORY_RETENTION_MS - 86400_000) },
+    ] as any);
+    const callSweep = await jobs.sweepOldCallHistory(db, now);
+    const remainingCalls = await db.select({ signalId: schema.directCallHistory.signalId })
+      .from(schema.directCallHistory)
+      .where(inArray(schema.directCallHistory.signalId, [9_100_001, 9_100_002, 9_100_003]));
+    check(callSweep["call-history.pruned"] === 2 && remainingCalls.length === 1 && remainingCalls[0]!.signalId === 9_100_002,
+      "old call history is pruned — including a call that was never closed — and a recent one stays",
+      JSON.stringify(callSweep));
+
+    // 4. The SDK host override. `@vercel/blob` reads VERCEL_BLOB_API_URL inside
+    //    the SDK, so the only place the app can refuse it is before the call.
+    const { refuseBlobSdkHostOverride } = await import("../lib/blob-sdk-host");
+    const productionEnv = { NODE_ENV: "production", VERCEL_BLOB_API_URL: "https://attacker.example" };
+    const refused = refuseBlobSdkHostOverride(productionEnv as NodeJS.ProcessEnv);
+    check(refused && productionEnv.VERCEL_BLOB_API_URL === undefined,
+      "a production process drops VERCEL_BLOB_API_URL before the Blob SDK can read it",
+      "otherwise client upload tokens are minted against that host");
+    const devEnv = { NODE_ENV: "development", VERCEL_BLOB_API_URL: "http://127.0.0.1:4000" };
+    check(!refuseBlobSdkHostOverride(devEnv as NodeJS.ProcessEnv) && devEnv.VERCEL_BLOB_API_URL === "http://127.0.0.1:4000",
+      "…and the protocol tests keep their local override");
+    check(!refuseBlobSdkHostOverride({ NODE_ENV: "production" } as NodeJS.ProcessEnv),
+      "…with nothing to strip, the guard is a no-op");
+    const storageSrc = readFileSync(join(process.cwd(), "lib", "storage.ts"), "utf8");
+    check(/refuseBlobSdkHostOverride\(\);/.test(storageSrc),
+      "the guard runs at the storage module's import, before any SDK call");
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

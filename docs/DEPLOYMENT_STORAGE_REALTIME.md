@@ -16,6 +16,32 @@ check the deployment logs and migration state before serving users. Database
 access, migrations, data durability and quotas must be verified on the actual
 Neon project. See `.env.example` and `docs/FILE_STORAGE_SETUP.md`.
 
+### Rolling out migrations 0052–0055
+
+These four migrations add `direct_call_history`, `message_reminders`, the poll
+`anonymous`/`closes_at` columns and an index on `voice_room_signals`. Nothing in
+the app reads them until the code is deployed, and the code does not create them,
+so apply them **before** the first request of the new build and expect this:
+
+* 0052 creates `voice_room_signals_incoming_idx` on an existing table that takes a
+  write per heartbeat during a call. `CREATE INDEX` (not `CONCURRENTLY`, which
+  cannot run inside the migrator's transaction) holds a write lock on that table
+  for the duration — milliseconds on a small instance, seconds on a large one.
+  Apply it in a quiet window rather than mid-call, and check
+  `pg_stat_activity` for a blocked `INSERT` afterwards rather than assuming.
+* 0054 backfills `polls.anonymous = true` for every row that already exists. That
+  is deliberate: ballots cast before this build were cast under a poll that showed
+  nobody's name, and a `false` default would publish those names the moment the
+  tally started listing voters. Only polls created after the migration can choose
+  to show them.
+* 0052–0055 are additive, so a rollback of the *code* is safe without reversing
+  them; the reverse is not true, so do not run the new build against a database
+  that has not been migrated.
+
+Verify `select * from drizzle.__drizzle_migrations order by id desc limit 4;`
+afterwards, and confirm the cleanup job has run once (`job_runs`) so the new
+retention sweeps are live.
+
 ## Blob
 
 Create and connect a Vercel Blob store to the same Vercel project and environment.

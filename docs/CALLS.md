@@ -28,6 +28,21 @@ is not a native CallKit incoming-call screen. Test on the actual browsers and
 phones you intend to support. Accepting needs microphone
 permission; video also needs camera permission and may fall back to audio.
 
+## Call history and its retention
+
+`direct_call_history` records one row per ring (caller, recipient, the signal it
+came from, and when it was answered, declined or ended). It is written only when
+the same authenticated inbox would have delivered the ring, so a blocked caller
+or a ring outside its 40-second life cannot appear in someone's history. A row is
+marked answered when the recipient joins the room — that is evidence of a join,
+not of audible media, and the UI should not claim more.
+
+Rows are pruned 90 days after `started_at` by the cleanup job's
+`sweepOldCallHistory` (`CALL_HISTORY_RETENTION_MS`). Measuring from the start and
+not from the end is deliberate: a caller that crashed before closing the record
+leaves an un-ended row, and those are exactly the rows that would otherwise never
+expire.
+
 ## TURN configuration
 
 Without a relay, restrictive networks may prevent media from connecting even

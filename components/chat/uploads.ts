@@ -117,6 +117,7 @@ async function fetchBounded(input: string, init: RequestInit, ms = FETCH_TIMEOUT
   try {
     return await fetch(input, { ...init, signal: init.signal ? anySignal([controller.signal, init.signal]) : controller.signal });
   } catch (err) {
+    if (init.signal?.aborted) throw abortError();
     if (err instanceof DOMException && err.name === "TimeoutError") {
       throw new Error("The server stopped responding. Check your connection and try again.");
     }
@@ -301,6 +302,7 @@ async function putToPresignedUrl(
       }
       // 5xx -> fallback to XHR retry
     } catch (err) {
+      if (signal?.aborted) throw abortError();
       const message = (err as Error).message;
       if (message.includes("Storage refused")) throw err;
       if (message.includes("stalled")) throw err;
@@ -311,6 +313,7 @@ async function putToPresignedUrl(
     }
   }
 
+  if (signal?.aborted) throw abortError();
   return new Promise((resolve, reject) => {
     let settled = false;
     const xhr = new XMLHttpRequest();
@@ -321,6 +324,7 @@ async function putToPresignedUrl(
       if (settled) return;
       settled = true;
       disarm();
+      signal?.removeEventListener("abort", onAbort);
       reject(new Error("The upload stalled (no progress for a minute). Check your connection."));
     });
     // A cancel mid-transfer aborts the request; the stall guard is disarmed so
@@ -336,6 +340,7 @@ async function putToPresignedUrl(
       reject(abortError());
     };
     signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) { onAbort(); return; }
     xhr.upload.onprogress = (event) => {
       if (onProgress && event.lengthComputable && event.total > 0) {
         onProgress(Math.min(1, event.loaded / event.total));
@@ -345,27 +350,33 @@ async function putToPresignedUrl(
       if (settled) return;
       settled = true;
       disarm();
+      signal?.removeEventListener("abort", onAbort);
       reject(new Error("The storage service refused the upload. Check CORS for PUT."));
     };
     xhr.onload = () => {
       if (settled) return;
       settled = true;
       disarm();
+      signal?.removeEventListener("abort", onAbort);
       if (xhr.status >= 200 && xhr.status < 300) return resolve();
       reject(new Error(`Storage refused the upload (${xhr.status})`));
     };
-    xhr.send(file);
+    try { xhr.send(file); } catch (error) { settled = true; disarm(); signal?.removeEventListener("abort", onAbort); reject(error); }
   });
 }
 
 async function completeUpload(init: InitResponse, file: File, opts: UploadOptions): Promise<UploadMeta> {
+  if (opts.signal?.aborted) throw abortError();
   const res = await fetchBounded("/api/uploads/complete", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ intentId: init.intentId }),
+    signal: opts.signal,
   });
+  if (opts.signal?.aborted) throw abortError();
   const json = (await res.json().catch(() => null)) as (Partial<UploadMeta> & { error?: string; code?: string }) | null;
+  if (opts.signal?.aborted) throw abortError();
   if (!res.ok || !json || !json.key || !json.url) {
     throw new Error(json?.error || `Upload could not be verified (${res.status})`);
   }
@@ -385,6 +396,7 @@ async function completeUpload(init: InitResponse, file: File, opts: UploadOption
 
 function uploadViaProxy(file: File, opts: UploadOptions & { intentId?: string | null }): Promise<UploadMeta> {
   return new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) { reject(abortError()); return; }
     const body = new FormData();
     body.append("file", file);
     if (opts.kind) body.append("kind", opts.kind);
@@ -398,12 +410,22 @@ function uploadViaProxy(file: File, opts: UploadOptions & { intentId?: string | 
     xhr.open("POST", "/api/uploads");
     xhr.responseType = "json";
     let settled = false;
+    const cleanup = () => { disarm(); opts.signal?.removeEventListener("abort", onAbort); };
     const disarm = armStallGuard(xhr, () => {
       if (settled) return;
       settled = true;
-      disarm();
+      cleanup();
       reject(new Error("Upload timed out — transfer stalled."));
     });
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try { xhr.abort(); } catch { /* already closed */ }
+      reject(abortError());
+    };
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    if (opts.signal?.aborted) { onAbort(); return; }
     xhr.upload.onprogress = (event) => {
       if (opts.onProgress && event.lengthComputable && event.total > 0) {
         onProgressFraction(opts.onProgress, event);
@@ -412,19 +434,19 @@ function uploadViaProxy(file: File, opts: UploadOptions & { intentId?: string | 
     xhr.onerror = () => {
       if (settled) return;
       settled = true;
-      disarm();
+      cleanup();
       reject(new Error("Network error — check your connection"));
     };
     xhr.onload = () => {
       if (settled) return;
       settled = true;
-      disarm();
+      cleanup();
       const json = (xhr.response ?? null) as (UploadMeta & { error?: string; detail?: string }) | null;
       if (xhr.status >= 200 && xhr.status < 300 && json) { resolve(json); return; }
       const base = json?.error || `Upload failed (${xhr.status})`;
       reject(new Error(json?.detail ? `${base} (${json.detail})` : base));
     };
-    xhr.send(body);
+    try { xhr.send(body); } catch (error) { settled = true; cleanup(); reject(error); }
   });
 }
 

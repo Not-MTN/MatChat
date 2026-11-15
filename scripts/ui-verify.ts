@@ -6943,7 +6943,8 @@ async function main() {
     // ── And the upload side is sealed before the bytes leave the device ──────
     const uploads = readFileSync("components/chat/use-chat-uploads.ts", "utf8");
     check(
-      uploads.includes("sealSecretFileForUpload(chatId, file)") &&
+      uploads.includes("establishSecretSession(opts.chatId)") &&
+        uploads.includes("sealSecretFileForUpload(opts.chatId, file)") &&
         uploads.includes("uploadFile(payload.file, { ...opts, resumable: false })"),
       "the upload path hands storage the sealed file, and only that"
     );
@@ -8935,6 +8936,16 @@ async function main() {
       );
       check(fetchPutsAborted > 0, "…and the dead fetch is aborted via its AbortSignal, not left hanging forever");
 
+      // Cancellation must not fall through to an XHR retry after fetch aborts.
+      const fastCancel = new AbortController();
+      const beforeFast = instances.length;
+      const fastCancelled = uploadFile(smallFile, { kind: "audio", signal: fastCancel.signal }).catch((err: Error) => err);
+      await wait(20);
+      fastCancel.abort();
+      const fastError = await fastCancelled;
+      check(fastError instanceof Error && fastError.name === "AbortError", "cancelling a small direct upload reports cancellation");
+      check(instances.length === beforeFast, "…and does not restart the cancelled transfer using XHR");
+
       // (b) A small-file PUT that answers 403 still reports 403, not a stall.
       g.fetch = (async (url: string) => {
         const u = String(url);
@@ -8975,6 +8986,22 @@ async function main() {
         "…while a small-file PUT that answers 200 completes normally, and completeUpload follows it",
         JSON.stringify(goodSmall)
       );
+
+      // Cancelling after the storage PUT, while verification is pending, must
+      // also stop the completion request and never stage a completed file.
+      let completionStarted = false;
+      g.fetch = (async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
+        if (u.endsWith("/api/uploads/complete")) { completionStarted = true; return hangingPut(init) as never; }
+        return { ok: true, status: 200, json: async () => ({}) } as never;
+      }) as unknown as typeof fetch;
+      const completionCancel = new AbortController();
+      const pendingCompletion = uploadFile(smallFile, { kind: "audio", signal: completionCancel.signal }).catch((err: Error) => err);
+      await wait(20);
+      completionCancel.abort();
+      const completionError = await pendingCompletion;
+      check(completionStarted && completionError instanceof Error && completionError.name === "AbortError", "cancellation propagates through upload verification and does not stage the file");
 
       // ── XHR path (large files + proxy) ─────────────────────────────────────
 
@@ -9056,6 +9083,15 @@ async function main() {
       );
       const postXhr = instances.find((x) => x.method === "POST" && x.url === "/api/uploads");
       check(!!postXhr && postXhr.aborted, "…and that request is aborted as well");
+
+      const proxyCancel = new AbortController();
+      const proxyCancelled = uploadFile(smallFile, { kind: "audio", signal: proxyCancel.signal }).catch((err: Error) => err);
+      await wait(20);
+      const cancelledPost = instances[instances.length - 1];
+      proxyCancel.abort();
+      const proxyError = await proxyCancelled;
+      check(cancelledPost.method === "POST" && cancelledPost.aborted, "cancelling a proxy upload aborts the live request");
+      check(proxyError instanceof Error && proxyError.name === "AbortError", "…and reports cancellation instead of a network error or timeout");
 
       // (h) A real refusal on the XHR path still reports the refusal, not a stall.
       g.fetch = (async (url: string) => {

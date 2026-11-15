@@ -23181,6 +23181,14 @@ async function main() {
       "the build fails when the Blob SDK host override is baked into the client bundle");
     check(/BLOB_READ_WRITE_TOKEN/.test(buildCheckSrc) && /client chunk/.test(buildCheckSrc),
       "…and the build scans its own output for build-time secrets, as the CI step's name claims");
+
+    // scripts/vercel-migrate.mjs has no journal: it replays every .sql file on
+    // every deploy. A data statement here therefore runs again and again, so one
+    // without a bound is a migration that keeps rewriting live rows — the 0054
+    // poll backfill is the only one, and it must keep its cutoff.
+    const backfill = readFileSync(join(process.cwd(), "db", "migrations", "0054_calm_husk.sql"), "utf8");
+    check(/UPDATE "polls" SET "anonymous" = true\s+WHERE "created_at" < '\d{4}-\d{2}-\d{2}T/.test(backfill),
+      "the poll-anonymity backfill is bounded by a fixed cutoff, so a replayed migration cannot anonymise new polls");
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

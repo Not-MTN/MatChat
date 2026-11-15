@@ -29,11 +29,14 @@ so apply them **before** the first request of the new build and expect this:
   for the duration — milliseconds on a small instance, seconds on a large one.
   Apply it in a quiet window rather than mid-call, and check
   `pg_stat_activity` for a blocked `INSERT` afterwards rather than assuming.
-* 0054 backfills `polls.anonymous = true` for every row that already exists. That
+* 0054 backfills `polls.anonymous = true` for every poll that already exists. That
   is deliberate: ballots cast before this build were cast under a poll that showed
   nobody's name, and a `false` default would publish those names the moment the
   tally started listing voters. Only polls created after the migration can choose
-  to show them.
+  to show them. The statement carries a fixed `created_at` cutoff because the
+  Vercel build runner replays **every** `.sql` file on **every** deploy (there is no
+  journal — see `[migrate] … using file-based push` in the build log), so any data
+  statement in this directory must be idempotent by construction, not by hope.
 * 0052–0055 are additive, so a rollback of the *code* is safe without reversing
   them; the reverse is not true, so do not run the new build against a database
   that has not been migrated.

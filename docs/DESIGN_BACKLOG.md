@@ -42,8 +42,9 @@ The implementation in this branch is **not yet production-validated**. Migration
   local protocol stub exercises the actual Blob SDK and token refresh, and the
   demo checks owner/chat/file authorization. Real Blob CORS, expiry, refresh and
   cleanup remain unverified. Incomplete provider
-  sessions depend on provider lifecycle cleanup. S3, OIDC-only or mode-unspecified Blob, proxy and
-  secret uploads still restart; secret files are freshly sealed on each attempt.
+  sessions depend on provider lifecycle cleanup. An opt-in experimental OIDC
+  presigned multipart adapter is covered by a stub but not live-provider tests.
+  S3, default OIDC-only or mode-unspecified Blob, proxy and secret uploads still restart; secret files are freshly sealed on each attempt.
 - Long lists: more than 150 loaded messages use measured row windowing, with
   focused/playing/active rows retained and a full-list accessibility fallback.
   Headless Chromium verifies bounded DOM, jumping, keyboard-focus retention and

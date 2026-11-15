@@ -11,8 +11,8 @@ const PART_SIZE = 8 * 1024 * 1024;
 const PREFIX = "matchat:multipart:v1:";
 type Part = { partNumber: number; etag: string; digest: string };
 type Session = { version: 1; intentId: string; objectKey: string; uploadId: string; key: string; parts: Part[]; finalizing: boolean; expiresAt: number };
-export type MultipartGrant = { intentId: string; objectKey: string; token: string; validUntil: number; intentExpiresAt: number; access: "public" | "private" };
-type MultipartSdk = Pick<typeof import("@vercel/blob/client"), "createMultipartUpload" | "uploadPart" | "completeMultipartUpload">;
+export type MultipartGrant = { intentId: string; objectKey: string; token: string; validUntil: number; intentExpiresAt: number; access: "public" | "private"; protocol?: "client-token" | "presigned"; storeId?: string };
+export type MultipartSdk = Pick<typeof import("@vercel/blob/client"), "createMultipartUpload" | "uploadPart" | "completeMultipartUpload">;
 type Options = { file: File; grant: MultipartGrant; storageKey: string; opts: UploadOptions;
   refresh: () => Promise<MultipartGrant>; sdk: MultipartSdk; storage: Storage | null };
 

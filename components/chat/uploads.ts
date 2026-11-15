@@ -151,8 +151,8 @@ async function uploadFileUnlocked(file: File, opts: UploadOptions, canResume: bo
     if (sameFinalizedFile) {
       const grant = await multipartGrant(previous.intentId, file, opts);
       if (grant) {
-        const sdk = await import("@vercel/blob/client");
-        await attemptMultipart({ file, grant, storageKey, opts, sdk, storage, refresh: () => requiredMultipartGrant(grant.intentId, file, opts) });
+        const sdk = await multipartSdk(grant);
+        await attemptMultipart({ file, grant, storageKey, opts, sdk, storage, refresh: () => refreshMultipartGrant(grant, file, opts) });
         const result = await completeUpload({ intentId: grant.intentId, objectKey: grant.objectKey, mode: "presigned", maxBytes: file.size }, file, opts);
         clearResumable(storage, storageKey); return result;
       }
@@ -164,8 +164,8 @@ async function uploadFileUnlocked(file: File, opts: UploadOptions, canResume: bo
     if (canResume && storageKey && init.backend === "blob") {
       const grant = await multipartGrant(init.intentId, file, opts);
       if (grant) {
-        const sdk = await import("@vercel/blob/client");
-        await attemptMultipart({ file, grant, storageKey, opts, sdk, storage, refresh: () => requiredMultipartGrant(grant.intentId, file, opts) });
+        const sdk = await multipartSdk(grant);
+        await attemptMultipart({ file, grant, storageKey, opts, sdk, storage, refresh: () => refreshMultipartGrant(grant, file, opts) });
         const result = await completeUpload(init, file, opts);
         clearResumable(storage, storageKey); return result;
       }
@@ -189,6 +189,22 @@ async function uploadFileUnlocked(file: File, opts: UploadOptions, canResume: bo
     return completeUpload(init, file, opts);
   }
   return uploadViaProxy(file, { ...opts, intentId: init?.intentId ?? null });
+}
+
+async function multipartSdk(grant: MultipartGrant) {
+  if (grant.protocol === "presigned") {
+    const { presignedBlobMultipart } = await import("./blob-presigned-multipart");
+    if (!grant.storeId) throw new Error("Missing Blob store identity");
+    return presignedBlobMultipart(grant.storeId);
+  }
+  return import("@vercel/blob/client");
+}
+
+async function refreshMultipartGrant(initial: MultipartGrant, file: File, opts: UploadOptions): Promise<MultipartGrant> {
+  const next = await requiredMultipartGrant(initial.intentId, file, opts);
+  if (next.intentId !== initial.intentId || next.objectKey !== initial.objectKey || next.protocol !== initial.protocol ||
+      next.access !== initial.access || next.storeId !== initial.storeId) throw new Error("Upload destination changed. Start again.");
+  return next;
 }
 
 async function attemptMultipart(params: Parameters<typeof transferResumable>[0]): Promise<void> {

@@ -34,7 +34,7 @@
     "verify:lyrics": "tsx scripts/verify-lyrics.ts",
     "verify:moderation": "tsx scripts/verify-moderation.ts",
     "verify:player": "tsx scripts/verify-player-start.ts && tsx scripts/verify-player-transition.ts",
-    "verify:resumable": "tsx scripts/verify-resumable.ts && tsx scripts/verify-blob-multipart-protocol.ts && tsx scripts/verify-upload-lock.ts",
+    "verify:resumable": "tsx scripts/verify-resumable.ts && tsx scripts/verify-blob-multipart-protocol.ts && tsx scripts/verify-blob-presigned-multipart.ts && tsx scripts/verify-upload-lock.ts",
     "verify:upload-lock-browser": "tsx scripts/verify-upload-lock-browser.ts"
   },
   "dependencies": {

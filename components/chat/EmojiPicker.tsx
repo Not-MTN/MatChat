@@ -12,6 +12,7 @@ import { EMOJI_CATEGORIES, searchEmojis } from "@/lib/emoji-data";
 import { clearRecent, mergeQuickReactions, recordRecent, useRecent, type RecentKind } from "@/lib/recent-picks";
 import { GifPanel, StickerPanel, type GifPick, type StickerPick } from "./StickerGifPanels";
 import { CustomEmojiInline, PackMakerModal, useCustomEmojiPacks } from "./CustomEmoji";
+import { resolveCustomEmoji } from "@/lib/premium-emojis";
 import {
   BoltZapIcon,
   GifTabIcon,
@@ -29,6 +30,18 @@ const searchTerms = (query: string) =>
 
 function uniqueEmojis(list: string[]): string[] {
   return Array.from(new Set(list));
+}
+
+/**
+ * A pick is either a Unicode emoji or a custom one written as `:shortcode:`.
+ *
+ * The token form is what gets stored — in a message, as a reaction, and in the
+ * "frequently used" memory — so anything that draws a pick has to tell the two
+ * apart. Returns the bare shortcode, or null for ordinary emoji.
+ */
+const CUSTOM_TOKEN_RE = /^:([a-zA-Z0-9_]{2,32}):$/;
+export function customEmojiShortcode(char: string): string | null {
+  return CUSTOM_TOKEN_RE.exec(char)?.[1] ?? null;
 }
 
 export type HoveredEmojiInfo = {
@@ -52,6 +65,13 @@ export const EmojiButton = React.memo(function EmojiButton({
   size?: "sm" | "md";
 }) {
   const dim = size === "sm" ? "h-11 w-11 text-xl" : "h-11 w-11 text-[22px]";
+  /*
+   * A custom emoji arrives here as its `:shortcode:` token (that is what the
+   * recents store), and printing the token put a word in a 44 px cell: it
+   * spilled across its neighbours in the Quick and Frequently-used rows. Draw
+   * the artwork, exactly as the pack grid does.
+   */
+  const shortcode = customEmojiShortcode(char);
   return (
     <button
       type="button"
@@ -59,9 +79,14 @@ export const EmojiButton = React.memo(function EmojiButton({
       onMouseEnter={onHover ? () => onHover(char) : undefined}
       title={label || char}
       aria-label={label || char}
-      className={`emoji-btn flex select-none items-center justify-center rounded-xl leading-none transition-transform duration-100 hover:scale-115 hover:bg-hover-2 active:scale-95 ${dim}`}
+      data-custom-emoji={shortcode ? "" : undefined}
+      className={`emoji-btn flex shrink-0 select-none items-center justify-center overflow-hidden rounded-xl leading-none transition-transform duration-100 hover:scale-115 hover:bg-hover-2 active:scale-95 ${dim}`}
     >
-      <span className="leading-none">{char}</span>
+      {shortcode ? (
+        <CustomEmojiInline shortcode={shortcode} size={size === "sm" ? 22 : 25} />
+      ) : (
+        <span className="leading-none">{char}</span>
+      )}
     </button>
   );
 });
@@ -161,7 +186,24 @@ export function EmojiPickerPanel({
   const bodyRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
 
-  const recent = useRecent(recentKind);
+  const storedRecent = useRecent(recentKind);
+  /*
+   * Recents can outlive the pack they came from: a custom emoji whose pack was
+   * removed has no artwork left, only its `:shortcode:`. Those are dropped from
+   * the rows rather than shown as text. `customPacks` is a dependency because
+   * user packs load after first paint — the entry reappears once its pack does.
+   */
+  const recent = useMemo(
+    () =>
+      storedRecent.filter((e) => {
+        const code = customEmojiShortcode(e.id);
+        return !code || !!resolveCustomEmoji(code);
+      }),
+    // resolveCustomEmoji reads the pack registry, which `customPacks` mirrors;
+    // the linter cannot see that, so the dependency looks unnecessary to it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [storedRecent, customPacks]
+  );
   const recentChars = useMemo(() => recent.map((e) => e.id), [recent]);
   const quickRow = useMemo(() => (quick ? mergeQuickReactions(recent, quick, quick.length) : null), [quick, recent]);
 
@@ -279,6 +321,18 @@ export function EmojiPickerPanel({
   };
 
   const handleStandardHover = useCallback((char: string, catName: string) => {
+    // A custom emoji in the recents row is inspected as the artwork it is.
+    const code = customEmojiShortcode(char);
+    const def = code ? resolveCustomEmoji(code) : null;
+    if (code && def) {
+      setHovered({
+        token: code,
+        title: char,
+        subtitle: `${def.label} · ${def.packTitle}`,
+        isCustom: true,
+      });
+      return;
+    }
     setHovered({
       token: char,
       title: char,
@@ -386,7 +440,7 @@ export function EmojiPickerPanel({
               <PersianText text={"Quick"} />
             </span>
           )}
-          <div className="flex flex-1 items-center justify-between overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="flex min-w-0 flex-1 items-center justify-between overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {quickRow.map((e) => (
               <EmojiButton key={e} char={e} size="sm" onClick={pickEmoji} />
             ))}

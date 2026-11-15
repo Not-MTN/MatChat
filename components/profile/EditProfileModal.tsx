@@ -12,8 +12,13 @@ import {
   AVATAR_DECORATIONS,
   AVATAR_SHAPES,
   BANNER_GRADIENT_PRESETS,
+  BANNER_MOTIONS,
   BANNER_PATTERNS,
+  CARD_FRAMES,
+  CARD_FRAME_WIDTHS,
   CARD_RADIUS_PRESETS,
+  NAME_EFFECT_OPTIONS,
+  PROFILE_TAGLINE_MAX,
   DEFAULT_POPOUT_SECTIONS,
   NAME_FONTS,
   NAME_GRADIENT_PRESETS,
@@ -25,12 +30,17 @@ import {
   STATUS_BUBBLE_STYLES,
   STATUS_EXPIRY_OPTIONS,
   computeDiscordThemeStyles,
+  avatarCutoutRadius,
+  computeAvatarShapeStyle,
+  computeCardFrame,
   computeDisplayNameStyle,
+  resolveNameEffect,
   computeStatusExpiryIso,
   extractPaletteFromImage,
   type AvatarDecorationId,
   type AvatarShape,
   type BannerPatternId,
+  type CardFrameId,
   type CardRadiusPreset,
   type NameFontId,
   type NameplateStyleId,
@@ -43,6 +53,7 @@ import {
   type StatusBubbleStyle,
   type StatusExpiryPreset,
 } from "@/lib/discord-profile";
+import { STARTER_LOOKS, lookStylePatch, randomLook, type StarterLook } from "@/lib/profile-looks";
 import { Avatar, PresenceGlyph } from "@/components/ui/Avatar";
 import { AnimatedEmoji } from "@/components/chat/AnimatedEmoji";
 import { EmojiStatusBadge, CustomEmojiInline, useCustomEmojiPacks } from "@/components/chat/CustomEmoji";
@@ -61,6 +72,7 @@ import {
   VectorParticleShape,
 } from "@/components/ui/AppIcons";
 import { Modal } from "@/components/ui/Modal";
+import { EmojiTokenField } from "./EmojiTokenField";
 import { Field as FormField, Slider } from "@/components/ui/Field";
 import {
   compressImage,
@@ -272,6 +284,15 @@ function Editor({
   const [newHighlightEmoji, setNewHighlightEmoji] = useState("✨");
   const [newHighlightCaption, setNewHighlightCaption] = useState("");
 
+  // The colour a frame will actually take on this person's card, so the
+  // thumbnails in the frame picker match the preview beside them.
+  const frameAccent = computeDiscordThemeStyles({
+    themePrimary: themePrimary || null,
+    themeAccent: themeAccent || null,
+    bannerColor: bannerColor || null,
+    seed: me.id,
+  }).accent;
+
   const patchStyle = useCallback((patch: Partial<ProfileStyle>) => {
     setStyleDraft((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -340,8 +361,12 @@ function Editor({
       statusEmoji: statusEmoji || null,
       bannerPattern: styleDraft.bannerPattern ?? "none",
       bannerGradientPreset: styleDraft.bannerGradientPreset ?? null,
+      bannerMotion: styleDraft.bannerMotion ?? "none",
       nameFont: styleDraft.nameFont ?? "sans",
       nameGradient: styleDraft.nameGradient ?? null,
+      nameEffect: resolveNameEffect(styleDraft),
+      cardFrame: styleDraft.cardFrame ?? "none",
+      cardFrameWidth: styleDraft.cardFrameWidth ?? "regular",
       avatarShape: styleDraft.avatarShape ?? "circle",
       profileEffect: styleDraft.profileEffect ?? "none",
       nameplateStyle: styleDraft.nameplateStyle ?? "none",
@@ -357,19 +382,30 @@ function Editor({
     setThemePrimary(look.themePrimary ?? "");
     setThemeAccent(look.themeAccent ?? "");
     setAvatarDecoration((look.avatarDecoration as AvatarDecorationId | null) || "");
-    setEmojiStatus(look.emojiStatus ?? "");
+    // Ready-made and random looks say nothing about the emoji status, and
+    // must not wipe the one already set; a saved slot always records it.
+    if (look.emojiStatus !== undefined) setEmojiStatus(look.emojiStatus ?? "");
     if (look.status !== undefined) setStatus(look.status ?? "");
     if (look.statusEmoji !== undefined) setStatusEmoji(look.statusEmoji ?? "");
     patchStyle({
       bannerPattern: look.bannerPattern ?? "none",
       bannerGradientPreset: look.bannerGradientPreset ?? null,
+      // Like frames below: an older slot never recorded a banner motion.
+      ...(look.bannerMotion !== undefined ? { bannerMotion: look.bannerMotion } : {}),
       nameFont: look.nameFont ?? "sans",
       nameGradient: look.nameGradient ?? null,
+      // A look saved before frames and name effects existed says nothing
+      // about them, so applying it leaves whatever is set now.
+      ...(look.nameEffect !== undefined
+        ? { nameEffect: look.nameEffect, nameGlow: look.nameEffect === "glow" }
+        : {}),
+      ...(look.cardFrame !== undefined ? { cardFrame: look.cardFrame } : {}),
+      ...(look.cardFrameWidth !== undefined ? { cardFrameWidth: look.cardFrameWidth } : {}),
       avatarShape: look.avatarShape ?? "circle",
       profileEffect: look.profileEffect ?? "none",
       nameplateStyle: look.nameplateStyle ?? "none",
     });
-    toast.success(`Applied "${look.name}"`);
+    toast.success(`${localizedUi("Applied")}: ${localizedUi(look.name)}`);
   };
 
   const styleChanged =
@@ -590,31 +626,42 @@ function Editor({
                 </Field>
               </div>
 
-              {/* #2 Name Styling (Font + Gradient + Glow) */}
+              {/* A line of your own under the name — shown on the card and the full profile. */}
+              <Field label={localizedUi("Tagline")}>
+                <input
+                  value={styleDraft.tagline ?? ""}
+                  onChange={(e) => {
+                    const next = e.target.value.slice(0, PROFILE_TAGLINE_MAX);
+                    patchStyle({ tagline: next ? next : undefined });
+                  }}
+                  maxLength={PROFILE_TAGLINE_MAX}
+                  placeholder={localizedUi("One short line under your name")}
+                  className="mc-input"
+                  data-profile-tagline-input=""
+                />
+                <Counter n={(styleDraft.tagline ?? "").length} max={PROFILE_TAGLINE_MAX} />
+              </Field>
+
+              {/* #2 Name Styling: typeface, fill, and one effect */}
               <div className="rounded-xl border border-line bg-panel-2/60 p-3 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-ink">
                     <SparklePrismIcon size={13} className="text-accent" />
                     <span>Name Styling</span>
                   </span>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-mist">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(styleDraft.nameGlow)}
-                      onChange={(e) => patchStyle({ nameGlow: e.target.checked })}
-                      className="accent-accent"
-                    />
-                    Soft Glow
-                  </label>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5">
+                <div className="text-[11px] text-fog">{localizedUi("Typeface")}</div>
+                <div className="grid grid-cols-3 gap-1.5" data-name-fonts="">
                   {NAME_FONTS.map((f) => (
                     <button
                       key={f.id}
                       type="button"
                       onClick={() => patchStyle({ nameFont: f.id as NameFontId })}
-                      style={{ fontFamily: f.family }}
-                      className={`rounded-lg border px-2 py-1.5 text-xs font-semibold ${
+                      // Drawn exactly as the name will be: same family, weight and
+                      // spacing — at a size where a script face is still legible.
+                      style={computeDisplayNameStyle({ nameFont: f.id })}
+                      aria-pressed={(styleDraft.nameFont ?? "sans") === f.id}
+                      className={`h-9 truncate rounded-lg border px-2 text-[14px] font-semibold leading-none ${
                         (styleDraft.nameFont ?? "sans") === f.id
                           ? "border-accent bg-accent/15 text-ink"
                           : "border-line bg-panel text-mist hover:text-ink"
@@ -624,6 +671,7 @@ function Editor({
                     </button>
                   ))}
                 </div>
+                <div className="pt-0.5 text-[11px] text-fog">{localizedUi("Colour")}</div>
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
@@ -652,6 +700,34 @@ function Editor({
                     </button>
                   ))}
                 </div>
+                {/*
+                  One effect at a time. "Soft Glow" was a lone checkbox here;
+                  it is now the first of five, and still the same glow.
+                */}
+                <div className="pt-0.5 text-[11px] text-fog">{localizedUi("Effect")}</div>
+                <div className="flex flex-wrap gap-1.5" data-name-effects="">
+                  {NAME_EFFECT_OPTIONS.map((fx) => {
+                    const active = resolveNameEffect(styleDraft) === fx.id;
+                    return (
+                      <button
+                        key={fx.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => patchStyle({ nameEffect: fx.id, nameGlow: fx.id === "glow" })}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                          active
+                            ? "border-accent bg-accent/15 text-ink"
+                            : "border-line bg-panel text-mist hover:text-ink"
+                        }`}
+                      >
+                        {fx.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] leading-snug text-fog">
+                  {localizedUi("Shimmer and Pulse move on your profile card and stay still in chat lists.")}
+                </p>
               </div>
 
               {/*
@@ -701,13 +777,16 @@ function Editor({
                       )}
                     </button>
                   ))}
-                  <input
-                    value={emojiStatus}
-                    onChange={(e) => setEmojiStatus(e.target.value.slice(0, 40))}
-                    placeholder=":nitro_boost:"
-                    className="mc-input w-40 text-xs"
-                  />
                 </div>
+                {/* Not a bare text box with a `:code:` placeholder: the field
+                    shows which emoji the value is, or says it matches none. */}
+                <EmojiTokenField
+                  value={emojiStatus}
+                  onChange={setEmojiStatus}
+                  maxLength={40}
+                  ariaLabel={localizedUi("Emoji status")}
+                  className="max-w-xs"
+                />
               </div>
 
               {/* #18 Voice Intro / Name Pronunciation */}
@@ -756,21 +835,31 @@ function Editor({
                   maxEdge={512}
                   previewCircle
                 />
-                <div className="grid grid-cols-4 gap-1.5 pt-1">
-                  {AVATAR_SHAPES.map((sh) => (
-                    <button
-                      key={sh.id}
-                      type="button"
-                      onClick={() => patchStyle({ avatarShape: sh.id as AvatarShape })}
-                      className={`rounded-lg border py-1.5 text-xs font-semibold ${
-                        (styleDraft.avatarShape ?? "circle") === sh.id
-                          ? "border-accent bg-accent/15 text-ink"
-                          : "border-line bg-panel-2 text-mist hover:text-ink"
-                      }`}
-                    >
-                      {sh.label}
-                    </button>
-                  ))}
+                <div className="grid grid-cols-5 gap-1.5 pt-1" data-avatar-shapes="">
+                  {AVATAR_SHAPES.map((sh) => {
+                    const active = (styleDraft.avatarShape ?? "circle") === sh.id;
+                    return (
+                      <button
+                        key={sh.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => patchStyle({ avatarShape: sh.id as AvatarShape })}
+                        className={`flex flex-col items-center gap-1 rounded-lg border px-1 py-1.5 text-[11px] font-semibold ${
+                          active
+                            ? "border-accent bg-accent/15 text-ink"
+                            : "border-line bg-panel-2 text-mist hover:text-ink"
+                        }`}
+                      >
+                        {/* The shape itself, so nobody has to guess what "Arch" means. */}
+                        <span
+                          aria-hidden="true"
+                          className={`h-6 w-6 ${active ? "bg-accent" : "bg-current opacity-60"}`}
+                          style={computeAvatarShapeStyle(sh.id)}
+                        />
+                        <span className="max-w-full truncate">{sh.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -960,7 +1049,7 @@ function Editor({
                   ))}
                 </div>
 
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                   {BANNER_GRADIENT_PRESETS.map((g) => (
                     <button
                       key={g.id}
@@ -972,7 +1061,7 @@ function Editor({
                           : "border-line bg-panel text-mist"
                       }`}
                     >
-                      <span className="h-3.5 w-5 rounded" style={{ background: g.css }} />
+                      <span className="h-3.5 w-5 shrink-0 rounded" style={{ background: g.css }} />
                       <span className="truncate">{g.label}</span>
                     </button>
                   ))}
@@ -996,6 +1085,30 @@ function Editor({
                       </button>
                     ))}
                   </div>
+                </div>
+
+                <div data-banner-motions="">
+                  <div className="mb-1 text-[11px] text-fog">{localizedUi("Motion")}</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {BANNER_MOTIONS.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        aria-pressed={(styleDraft.bannerMotion ?? "none") === m.id}
+                        onClick={() => patchStyle({ bannerMotion: m.id })}
+                        className={`rounded-lg border py-1 text-[11px] font-semibold ${
+                          (styleDraft.bannerMotion ?? "none") === m.id
+                            ? "border-accent bg-accent/15 text-ink"
+                            : "border-line bg-panel text-mist"
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-1 text-[11px] text-fog">
+                    {localizedUi("Drift slides the banner's colours slowly; Sparkle adds twinkling lights.")}
+                  </p>
                 </div>
               </div>
 
@@ -1092,6 +1205,58 @@ function Editor({
                       {cr.label} Corners
                     </button>
                   ))}
+                </div>
+                {/* A frame around the whole card, and how heavy it is. */}
+                <div className="pt-1.5" data-card-frames="">
+                  <div className="mb-1 text-[11px] text-fog">{localizedUi("Card frame")}</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {CARD_FRAMES.map((fr) => {
+                      const active = (styleDraft.cardFrame ?? "none") === fr.id;
+                      return (
+                        <button
+                          key={fr.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => patchStyle({ cardFrame: fr.id })}
+                          className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 text-[11px] font-semibold ${
+                            active
+                              ? "border-accent bg-accent/15 text-ink"
+                              : "border-line bg-panel text-mist hover:text-ink"
+                          }`}
+                        >
+                          <FrameSwatch
+                            frame={fr.id}
+                            accent={frameAccent}
+                            second={themePrimary || `color-mix(in srgb, ${frameAccent} 42%, #ffffff)`}
+                          />
+                          <span className="truncate">{fr.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <span className="text-[11px] text-fog">{localizedUi("Thickness")}</span>
+                    {CARD_FRAME_WIDTHS.map((fw) => {
+                      const hasFrame = (styleDraft.cardFrame ?? "none") !== "none";
+                      const active = hasFrame && (styleDraft.cardFrameWidth ?? "regular") === fw.id;
+                      return (
+                        <button
+                          key={fw.id}
+                          type="button"
+                          disabled={!hasFrame}
+                          aria-pressed={active}
+                          onClick={() => patchStyle({ cardFrameWidth: fw.id })}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-45 ${
+                            active
+                              ? "border-accent bg-accent/15 text-ink"
+                              : "border-line bg-panel text-mist"
+                          }`}
+                        >
+                          {fw.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-4 pt-1 text-xs">
                   <label className="inline-flex cursor-pointer items-center gap-1.5">
@@ -1290,7 +1455,7 @@ function Editor({
                       {localizedUi("Custom Status & Bubble Style")}
                     </div>
                     <p className="text-[11px] text-fog">
-                      Supports :shortcode: emojis, color chip, and visible expiry time
+                      {localizedUi("An emoji, a short line, a colour, and when it should clear itself.")}
                     </p>
                   </div>
                   {(status || statusEmoji) && (
@@ -1324,14 +1489,14 @@ function Editor({
                       <CustomEmojiInline shortcode={em.slice(1, -1)} size={19} />
                     </button>
                   ))}
-                  <input
-                    value={statusEmoji}
-                    onChange={(e) => setStatusEmoji(e.target.value.slice(0, LIMITS.emoji))}
-                    placeholder=":nitro_fire:"
-                    aria-label={localizedUi("Custom status emoji")}
-                    className="h-8 w-28 rounded-lg border border-line bg-panel px-2 text-center text-xs focus:border-accent focus:outline-none"
-                  />
                 </div>
+                <EmojiTokenField
+                  value={statusEmoji}
+                  onChange={setStatusEmoji}
+                  maxLength={LIMITS.emoji}
+                  ariaLabel={localizedUi("Custom status emoji")}
+                  className="max-w-xs"
+                />
 
                 <Field label={localizedUi("What's happening?")}>
                   <input
@@ -1761,6 +1926,32 @@ function Editor({
           {/* SECTION 5: SECTION ORDER, PRIVACY TIERS & SAVED "LOOKS" OUTFIT SLOTS */}
           {section === "layout" && (
             <div className="space-y-4">
+              {/* Ready-made looks: every visual choice set together, in one tap. */}
+              <div className="space-y-2.5 rounded-xl border border-line bg-panel-2/60 p-3.5" data-starter-looks="">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-ink">
+                    <SparklePrismIcon size={13} className="text-accent" />
+                    <span>{localizedUi("Ready-made looks")}</span>
+                  </div>
+                  <button
+                    type="button"
+                    data-surprise-look=""
+                    onClick={() => applySavedLook(randomLook())}
+                    className="shrink-0 rounded-lg border border-line bg-panel px-2.5 py-1 text-[11px] font-semibold text-ink hover:border-accent"
+                  >
+                    {localizedUi("Surprise me")}
+                  </button>
+                </div>
+                <p className="text-[11px] text-fog">
+                  {localizedUi("Pick one to try it in the preview. Nothing changes on your profile until you save.")}
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {STARTER_LOOKS.map((look) => (
+                    <StarterLookTile key={look.id} look={look} onPick={() => applySavedLook(look)} />
+                  ))}
+                </div>
+              </div>
+
               {/* #13 Saved "Looks" Outfit Slots */}
               <div className="rounded-xl border border-fuchsia-500/25 bg-fuchsia-500/5 p-3.5 space-y-2.5">
                 <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-fuchsia-300">
@@ -1910,8 +2101,16 @@ function Editor({
           )}
         </div>
 
-        {/* RIGHT COLUMN: Live Discord Preview + "How others see it" Toggle */}
-        <div className="flex flex-col items-center justify-start bg-panel-2/40 p-5">
+        {/*
+          RIGHT COLUMN: Live Discord Preview + "How others see it" Toggle.
+          On a wide window it stays put while the settings scroll: the preview
+          used to scroll away with them, so by the time you reached the avatar
+          shapes or the card frames there was nothing left to preview them on.
+        */}
+        <div
+          className="flex flex-col items-center justify-start bg-panel-2/40 p-5 lg:sticky lg:top-0 lg:max-h-[76vh] lg:self-start lg:overflow-y-auto"
+          data-profile-preview-pane=""
+        >
           <div className="mb-2 flex w-full max-w-[340px] items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-fog">
               {localizedUi("How Others See It")}
@@ -2005,17 +2204,29 @@ function Editor({
               {localizedUi("Reset")}
             </button>
           )}
+          {/*
+            With nothing to save this is not a call to action, so it does not
+            wear the call-to-action colour: it was a full green gradient button
+            saying there were no changes, which looked pressable and did
+            nothing. It turns into the accent button the moment there is a
+            change — the colour itself is the "you have unsaved edits" signal.
+          */}
           <button
             type="button"
             onClick={save}
             disabled={saving || !hasChanges}
-            className="rounded-xl bg-gradient-to-r from-accent to-accent-strong px-5 py-2.5 text-[13px] font-semibold text-white shadow-md transition-colors hover:shadow-lg active:scale-[0.99] disabled:opacity-55"
+            data-profile-save={hasChanges ? "dirty" : "clean"}
+            className={`rounded-xl px-5 py-2.5 text-[13px] font-semibold transition-colors active:scale-[0.99] ${
+              hasChanges || saving
+                ? "bg-gradient-to-r from-accent to-accent-strong text-white shadow-md hover:shadow-lg disabled:opacity-55"
+                : "cursor-default border border-line bg-transparent text-fog"
+            }`}
           >
             {saving
               ? localizedUi("Saving…")
               : hasChanges
                 ? localizedUi("Save changes")
-                : localizedUi("No changes to save")}
+                : localizedUi("Saved")}
           </button>
         </div>
       </div>
@@ -2042,10 +2253,11 @@ function FullModalMiniPreview({ profile }: { profile: ProfileSummary }) {
         theme.hasCustomTheme
           ? "text-[#f2f3f5]"
           : "border border-line/70 bg-panel text-ink"
-      }`}
+      } ${theme.frame?.className ?? ""}`}
       style={{
         borderRadius: theme.outerFrameStyle.borderRadius,
         ...(theme.hasCustomTheme ? theme.outerFrameStyle : {}),
+        ...(theme.frame?.style ?? {}),
       }}
     >
       <ProfileEntranceEffect effect={pStyle?.profileEffect} />
@@ -2067,6 +2279,7 @@ function FullModalMiniPreview({ profile }: { profile: ProfileSummary }) {
           themeAccent={profile.themeAccent}
           bannerPattern={pStyle?.bannerPattern}
           bannerGradientPreset={pStyle?.bannerGradientPreset}
+          bannerMotion={pStyle?.bannerMotion}
           cardBlend={Boolean(pStyle?.cardBlend)}
           heightClass="h-32"
         />
@@ -2076,12 +2289,7 @@ function FullModalMiniPreview({ profile }: { profile: ProfileSummary }) {
               className="shrink-0 p-[5px]"
               style={{
                 backgroundColor: cutout,
-                borderRadius:
-                  pStyle?.avatarShape === "squircle"
-                    ? "26%"
-                    : pStyle?.avatarShape === "hexagon" || pStyle?.avatarShape === "diamond"
-                      ? "18px"
-                      : "9999px",
+                borderRadius: avatarCutoutRadius(pStyle?.avatarShape),
               }}
             >
               <Avatar
@@ -2116,13 +2324,18 @@ function FullModalMiniPreview({ profile }: { profile: ProfileSummary }) {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <div
-                  style={computeDisplayNameStyle(pStyle)}
+                  style={computeDisplayNameStyle(pStyle, undefined, { animated: true })}
                   className="truncate text-[18px] font-bold"
                 >
                   {name}
                 </div>
                 <EmojiStatusBadge emojiStatus={profile.emojiStatus} size={16} />
               </div>
+              {pStyle?.tagline ? (
+                <p className="mt-0.5 break-words text-[13px] leading-snug opacity-90" data-profile-tagline="">
+                  {pStyle.tagline}
+                </p>
+              ) : null}
               <div className="text-xs opacity-75">
                 @{profile.username}
                 {profile.pronouns ? ` • ${profile.pronouns}` : ""} •{" "}
@@ -2382,6 +2595,67 @@ function isImageUrl(v: string): boolean {
  * a span over an input, with no association between the two, so a screen reader
  * reached the input with no name at all.
  */
+/** A thumbnail of a card frame: the same painter the real card uses, at 2px. */
+/**
+ * One ready-made look, drawn small: its banner, its frame colour and its name
+ * in the look's own typeface and fill, so the tile is a sample of the result.
+ */
+function StarterLookTile({ look, onPick }: { look: StarterLook; onPick: () => void }) {
+  const localizedUi = useUiText();
+  const banner =
+    BANNER_GRADIENT_PRESETS.find((g) => g.id === look.bannerGradientPreset)?.css ??
+    "linear-gradient(135deg, var(--color-panel-2), var(--color-line))";
+  const framed = look.cardFrame && look.cardFrame !== "none";
+  return (
+    <button
+      type="button"
+      onClick={onPick}
+      data-starter-look={look.id}
+      className="overflow-hidden rounded-xl border bg-panel text-start transition-colors hover:border-accent"
+      style={{ borderColor: framed && look.themeAccent ? look.themeAccent : undefined, borderWidth: framed ? 2 : 1 }}
+    >
+      <span className="block h-9 w-full" style={{ background: banner }} />
+      <span className="block px-2 pb-2 pt-1.5">
+        <span
+          className="block truncate text-[14px] leading-tight"
+          style={computeDisplayNameStyle(lookStylePatch(look))}
+        >
+          {localizedUi(look.name)}
+        </span>
+        <span className="mt-0.5 block text-[11px] leading-snug text-fog">{localizedUi(look.blurb)}</span>
+      </span>
+    </button>
+  );
+}
+
+function FrameSwatch({
+  frame,
+  accent,
+  second,
+}: {
+  frame: CardFrameId;
+  accent: string;
+  second: string;
+}) {
+  const spec = computeCardFrame({ frame, width: "thin", accent, second });
+  return (
+    <span
+      aria-hidden="true"
+      className={`block h-[18px] w-[26px] shrink-0 ${spec?.className ?? ""} ${
+        spec ? "" : "border border-line"
+      }`}
+      style={{
+        borderRadius: 5,
+        ...(spec?.style ?? {}),
+        // The tube's real glow reaches 44px — far past a 26px thumbnail.
+        ...(frame === "neon" ? { boxShadow: `0 0 6px ${accent}` } : {}),
+      }}
+    >
+      <span className="block h-full w-full bg-panel-2" style={{ borderRadius: 3 }} />
+    </span>
+  );
+}
+
 function Field({
   label,
   children,

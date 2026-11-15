@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Modal } from "@/components/ui/Modal";
 import { useT } from "@/lib/i18n";
 import { subscribeRealtime } from "@/lib/realtime-client";
+import { useChatToolRequest } from "@/lib/chat-tools";
 import { toast } from "sonner";
 import {
   ArcadePadIcon,
@@ -53,11 +54,9 @@ const BOARD_COLORS = ["#10b981", "#38bdf8", "#f43f5e", "#facc15", "#a855f7", "#f
 export function ChatCollabBar({
   chatId,
   currentUserId,
-  isDirect = false,
 }: {
   chatId: string | null;
   currentUserId: string | null;
-  isDirect?: boolean;
 }) {
   const t = useT();
   const qc = useQueryClient();
@@ -196,6 +195,19 @@ export function ChatCollabBar({
     }
   }, [partyOpen, activeParty]);
 
+  /*
+   * No row of launcher pills any more. Checklists, Whiteboard, Brackets and
+   * Party Arcade (and 1v1 Games in a direct chat) are opened from the tools
+   * menu in the chat header — see components/chat/ChatToolsMenu.tsx. This
+   * component is what it always mostly was: the owner of the four dialogs.
+   */
+  useChatToolRequest(chatId, (tool) => {
+    if (tool === "checklists") setChecklistsOpen(true);
+    else if (tool === "whiteboard") setWhiteboardOpen(true);
+    else if (tool === "brackets") setTournamentsOpen(true);
+    else if (tool === "party") setPartyOpen(true);
+  });
+
   if (!chatId) return null;
 
   const createChecklist = async () => {
@@ -319,58 +331,6 @@ export function ChatCollabBar({
 
   return (
     <>
-      <div
-        className="flex items-center gap-1.5 overflow-x-auto border-b border-line/50 bg-panel/60 px-3 py-1 backdrop-blur-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        data-chat-collab-bar=""
-      >
-        <button
-          type="button"
-          onClick={() => setChecklistsOpen(true)}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line/70 bg-panel-2 px-2.5 py-0.5 text-[11px] font-bold text-mist transition hover:text-ink"
-        >
-          <ChecklistSquareIcon size={13} className="text-emerald-400" />
-          <span>{t("Checklists")}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setWhiteboardOpen(true)}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line/70 bg-panel-2 px-2.5 py-0.5 text-[11px] font-bold text-mist transition hover:text-ink"
-        >
-          <PaletteBoardIcon size={13} className="text-sky-400" />
-          <span>{t("Whiteboard")}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTournamentsOpen(true)}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line/70 bg-panel-2 px-2.5 py-0.5 text-[11px] font-bold text-mist transition hover:text-ink"
-        >
-          <TrophyCupIcon size={13} className="text-amber-400" />
-          <span>{t("Brackets")}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setPartyOpen(true)}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-fuchsia-500/30 bg-fuchsia-500/10 px-2.5 py-0.5 text-[11px] font-bold text-fuchsia-300 transition hover:bg-fuchsia-500/20"
-        >
-          <ArcadePadIcon size={13} />
-          <span>{t("Party Arcade")}</span>
-        </button>
-        {isDirect && (
-          <button
-            type="button"
-            onClick={() => {
-              window.dispatchEvent(
-                new window.CustomEvent("matchat:open-start-game", { detail: { chatId } })
-              );
-            }}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 transition hover:bg-emerald-500/20"
-          >
-            <ArcadePadIcon size={13} />
-            <span>{t("1v1 Games")}</span>
-          </button>
-        )}
-      </div>
-
       {/* Collaborative Checklists Modal */}
       {checklistsOpen && (
         <Modal

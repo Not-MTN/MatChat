@@ -16,15 +16,19 @@ import {
 import { userLabel } from "@/lib/chat-format";
 import {
   computeDiscordThemeStyles,
+  avatarCutoutRadius,
   computeDisplayNameStyle,
 } from "@/lib/discord-profile";
+import { hasCopyableLook, lookFromProfile } from "@/lib/profile-looks";
+import { useWearLook } from "@/components/profile/use-wear-look";
+import { ProfileAchievements } from "@/components/profile/ProfileAchievements";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 import { VerifiedTick } from "@/components/ui/VerifiedTick";
 import { useOfficialCheck } from "@/lib/staff";
 import { EmojiStatusBadge } from "@/components/chat/CustomEmoji";
 import {
-  DiscordActivityCard,
+  DiscordActivityList,
   DiscordBadgeRow,
   DiscordBanner,
   DiscordGameTrophyCase,
@@ -122,6 +126,8 @@ export function ContactProfileModal({
     style: pStyle,
   });
   const cutout = theme.hasCustomTheme ? "#16171d" : "var(--color-panel)";
+  const wearLook = useWearLook();
+  const canCopyLook = Boolean(profile && !profile.isSelf && !profile.blockedBy && hasCopyableLook(profile));
 
   const toggleSaved = () => {
     if (!userId) return;
@@ -177,10 +183,14 @@ export function ContactProfileModal({
     <Modal open={open && !!userId} onClose={handleClose} size="lg">
       <div
         data-discord-full-modal=""
-        className={`relative rounded-2xl ${theme.hasCustomTheme ? "text-[#f2f3f5]" : "text-ink"}`}
+        data-card-frame={pStyle?.cardFrame && pStyle.cardFrame !== "none" ? pStyle.cardFrame : undefined}
+        className={`relative rounded-2xl ${theme.hasCustomTheme ? "text-[#f2f3f5]" : "text-ink"} ${
+          theme.frame?.className ?? ""
+        }`}
         style={{
           borderRadius: theme.outerFrameStyle.borderRadius,
           ...(theme.hasCustomTheme ? theme.outerFrameStyle : {}),
+          ...(theme.frame?.style ?? {}),
         }}
       >
         <ProfileEntranceEffect effect={pStyle?.profileEffect} />
@@ -203,6 +213,7 @@ export function ContactProfileModal({
             themeAccent={profile?.themeAccent}
             bannerPattern={pStyle?.bannerPattern}
             bannerGradientPreset={pStyle?.bannerGradientPreset}
+            bannerMotion={pStyle?.bannerMotion}
             cardBlend={Boolean(pStyle?.cardBlend)}
             heightClass="h-36 sm:h-40"
           >
@@ -219,6 +230,20 @@ export function ContactProfileModal({
                   </button>
                   {moreMenuOpen && (
                     <div className="absolute end-0 top-11 z-40 w-48 overflow-hidden rounded-xl border border-white/15 bg-[#111214] p-1 text-white shadow-2xl">
+                      {canCopyLook && (
+                        <button
+                          type="button"
+                          data-use-look=""
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            wearLook.wear(lookFromProfile(profile), `${localizedUi("Now wearing the look of")} ${name}`);
+                          }}
+                          disabled={!wearLook.ready || wearLook.pending}
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-semibold text-white/90 transition-colors hover:bg-white/10 disabled:opacity-50"
+                        >
+                          {localizedUi("Use this look")}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -278,12 +303,7 @@ export function ContactProfileModal({
                   className="shrink-0 p-[6px]"
                   style={{
                     backgroundColor: cutout,
-                    borderRadius:
-                      pStyle?.avatarShape === "squircle"
-                        ? "26%"
-                        : pStyle?.avatarShape === "hexagon" || pStyle?.avatarShape === "diamond"
-                          ? "20px"
-                          : "9999px",
+                    borderRadius: avatarCutoutRadius(pStyle?.avatarShape),
                   }}
                 >
                   <Avatar
@@ -379,7 +399,7 @@ export function ContactProfileModal({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2
-                      style={computeDisplayNameStyle(pStyle)}
+                      style={computeDisplayNameStyle(pStyle, undefined, { animated: true })}
                       className="max-w-[320px] truncate text-[22px] font-bold leading-tight"
                     >
                       {name}
@@ -397,6 +417,12 @@ export function ContactProfileModal({
                       </span>
                     ) : null}
                   </div>
+                  {/* One short line of their own, directly under the name. */}
+                  {pStyle?.tagline ? (
+                    <p className="mt-1 max-w-[440px] break-words text-[14px] leading-snug opacity-90" data-profile-tagline="">
+                      {pStyle.tagline}
+                    </p>
+                  ) : null}
                   <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[13px] opacity-80">
                     <span
                       className="inline-flex items-center gap-1 font-medium"
@@ -621,6 +647,15 @@ export function ContactProfileModal({
                       </div>
                     )}
 
+                    {profile.achievements &&
+                      (profile.isSelf
+                        ? profile.achievements.length > 0
+                        : profile.achievements.some((a) => a.tier)) && (
+                      <div className="border-t border-white/10 pt-3">
+                        <ProfileAchievements achievements={profile.achievements} isSelf={profile.isSelf} />
+                      </div>
+                    )}
+
                     {/* #26 Profile Vibe Check & Mini Guestbook */}
                     {pStyle?.guestbookEnabled !== false && (
                       <div className="border-t border-white/10 pt-3">
@@ -665,22 +700,19 @@ export function ContactProfileModal({
                 {activeTab === "activity" && (
                   <div className="space-y-3">
                     {profile.activities && profile.activities.length > 0 ? (
-                      profile.activities.map((act, idx) => (
-                        <DiscordActivityCard
-                          key={idx}
-                          activity={act}
-                          hostId={profile.id}
-                          hostName={profile.displayName || profile.name || profile.username}
-                          isSelf={profile.isSelf}
-                          surfaceStyle={theme.hasCustomTheme ? theme.innerPanelStyle : undefined}
-                          onOpenGame={(gameId) => {
-                            window.dispatchEvent(
-                              new CustomEvent("matchat:open-game", { detail: { gameId } })
-                            );
-                            handleClose();
-                          }}
-                        />
-                      ))
+                      <DiscordActivityList
+                        activities={profile.activities}
+                        hostId={profile.id}
+                        hostName={profile.displayName || profile.name || profile.username}
+                        isSelf={profile.isSelf}
+                        surfaceStyle={theme.hasCustomTheme ? theme.innerPanelStyle : undefined}
+                        onOpenGame={(gameId) => {
+                          window.dispatchEvent(
+                            new CustomEvent("matchat:open-game", { detail: { gameId } })
+                          );
+                          handleClose();
+                        }}
+                      />
                     ) : (
                       <div className="py-8 text-center text-sm opacity-65">
                         {localizedUi(

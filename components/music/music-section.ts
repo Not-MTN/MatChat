@@ -48,3 +48,14 @@ export function useMusicSectionClaim(): void {
     };
   }, []);
 }
+
+/**
+ * Bottom padding for every scrolling page in the Music section.
+ *
+ * In this section the mini player is a bar along the bottom edge
+ * (MusicPlayerBridge publishes its height as `--mc-mini-player-b` while it is
+ * docked there). The page ends with room for that bar plus a little air, and
+ * never with less than the 6rem it had before there was a bar to clear — so
+ * the last row of a list can always be scrolled out from under the player.
+ */
+export const MUSIC_PAGE_PAD_BOTTOM = "max(6rem, calc(var(--mc-mini-player-b, 0px) + 2rem))";

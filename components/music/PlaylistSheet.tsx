@@ -32,6 +32,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCurrentUserId } from "@/lib/current-user";
 import { toast } from "sonner";
 import { Artwork } from "./MiniPlayerBar";
+import { MUSIC_PAGE_PAD_BOTTOM } from "./music-section";
 import { songToTrack } from "@/lib/music/song-track";
 import { Heart } from "./MusicSurface";
 
@@ -189,7 +190,7 @@ export function PlaylistSheet({
 
       <div
         className="min-h-0 flex-1 overflow-y-auto px-3 py-4"
-        style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
+        style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: MUSIC_PAGE_PAD_BOTTOM }}
       >
         {/* Cover header */}
         <div className="mb-4 flex items-center gap-4 px-1">

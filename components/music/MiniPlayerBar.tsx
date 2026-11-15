@@ -59,10 +59,17 @@ import { setSleepTimer, useDspState } from "@/lib/audio-dsp";
  */
 export function MiniPlayerBar({
   inMusicSection = false,
+  menuOpens = "down",
   onOpenFull,
   onShare,
   onOpenQueue,
 }: {
+  /**
+   * Which way the ⋯ menu unfolds. The bar is docked under the header in chat
+   * (menu drops down) and along the bottom edge in the Music section, where a
+   * menu that dropped down would open off the screen.
+   */
+  menuOpens?: "down" | "up";
   /**
    * The bar is global — it shows in chat and games as well as the Music
    * section. Over the Music section it wears that section's always-dark
@@ -320,7 +327,10 @@ export function MiniPlayerBar({
           {menuOpen ? (
             <div
               role="menu"
-              className="popover-in absolute top-[calc(100%+8px)] end-0 z-40 max-h-[min(60dvh,480px)] w-60 overflow-y-auto rounded-xl border border-line bg-pop py-1 shadow-pop"
+              data-mini-player-menu={menuOpens}
+              className={`popover-in absolute end-0 z-40 max-h-[min(60dvh,480px)] w-60 overflow-y-auto rounded-xl border border-line bg-pop py-1 shadow-pop ${
+                menuOpens === "up" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"
+              }`}
             >
               <MenuLabel>{track.title}</MenuLabel>
               <MenuRow

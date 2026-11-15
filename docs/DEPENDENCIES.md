@@ -9,12 +9,13 @@ Why the rule exists: before it, 17 of 35 packages in `dependencies` were importe
 by nothing. That is not untidiness, it is attack surface that ships on every
 deploy, plus the install time of a chat app pretending to be a component library.
 
-## Production dependencies (24)
+## Production dependencies (32)
 
 | Package | Why it is here | Imported by |
 | --- | --- | --- |
 | `@fontsource-variable/inter` | Inter as a self-hosted variable file, imported by `app/globals.css`. The app named "Inter" in `--font-sans` for months without ever shipping it, so every screen rendered in the OS fallback — three different designs depending on the viewer. Self-hosting rather than `next/font/google` because the build has no network to Google's font CDN and because a third-party origin would have to be allowed in the CSP for no benefit. | `app/globals.css` |
 | `@fontsource-variable/vazirmatn` | The same treatment for the Arabic script (Persian UI). `fa` had no font of its own, so it fell back to whatever the OS offered — and to `Georgia, serif` in a few old rules. Listed after Inter in the stack so Latin runs stay Inter and Persian runs pick this by `unicode-range`. | `app/globals.css` |
+| `@fontsource/roboto-slab`, `@fontsource/playfair-display`, `@fontsource/bebas-neue`, `@fontsource/permanent-marker`, `@fontsource/bangers`, `@fontsource/pixelify-sans`, `@fontsource/orbitron`, `@fontsource/caveat` | The eight display typefaces a person can pick for their profile name (Slab, Elegant, Poster, Marker, Comic, Pixel, Future, Handwritten). A name typeface that is only named in a font stack renders as whatever the viewer's device has, so the person who chose it and the person looking at it see different cards. Self-hosted for the same reasons as Inter. One weight and the Latin subset of each is imported, about 170 KB of woff2 in total, and a browser downloads a file only when a name on screen uses it. No transitive dependencies; OFL-1.1 except Roboto Slab and Permanent Marker (Apache-2.0). | `app/globals.css` |
 | `sharp` | Decodes, bounds and converts uploaded emoji images to 128px WebP while preserving supported animations. | `app/api/emojis/prepare/route.ts` |
 | `next` | The framework. Pinned to an exact version — a patch bump of the router is a deployment change, not a routine one. | everything |
 | `react`, `react-dom` | Pinned to 19.2.8 alongside Next 16.4.6. | components |

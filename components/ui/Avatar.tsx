@@ -143,12 +143,18 @@ export function Avatar({
 
   const deco = getAvatarDecoration(decoration);
   const ringPad = Math.max(2, Math.round(size * 0.065));
-  const decoAnimClass =
-    deco && animateDecoration && shape !== "hexagon" && shape !== "diamond"
-      ? `mc-deco-${deco.animType}`
-      : deco && animateDecoration
-        ? "mc-deco-shimmer"
-        : "";
+  /*
+   * A ring that spins only makes sense on a circle — turn a hexagon's or a
+   * blob's ring and it stops lining up with the picture inside it. Every other
+   * shape gets the brightness shimmer instead.
+   */
+  const isCircle = !shape || shape === "circle";
+  const clipped = Boolean((shapeStyle as { clipPath?: string }).clipPath);
+  const decoAnimClass = !deco || !animateDecoration
+    ? ""
+    : clipped || (!isCircle && deco.animType === "spin")
+      ? "mc-deco-shimmer"
+      : `mc-deco-${deco.animType}`;
 
   const resolvedPresence: EffectivePresenceBadge | null = (() => {
     if (online === false) {
@@ -172,21 +178,25 @@ export function Avatar({
     <span
       className={`relative inline-flex shrink-0 select-none align-middle ${className}`}
       style={{ width: size, height: size, borderRadius: shapeStyle.borderRadius }}
+      data-avatar=""
       aria-hidden
     >
       {/* Avatar Decoration Ring */}
       {deco && (
         <span
           data-avatar-decoration={deco.id}
-          className={`pointer-events-none absolute z-10 ${decoAnimClass}`}
+          // A clipped shape cannot be hollowed into a ring with a mask, so its
+          // decoration is the same shape, slightly larger, BEHIND the picture
+          // (it used to sit on top and cover the avatar completely).
+          className={`pointer-events-none absolute ${clipped ? "z-0" : "z-10"} ${decoAnimClass}`}
           style={{
             inset: -ringPad,
             padding: Math.max(2, Math.round(ringPad * 0.85)),
             borderRadius: shapeStyle.borderRadius ?? "9999px",
-            clipPath: shapeStyle.clipPath,
+            clipPath: (shapeStyle as { clipPath?: string }).clipPath,
             background: deco.gradient,
             boxShadow: deco.glow,
-            ...(shapeStyle.clipPath
+            ...(clipped
               ? {}
               : {
                   WebkitMask:
@@ -200,7 +210,7 @@ export function Avatar({
 
       {/* Inner clipped shape */}
       <span
-        className="relative inline-flex h-full w-full overflow-hidden"
+        className={`relative inline-flex h-full w-full overflow-hidden ${clipped ? "z-[1]" : ""}`}
         style={shapeStyle}
       >
         <span

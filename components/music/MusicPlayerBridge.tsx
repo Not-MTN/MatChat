@@ -25,12 +25,24 @@ import { useOverlayBack } from "@/components/use-back-navigation";
  *
  * Cross-device notes (honest, not aspirational):
  *  - One <audio> singleton unlocked under user gesture (iOS/Android requirement).
- *  - The strip docks at the TOP, under whichever surface's bar is showing
- *    (--mc-topbar-h, published by that surface). It used to sit on the bottom
- *    edge, which is exactly where the composer and the keyboard are — playing
- *    a song pushed the input up and got in the way of typing.
- *  - Mini strip height is measured and published as --mc-mini-player-h so the
- *    surfaces can pad their content down out from under it.
+ *  - Where the strip docks depends on what is at the bottom of the surface:
+ *      • chat and games — at the TOP, under whichever bars the surface is
+ *        showing (--mc-topbar-h, published by that surface), the way Telegram
+ *        pins its audio bar under the chat header. The bottom edge there is
+ *        the composer and the keyboard: a player on it pushed the input up
+ *        and got in the way of typing.
+ *      • the Music section — along the BOTTOM, like every music app. There is
+ *        no composer to collide with, and it leaves the header and the top of
+ *        the page (hero, tabs, search field) alone.
+ *    Either way it takes the width of the pane it sits in, not the window's.
+ *  - The strip's height is measured and published so surfaces can pad their
+ *    content out from under it: --mc-mini-player-h while it is docked at the
+ *    top, --mc-mini-player-b while it is docked at the bottom. Only one of
+ *    the two is ever set.
+ *  - It does not move while you scroll. It used to slide away on scroll-down
+ *    in a chat; a control that comes and goes under the pointer is harder to
+ *    hit than one row of height is worth, and a pinned bar is what people
+ *    already know from Telegram.
  *  - Voice notes use the same engine but never open this chrome.
  *  - Background lock-screen controls need Media Session (desktop/Android) or an
  *    installed PWA on iOS — Safari tabs often pause when the phone locks.
@@ -98,50 +110,21 @@ export function MusicPlayerBridge() {
    */
   const inMusicSection = useMusicSectionActive();
 
-  /**
-   * The bar hides on scroll-down and returns on scroll-up.
-   *
-   * On a phone the strip sits under the header, which is exactly where a
-   * conversation's first unread line appears; keeping 56 px of player pinned
-   * there permanently costs a message per screen for the whole time you are
-   * reading. It comes back the moment you scroll the other way, and any
-   * interaction with it (pointer over, focus inside) keeps it up regardless.
-   */
-  const [scrollingAway, setScrollingAway] = useState(false);
-  useEffect(() => {
-    if (!showMini) return;
-    let last = 0;
-    let source: HTMLElement | null = null;
-    let raf = 0;
-    const onScroll = (event: Event) => {
-      const target = event.target;
-      if (!(target instanceof HTMLElement) || !target.matches("[data-thread-scroll]")) return;
-      if (target !== source) { source = target; last = target.scrollTop; return; }
-      if (raf) return;
-      raf = window.requestAnimationFrame(() => {
-        raf = 0;
-        const y = target.scrollTop;
-        const delta = y - last;
-        if (Math.abs(delta) < 12) return;
-        last = y;
-        setScrollingAway(delta > 0 && y > 72);
-      });
-    };
-    // Element scroll events do not bubble; capture at the document so the
-    // currently mounted thread works even when a conversation is replaced.
-    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      document.removeEventListener("scroll", onScroll, true);
-    };
-  }, [showMini]);
+  /** Bottom bar in the Music section, top bar everywhere else (see above). */
+  const dockBottom = inMusicSection;
 
-  // Measure the real strip (wraps on narrow phones) and publish CSS clearance.
+  // Measure the real strip (wraps on narrow phones) and publish CSS clearance
+  // on the edge it is docked to — and clear the other edge's, so a surface
+  // never pads for a bar that is on the opposite side.
   useLayoutEffect(() => {
     const root = document.documentElement;
-    if (!showMini) {
+    const clear = () => {
       root.style.removeProperty("--mc-mini-player-h");
+      root.style.removeProperty("--mc-mini-player-b");
       delete root.dataset.miniPlayer;
+    };
+    if (!showMini) {
+      clear();
       return;
     }
     const el = stripRef.current;
@@ -149,8 +132,9 @@ export function MusicPlayerBridge() {
 
     const publish = () => {
       const h = Math.ceil(el.getBoundingClientRect().height);
-      root.style.setProperty("--mc-mini-player-h", `${h}px`);
-      root.dataset.miniPlayer = "1";
+      root.style.setProperty(dockBottom ? "--mc-mini-player-b" : "--mc-mini-player-h", `${h}px`);
+      root.style.removeProperty(dockBottom ? "--mc-mini-player-h" : "--mc-mini-player-b");
+      root.dataset.miniPlayer = dockBottom ? "bottom" : "top";
     };
     publish();
 
@@ -165,10 +149,9 @@ export function MusicPlayerBridge() {
       ro?.disconnect();
       window.removeEventListener("resize", publish);
       window.removeEventListener("orientationchange", publish);
-      root.style.removeProperty("--mc-mini-player-h");
-      delete root.dataset.miniPlayer;
+      clear();
     };
-  }, [showMini, chromeTrack?.trackId, state.canResume]);
+  }, [showMini, dockBottom, chromeTrack?.trackId, state.canResume]);
 
   const openFull = useCallback(() => setWantFull(true), []);
   const closeFull = useCallback(() => setWantFull(false), []);
@@ -224,33 +207,60 @@ export function MusicPlayerBridge() {
     <>
       {showMini ? (
         <div
-          data-mini-player-dock=""
-          onPointerEnter={() => setScrollingAway(false)}
-          onFocusCapture={() => setScrollingAway(false)}
-          className={`pointer-events-none fixed inset-x-0 top-0 z-40 flex justify-center transition-transform duration-200 ${
-            scrollingAway ? "-translate-y-[140%]" : "translate-y-0"
-          }`}
+          data-mini-player-dock={dockBottom ? "bottom" : "top"}
+          className={`pointer-events-none fixed inset-x-0 z-40 ${dockBottom ? "bottom-0" : "top-0"}`}
           style={{
-            // Clear the surface's own top bar, then the notch above it.
-            paddingTop: "var(--mc-topbar-h, calc(64px + env(safe-area-inset-top, 0px)))",
+            // Top dock: clear the surface's own bars, then the notch above
+            // them. The bottom dock needs no offset — it sits on the edge.
+            paddingTop: dockBottom
+              ? undefined
+              : "var(--mc-topbar-h, calc(64px + env(safe-area-inset-top, 0px)))",
+            /*
+             * …and take the surface's own width, not the window's. The strip
+             * used to be centred on the viewport, so with the chat list on one
+             * side (and the member list on the other) it sat off-centre over
+             * the conversation, lined up with nothing. Without a published
+             * pane these fall back to the full width `inset-x-0` gives.
+             */
+            left: "var(--mc-topbar-x, 0px)",
+            right: "auto",
+            width: "var(--mc-topbar-w, 100%)",
           }}
         >
           {/*
-            max-w-3xl on phones is full width; on tablets/desktop the strip stays
-            readable without spanning an ultrawide monitor. stripRef measures
-            the bar itself, not this offset wrapper — otherwise the published
-            clearance would include the header it is sitting below.
+            A full-width band, with the player centred inside it.
+
+            The player used to be a bare max-w-3xl strip floating over the
+            surface: whatever scrolled past (album art, messages) showed on
+            both sides of it, which read as the player sitting ON the content.
+            The band makes it a real row of the surface — content passes under
+            an opaque bar, edge to edge — while the controls stay a readable
+            width on an ultrawide monitor instead of stretching across it.
+
+            stripRef measures the band, not the offset wrapper — otherwise the
+            published clearance would include the header it is sitting below.
+            On the bottom edge the band also covers the home-indicator inset,
+            so nothing scrolls through the gap under the controls.
           */}
           <div
             ref={stripRef}
-            className="pointer-events-auto w-full max-w-3xl md:max-w-2xl lg:max-w-3xl"
+            data-mini-player-band=""
+            className={`${inMusicSection ? "music-root " : ""}pointer-events-auto w-full border-line/60 bg-panel ${
+              dockBottom ? "border-t" : "border-b"
+            }`}
+            style={dockBottom ? { paddingBottom: "env(safe-area-inset-bottom, 0px)" } : undefined}
           >
-            <MiniPlayerBar
-              inMusicSection={inMusicSection}
-              onOpenFull={openFull}
-              onShare={chromeTrack ? openShare : undefined}
-              onOpenQueue={chromeTrack ? () => setQueueOpen(true) : undefined}
-            />
+            {/* The bar draws its own top hairline for when it stood alone; inside
+                the band that line would stop short of both edges. */}
+            <div className="mx-auto w-full max-w-3xl md:max-w-2xl lg:max-w-3xl [&>*]:border-t-0">
+              <MiniPlayerBar
+                inMusicSection={inMusicSection}
+                menuOpens={dockBottom ? "up" : "down"}
+                onOpenFull={openFull}
+                onShare={chromeTrack ? openShare : undefined}
+                onOpenQueue={chromeTrack ? () => setQueueOpen(true) : undefined}
+              />
+            </div>
           </div>
         </div>
       ) : null}

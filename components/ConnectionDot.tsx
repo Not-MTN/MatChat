@@ -59,7 +59,7 @@ export function ConnectionDot() {
       aria-live="polite"
       // Bottom-start: clear of the mini player (which owns the end side of the
       // bottom edge) and of the composer's send button.
-      className="pointer-events-none fixed bottom-3 start-3 z-[90] flex items-center gap-2 rounded-full border border-line bg-pop px-2.5 py-1 text-[11px] font-medium text-mist shadow-pop"
+      className="pointer-events-none fixed bottom-3 start-3 z-[90] mb-[var(--mc-mini-player-b,0px)] flex items-center gap-2 rounded-full border border-line bg-pop px-2.5 py-1 text-[11px] font-medium text-mist shadow-pop"
     >
       <span
         aria-hidden="true"

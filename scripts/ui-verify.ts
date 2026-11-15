@@ -8501,14 +8501,54 @@ async function main() {
     check(bridge.includes("matchat:open-chat"), "share-to-one-chat can open that chat");
 
     /*
-     * The strip docks at the TOP. It used to sit on the bottom edge, which is
-     * precisely where the composer and the keyboard are: playing a song pushed
-     * the input up out of the thumb's reach and sat in the way while typing.
+     * Wherever there is a composer, the strip docks at the TOP. It used to sit
+     * on the bottom edge, which is precisely where the composer and the
+     * keyboard are: playing a song pushed the input up out of the thumb's
+     * reach and sat in the way while typing.
+     *
+     * The Music section is the one exception, and only because it has no
+     * composer: there the player is a bar along the bottom, as in any music
+     * app. So the bottom edge is allowed for exactly one reason — being in the
+     * Music section — and never as a fixed class.
      */
     check(
-      bridge.includes("fixed inset-x-0 top-0") && !bridge.includes("fixed inset-x-0 bottom-0"),
-      "the mini player docks to the top of the screen, not the bottom edge"
+      bridge.includes("const dockBottom = inMusicSection;") &&
+        bridge.includes('${dockBottom ? "bottom-0" : "top-0"}') &&
+        !bridge.includes("fixed inset-x-0 bottom-0") &&
+        !/fixed inset-x-0 z-40 bottom-0/.test(bridge),
+      "the mini player docks to the top of the screen everywhere except the Music section"
     );
+    check(
+      bridge.includes('dockBottom ? "--mc-mini-player-b" : "--mc-mini-player-h"') &&
+        bridge.includes('removeProperty(dockBottom ? "--mc-mini-player-h" : "--mc-mini-player-b")'),
+      "…and publishes its height for the edge it is on, clearing the other — a chat never pads for a bottom bar"
+    );
+    check(
+      bridge.includes('paddingBottom: "env(safe-area-inset-bottom, 0px)"'),
+      "…the bottom bar covers the home-indicator inset instead of floating above it"
+    );
+    {
+      const section = read("components/music/music-section.ts");
+      check(
+        section.includes("var(--mc-mini-player-b, 0px)") &&
+          ["MusicSurface.tsx", "AlbumSheet.tsx", "PlaylistSheet.tsx"].every(
+            (f) =>
+              read(`components/music/${f}`).includes("paddingBottom: MUSIC_PAGE_PAD_BOTTOM") &&
+              !read(`components/music/${f}`).includes('paddingBottom: "6rem"')
+          ),
+        "every Music page ends with room for the bottom bar, so the last row scrolls clear of it"
+      );
+      const miniBar = read("components/music/MiniPlayerBar.tsx");
+      check(
+        bridge.includes('menuOpens={dockBottom ? "up" : "down"}') &&
+          miniBar.includes('menuOpens === "up" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"'),
+        "the ⋯ menu unfolds upwards from the bottom bar rather than off the screen"
+      );
+      check(
+        read("components/music/ListeningBridge.tsx").includes("mb-[var(--mc-mini-player-b,0px)]"),
+        "the listening-party chip moves up out of the bottom bar's way"
+      );
+    }
     check(
       bridge.includes("--mc-topbar-h") && bridge.includes("env(safe-area-inset-top"),
       "…under whichever surface's bar is showing, and under the notch above it"
@@ -8536,8 +8576,27 @@ async function main() {
       "each surface publishes its own bar height for the chrome to clear"
     );
     check(
-      read("components/chat/ChatHeader.tsx").includes("useTopbarHeight"),
-      "…the chat header among them"
+      // Not the chat header any more. The header is only the first of the bars
+      // above a thread — topics, the pinned strip and in-chat search stack
+      // under it — so a player that cleared the header alone sat on top of
+      // them. The thread itself says where it starts, and how wide it is.
+      /useTopbarHeight\("top"\)/.test(win) && win.includes("ref={attachScroller}"),
+      "…a chat publishes the top edge of its thread, so the player clears every bar above it"
+    );
+    check(
+      !read("components/chat/ChatHeader.tsx").includes("useTopbarHeight"),
+      "…and the chat header no longer publishes a height that ignores the bars under it"
+    );
+    check(
+      read("components/use-topbar-height.ts").includes("--mc-topbar-x") &&
+        read("components/use-topbar-height.ts").includes("--mc-topbar-w") &&
+        bridge.includes("--mc-topbar-x") &&
+        bridge.includes("--mc-topbar-w"),
+      "the pane's left edge and width are published too — the player lines up with the pane, not the window"
+    );
+    check(
+      bridge.includes('data-mini-player-band=""'),
+      "the player sits in a full-width band of its own, so nothing shows through beside it"
     );
     check(
       read("components/music/MusicSurface.tsx").includes("useTopbarHeight"),
@@ -18200,17 +18259,63 @@ async function main() {
     setKaraokeMode(false);
     setShaderTheme("aurora");
 
-    // 4. ChatCollabBar renders Checklists, Whiteboard, Brackets & Party Arcade launchers
+    // 4. The collab tools are one header menu now, not a permanent pill row.
+    //    ChatCollabBar keeps the dialogs and opens them when the menu asks.
+    const { ChatToolsMenu, chatHasTools } = await import("../components/chat/ChatToolsMenu");
+    const toolsChat = { id: "chat-v3-1", type: "group", name: "Crew" } as never;
     const collabView = await render(
-      wrap(el(ChatCollabBar, { chatId: "chat-v3-1", currentUserId: "u1" }))
+      wrap(
+        el(
+          React.Fragment,
+          null,
+          el(ChatToolsMenu, { chat: toolsChat }),
+          el(ChatCollabBar, { chatId: "chat-v3-1", currentUserId: "u1" })
+        )
+      )
     );
-    const collabText = collabView.host.textContent ?? "";
     check(
-      collabText.includes("Checklists") &&
-        collabText.includes("Whiteboard") &&
-        collabText.includes("Brackets") &&
-        collabText.includes("Party Arcade"),
-      "ChatCollabBar renders Checklists, Whiteboard, Brackets, and Party Arcade pills"
+      !(collabView.host.textContent ?? "").includes("Whiteboard"),
+      "ChatCollabBar no longer puts a row of tool pills between the header and the messages"
+    );
+    const toolsBtn = collabView.host.querySelector<HTMLButtonElement>("[data-chat-tools-button]");
+    check(
+      !!toolsBtn && toolsBtn.getAttribute("aria-haspopup") === "menu",
+      "the chat header carries one Chat tools button instead"
+    );
+    await act(async () => {
+      toolsBtn?.click();
+      await flush();
+    });
+    const toolsMenu = dom.window.document.querySelector("[data-chat-tools-menu]");
+    const toolsText = toolsMenu?.textContent ?? "";
+    check(
+      toolsText.includes("Checklists") &&
+        toolsText.includes("Whiteboard") &&
+        toolsText.includes("Brackets") &&
+        toolsText.includes("Party Arcade"),
+      "…whose menu lists Checklists, Whiteboard, Brackets and Party Arcade"
+    );
+    check(
+      toolsText.includes("Events") && !toolsText.includes("1v1 Games"),
+      "…plus Events in a group, and no 1v1 entry outside a direct chat"
+    );
+    await act(async () => {
+      toolsMenu?.querySelector<HTMLButtonElement>('[data-chat-tool="whiteboard"]')?.click();
+      await flush();
+    });
+    check(
+      !dom.window.document.querySelector("[data-chat-tools-menu]"),
+      "choosing a tool closes the menu"
+    );
+    check(
+      (dom.window.document.body.textContent ?? "").includes("Whiteboard"),
+      "…and opens that tool's dialog, which ChatCollabBar still owns"
+    );
+    check(
+      !chatHasTools({ id: "s", type: "secret" } as never) &&
+        !chatHasTools({ id: "c", type: "channel" } as never) &&
+        chatHasTools({ id: "d", type: "direct" } as never),
+      "secret chats and channels get no tools button, as they had no tool bars"
     );
     await act(async () => collabView.root.unmount());
     collabView.host.remove();
@@ -18435,7 +18540,7 @@ async function main() {
     await act(async () => inkView.root.unmount());
     inkView.host.remove();
 
-    // 4. Direct ChatCollabBar renders 1v1 Games pill dispatching matchat:open-start-game
+    // 4. In a direct chat the Chat tools menu offers 1v1 Games, dispatching matchat:open-start-game
     const origFetch = g.fetch;
     g.fetch = (async () =>
       new Response(JSON.stringify({ checklists: [], board: { strokes: [] }, brackets: [], rooms: [] }), {
@@ -18447,11 +18552,29 @@ async function main() {
       openedStartGame = true;
     };
     dom.window.addEventListener("matchat:open-start-game", onOpenStartGame);
+    const { ChatToolsMenu: DirectToolsMenu } = await import("../components/chat/ChatToolsMenu");
     const collab = await render(
-      wrap(el(ChatCollabBar, { chatId: "dm-call-1", currentUserId: "u-me", isDirect: true }))
+      wrap(
+        el(
+          React.Fragment,
+          null,
+          el(DirectToolsMenu, { chat: { id: "dm-call-1", type: "direct", name: null } as never }),
+          el(ChatCollabBar, { chatId: "dm-call-1", currentUserId: "u-me" })
+        )
+      )
     );
-    const duelBtn = [...collab.host.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("1v1 Games")
+    await act(async () => {
+      collab.host.querySelector<HTMLButtonElement>("[data-chat-tools-button]")?.click();
+      await flush();
+    });
+    const duelBtn = dom.window.document.querySelector<HTMLButtonElement>('[data-chat-tool="duel"]');
+    check(
+      !!duelBtn && (duelBtn.textContent ?? "").includes("1v1 Games"),
+      "a direct chat's tools menu offers 1v1 Games"
+    );
+    check(
+      !dom.window.document.querySelector('[data-chat-tool="events"]'),
+      "…and none of the group-only entries"
     );
     await act(async () => {
       duelBtn?.click();
@@ -18459,7 +18582,7 @@ async function main() {
     });
     check(
       openedStartGame,
-      "Direct ChatCollabBar 1v1 Games pill opens StartGameModal in-place"
+      "…and choosing it opens StartGameModal in-place"
     );
     dom.window.removeEventListener("matchat:open-start-game", onOpenStartGame);
     await act(async () => collab.root.unmount());
@@ -19287,13 +19410,26 @@ async function main() {
     check(route.includes('req.headers.get("x-matchat-expected-user")') && route.includes("expectedUser !== user.id"), "server refuses replay under a different signed-in account");
   }
 
-  section("63zz. Mini player follows the actual thread scroller");
+  section("63zz. Mini player stays put while a thread scrolls");
   {
+    // It used to slide away on scroll-down and return on scroll-up. It is
+    // pinned now, the way Telegram pins its audio bar under the chat header:
+    // a control that comes and goes under the pointer is harder to hit than
+    // one row of height is worth.
     const bridge = readFileSync(join(process.cwd(), "components/music/MusicPlayerBridge.tsx"), "utf8");
     const thread = readFileSync(join(process.cwd(), "components/chat/ChatWindow.tsx"), "utf8");
-    check(thread.includes('data-thread-scroll=""') && bridge.includes('target.matches("[data-thread-scroll]")'), "the dock listens specifically to the chat thread scroller");
-    check(bridge.includes('document.addEventListener("scroll", onScroll, { capture: true') && bridge.includes("target.scrollTop"), "non-bubbling thread scroll is captured and measured on the scroll container");
-    check(bridge.includes("onFocusCapture={() => setScrollingAway(false)}") && bridge.includes("onPointerEnter={() => setScrollingAway(false)}"), "interacting with the dock restores it");
+    check(
+      !bridge.includes("setScrollingAway") && !bridge.includes('addEventListener("scroll"'),
+      "the dock no longer listens to scrolling, so it never moves out from under the pointer"
+    );
+    check(
+      !/translate-y-\[/.test(bridge),
+      "…and has no off-screen position to slide to"
+    );
+    check(
+      thread.includes('data-thread-scroll=""') && thread.includes("pt-[calc(0.75rem+var(--mc-mini-player-h,0px))]"),
+      "the thread still pads its top by the bar's height, so a pinned bar hides no message"
+    );
   }
 
   section("63zn. Media album touch navigation");
@@ -19491,6 +19627,134 @@ async function main() {
     check(extra.includes('data-mood-mixes=""') && extra.includes('playMusicBatch(mix.tracks'), "tagged moods become playable mix cards");
     check(extra.includes("aria-pressed={filter === f.id}"), "the active mood filter is exposed to assistive technology");
     check(surface.includes('title={translateStaticLabel("Made for you")}') && surface.includes("<MixCard"), "recommendations render as cards on a shelf");
+  }
+
+  section("63ze. Music home & library: one shelf, one card, one menu");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(join(root, rel), "utf8");
+    const surface = read("components/music/MusicSurface.tsx");
+    const extra = read("components/music/MusicDiscoveryExtras.tsx");
+    const hscroll = read("components/music/HScroll.tsx");
+    const css = read("app/globals.css");
+
+    // Scrollbars. An unlayered `*` rule beats every Tailwind utility, which is
+    // why `[scrollbar-width:none]` never took and each strip wore a bar.
+    const layered = /@layer base\s*\{\s*\*\s*\{\s*scrollbar-width:\s*thin;/.test(css);
+    check(layered, "the default scrollbar rule is a base-layer default, so a utility can switch it off");
+    check(
+      !/^\*\s*\{\s*scrollbar-width/m.test(css),
+      "…and no unlayered `*` scrollbar rule is left to override the utilities"
+    );
+    check(
+      hscroll.includes("[scrollbar-width:none]") && hscroll.includes("[&::-webkit-scrollbar]:hidden"),
+      "a shelf strip shows no scrollbar"
+    );
+    check(
+      hscroll.includes('data-hscroll-arrow={side}') &&
+        hscroll.includes("group-hover/hscroll:opacity-100") &&
+        hscroll.includes("[@media(hover:hover)]:flex"),
+      "…it gets arrow buttons on hover instead, on devices that can hover"
+    );
+    check(
+      /edges\.start \?/.test(hscroll) && /edges\.end \?/.test(hscroll),
+      "…and only at an edge that still has cards beyond it"
+    );
+    for (const file of ["MusicSurface.tsx", "MusicDiscoveryExtras.tsx", "ArtistSheet.tsx"]) {
+      const src = read(`components/music/${file}`);
+      const bare = src
+        .split("\n")
+        .filter((line) => line.includes("overflow-x-auto") && !line.includes("[scrollbar-width:none]"));
+      check(bare.length === 0, `${file} has no hand-rolled horizontal strip left — ${bare.length}`);
+    }
+
+    // One card, two sizes.
+    check(
+      hscroll.includes("export const SHELF_TILE_W =") && hscroll.includes("export const SHELF_TILE_W_LG ="),
+      "shelf tiles come in exactly two shared widths"
+    );
+    check(
+      /function MixCard\([\s\S]{0,260}<CardTile \{\.\.\.props\} size="lg" \/>/.test(surface),
+      "a recommendation is the same card as every other tile, in the larger size"
+    );
+    check(
+      !surface.includes("aspect-[16/10]"),
+      "…the letterboxed mix card with text over the artwork is gone"
+    );
+    check(
+      extra.includes("${SHELF_TILE_W} shrink-0") && !/w-44 shrink-0 flex-col|w-36 shrink-0 overflow-hidden/.test(extra),
+      "mood and vibe tiles use the shared width, not their own"
+    );
+
+    // Share waits for hover.
+    check(
+      /data-vibe-share=""[\s\S]{0,260}opacity-0[^"]*group-hover:opacity-100/.test(extra) &&
+        extra.includes("focus-visible:opacity-100") &&
+        extra.includes("[@media(hover:none)]:opacity-100"),
+      "Share on a vibe tile appears on hover or focus, and stays visible where there is no hover"
+    );
+
+    // No album twice on one row.
+    const { oneFromEachAlbum } = await import("../lib/music/shelf");
+    const tr = (id: string, album: string) =>
+      ({ provider: "matchat", trackId: id, title: id, artist: "A", album }) as never;
+    const row = [
+      tr("1", "Currents"), tr("2", "Currents"), tr("3", "Blonde"), tr("4", "Currents"),
+      tr("5", "Igor"), tr("6", "DAMN."), tr("7", "Blonde"), tr("8", "SOS"), tr("9", "Ctrl"),
+    ];
+    const shownRow = oneFromEachAlbum(row, (t: never) => t) as Array<{ trackId: string }>;
+    check(
+      shownRow.map((t) => t.trackId).join(",") === "1,3,5,6,8,9",
+      `a shelf shows the first song from each album, in order — ${shownRow.map((t) => t.trackId).join(",")}`
+    );
+    const shortRow = oneFromEachAlbum(row.slice(0, 4), (t: never) => t) as Array<{ trackId: string }>;
+    check(
+      shortRow.map((t) => t.trackId).join(",") === "1,3,2,4",
+      "…but a short row keeps its songs rather than shrinking to two cards"
+    );
+    check(
+      surface.includes("oneFromEachAlbum(recent,") &&
+        surface.includes("oneFromEachAlbum(recItems,") &&
+        surface.includes("queue={recent}") &&
+        extra.includes("oneFromEachAlbum(filtered,"),
+      "Jump back in, Made for you and Vibe & tempo all use it — and still queue every song"
+    );
+
+    // Header: one menu.
+    const menu = read("components/music/MusicActionsMenu.tsx");
+    check(
+      surface.includes("<MusicActionsMenu") &&
+        !surface.includes("data-crate-dig-button") &&
+        !surface.includes("data-music-blend-button"),
+      "the Music header ends in one menu, not six pills"
+    );
+    check(
+      ["hooks", "blend", "insights", "eq", "team", "manage"].every((k) => menu.includes(`key: "${k}"`)),
+      "…and every one of the six is still in it"
+    );
+    check(
+      surface.includes("onTeam={maySeeStaff ?") && surface.includes("onManage={isAdmin ?"),
+      "…the staff entries only for people who could see those buttons before"
+    );
+
+    // Quick cards.
+    check(
+      surface.includes('data-quick-card=""') && !surface.includes("h-14 w-14 overflow-hidden rounded-lg"),
+      "Liked Songs and Recently played are single-row cards"
+    );
+
+    // Library.
+    check(
+      surface.includes("sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))]") &&
+        !surface.includes("grid grid-cols-2 gap-2 sm:grid-cols-3"),
+      "album columns come from the space available, so covers stay cover-sized on a wide screen"
+    );
+    check(
+      /const PAGE_W = "mx-auto w-full max-w-\[\d+px\]"/.test(surface) &&
+        (surface.match(/\{PAGE_W\}|\$\{PAGE_W\}/g) ?? []).length >= 2,
+      "the home and library pages stop growing past a maximum width"
+    );
   }
 
   section("63zc. Listening party room");
@@ -20821,6 +21085,362 @@ async function main() {
       "…and says so, so a reader does not wonder where the names went");
     await act(async () => { anonymous.root.unmount(); });
     g.fetch = realFetch;
+  }
+
+  section("63zf. Profile: no raw codes, no repeated cards, nothing off-screen");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (f: string) => fs.readFileSync(join(root, f), "utf8");
+    const editor = read("components/profile/EditProfileModal.tsx");
+    const popout = read("components/profile/DiscordProfilePopout.tsx");
+    const full = read("components/profile/ContactProfileModal.tsx");
+    const sidebar = read("components/groups/GroupMemberSidebar.tsx");
+
+    check(!/placeholder=":[a-z_]+:"/.test(editor) && (editor.match(/<EmojiTokenField/g) ?? []).length === 2,
+      "the profile editor never shows a raw :code: as a placeholder; both emoji fields preview what they hold");
+    check(editor.includes('data-profile-save={hasChanges ? "dirty" : "clean"}') && !editor.includes("No changes to save"),
+      "with nothing to save, the save button is not dressed as a call to action");
+    check(popout.includes("<DiscordActivityList") && full.includes("<DiscordActivityList") &&
+      !popout.includes("<DiscordActivityCard") && !full.includes("<DiscordActivityCard"),
+      "both profile views list activities through the grouped list");
+    check(popout.includes("setCardHeight(") && popout.includes("vh - height - 16") && !popout.includes("vh - CARD_H - 16"),
+      "the profile card is placed by its measured height, not a fixed guess");
+    check(!sidebar.includes("Per-Group Profile Override") && sidebar.includes('t("My card in this group")'),
+      "the per-group card window is titled in plain words");
+
+    const { DiscordActivityList } = await import("../components/profile/DiscordProfilePrimitives");
+    const { EmojiTokenField } = await import("../components/profile/EmojiTokenField");
+    const game = (title: string, gameId: string) => ({
+      type: "playing" as const, title, subtitle: "In Match", gameId, startedAt: new Date().toISOString(),
+    });
+    const two = await render(el(DiscordActivityList, {
+      activities: [game("Hokm", "g1"), game("Backgammon", "g2")] as never,
+      onOpenGame: () => {},
+    }));
+    check(two.host.querySelectorAll("[data-discord-activity]").length === 1 &&
+      two.host.querySelectorAll("[data-discord-game-row]").length === 2,
+      "two matches are one card with two rows, not the same card twice");
+    const twoText = two.host.textContent ?? "";
+    check(twoText.includes("Hokm") && twoText.includes("Backgammon") && two.host.querySelectorAll("button").length === 2,
+      "…and each match keeps its name and its own View button");
+    await act(async () => { two.root.unmount(); });
+
+    const one = await render(el(DiscordActivityList, { activities: [game("Chess", "g3")] as never }));
+    check(one.host.querySelectorAll('[data-discord-activity="game"]').length === 1,
+      "a single match still renders as the original game card");
+    await act(async () => { one.root.unmount(); });
+
+    const field = await render(el(EmojiTokenField, { value: ":nitro_boost:", onChange: () => {}, maxLength: 40, ariaLabel: "Emoji status" }));
+    check(field.host.querySelector('[data-emoji-token-preview="custom"]') !== null,
+      "a known custom-emoji code is previewed as the emoji next to the field");
+    await act(async () => { field.root.unmount(); });
+    const bad = await render(el(EmojiTokenField, { value: ":not_a_real_one:", onChange: () => {}, maxLength: 40, ariaLabel: "Emoji status" }));
+    check((bad.host.textContent ?? "").includes("No emoji with this code") &&
+      bad.host.querySelector("input")?.getAttribute("aria-invalid") === "true",
+      "…and a code that matches nothing says so instead of being saved silently");
+    await act(async () => { bad.root.unmount(); });
+  }
+
+  section("63zg. Profile look pack: frames, fonts, effects, shapes, tagline");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (f: string) => fs.readFileSync(join(root, f), "utf8");
+    const lib = await import("../lib/discord-profile");
+    const css = read("app/globals.css");
+
+    // Everything the editor can offer has to be something the server accepts
+    // and something the card knows how to draw.
+    check(lib.BANNER_PATTERNS.length === lib.BANNER_PATTERN_IDS.length &&
+      lib.BANNER_PATTERN_IDS.every((id) => id === "none" || lib.computeBannerPatternOverlay(id)?.backgroundImage),
+      "every banner pattern has a label and an overlay", String(lib.BANNER_PATTERNS.length));
+    check(lib.BANNER_PATTERNS.length >= 12 && lib.BANNER_GRADIENT_PRESETS.length >= 14,
+      "the banner offers at least twelve patterns and fourteen gradients");
+    check(new Set(lib.BANNER_GRADIENT_PRESETS.map((g) => g.id)).size === lib.BANNER_GRADIENT_PRESETS.length &&
+      lib.BANNER_GRADIENT_PRESETS.every((g) => g.id.length <= 60),
+      "banner gradient ids are unique and fit the stored field");
+    check(lib.NAME_FONTS.length >= 14 && lib.NAME_FONTS.every((f) => lib.NAME_FONT_IDS.includes(f.id) && f.family),
+      "every name typeface on offer is a valid id with a family");
+    const shipped = ["Roboto Slab", "Playfair Display", "Bebas Neue", "Permanent Marker", "Bangers", "Pixelify Sans", "Orbitron", "Caveat"];
+    const slug = (n: string) => n.toLowerCase().replace(/ /g, "-");
+    check(shipped.every((n) => css.includes(`@fontsource/${slug(n)}/`) &&
+      Object.values(lib.NAME_FONT_FAMILIES).some((fam) => fam.startsWith(`'${n}'`))),
+      "each new typeface is bundled with the app, not left to whatever the device has");
+    check(shipped.every((n) => fs.existsSync(join(root, "node_modules/@fontsource", slug(n), "package.json"))),
+      "…and its package is installed");
+    check(lib.NAME_GRADIENT_PRESETS.length >= 10 && lib.NAME_GRADIENT_PRESETS.every((g) => g.css.length <= 200),
+      "name colour presets fit the 200-character field they are stored in");
+    check(lib.NAME_EFFECT_OPTIONS.every((fx) => lib.NAME_EFFECTS.includes(fx.id)) && lib.NAME_EFFECT_OPTIONS.length >= 6,
+      "every name effect on offer is a valid id");
+    check(lib.AVATAR_SHAPES.length === lib.AVATAR_SHAPE_IDS.length && lib.AVATAR_SHAPES.length >= 10 &&
+      lib.AVATAR_SHAPE_IDS.every((id) => !!lib.computeAvatarShapeStyle(id).borderRadius),
+      "every avatar shape has a label and an outline");
+    check(lib.avatarCutoutRadius("circle") === "9999px" && lib.avatarCutoutRadius("shield") === "18px" &&
+      lib.avatarCutoutRadius("blob") === lib.computeAvatarShapeStyle("blob").borderRadius,
+      "the patch behind the avatar follows the shape (or a rounded square for clipped ones)");
+
+    // Schema
+    const ok = lib.profileStyleSchema.safeParse({
+      cardFrame: "holo", cardFrameWidth: "bold", tagline: "Night-shift coder", nameEffect: "neon",
+      nameFont: "poster", avatarShape: "flower", bannerPattern: "confetti", bannerGradientPreset: "aurora-veil",
+    });
+    check(ok.success, "a style using the whole look pack validates");
+    check(!lib.profileStyleSchema.safeParse({ tagline: "x".repeat(lib.PROFILE_TAGLINE_MAX + 1) }).success &&
+      !lib.profileStyleSchema.safeParse({ cardFrame: "barbed-wire" }).success,
+      "an over-long tagline or an unknown frame is refused");
+    check(lib.profileStyleSchema.safeParse({ nameGlow: true, nameFont: "script", avatarShape: "hexagon", cardGlow: true }).success &&
+      lib.resolveNameEffect({ nameGlow: true }) === "glow" && lib.resolveNameEffect({ nameGlow: true, nameEffect: "pop" }) === "pop",
+      "styles saved before the pack still validate, and the old glow switch still means glow");
+
+    // Frames
+    check(lib.computeCardFrame({ frame: "none", accent: "#5865f2", second: "#ffffff" }) === null &&
+      lib.CARD_FRAME_IDS.filter((id) => id !== "none").every((id) => {
+        const f = lib.computeCardFrame({ frame: id, accent: "#5865f2", second: "#ffffff" });
+        return !!f && f.inset > 0 && f.style.padding === `${f.inset}px`;
+      }),
+      "every frame paints the wrapper's padding and reports how far the card is inset");
+    const thin = lib.computeCardFrame({ frame: "gold", width: "thin", accent: "#5865f2", second: "#fff" });
+    const bold = lib.computeCardFrame({ frame: "gold", width: "bold", accent: "#5865f2", second: "#fff" });
+    check(!!thin && !!bold && bold.inset > thin.inset, "thickness changes the frame");
+    const framed = lib.computeDiscordThemeStyles({ seed: "u", style: { cardFrame: "solid", cardFrameWidth: "bold" } });
+    const plain = lib.computeDiscordThemeStyles({ seed: "u", style: {} });
+    check(plain.frame === null && !!framed.frame &&
+      parseInt(String(framed.cardSurfaceStyle.borderRadius), 10) === parseInt(framed.outerRadius, 10) - framed.frame.inset,
+      "the card inside a frame is rounder by exactly the frame's thickness less",
+      `${framed.cardSurfaceStyle.borderRadius} / ${framed.outerRadius}`);
+    check(lib.computeCardFrame({ frame: "holo", accent: "#5865f2", second: "#fff" })?.className === "mc-card-frame-holo" &&
+      css.includes(".mc-card-frame-holo {") && /\.mc-card-frame-holo,\s*\n\s*\.mc-deco-spin/.test(css),
+      "the moving frame has its animation, and reduced motion stops it");
+
+    // Name effects
+    const still = lib.computeDisplayNameStyle({ nameEffect: "shimmer", nameGradient: lib.NAME_GRADIENT_PRESETS[0].css });
+    const moving = lib.computeDisplayNameStyle({ nameEffect: "shimmer", nameGradient: lib.NAME_GRADIENT_PRESETS[0].css }, undefined, { animated: true });
+    check(!still.animation && String(moving.animation ?? "").includes("mcNameShimmer") &&
+      css.includes("@keyframes mcNameShimmer") && css.includes('[style*="mcNameShimmer"]'),
+      "a moving name effect animates on the card only — a list of names stays still");
+    const gold = lib.NAME_GRADIENT_PRESETS.find((g) => g.id === "gold")!;
+    const glowOnGold = lib.computeDisplayNameStyle({ nameEffect: "glow", nameGradient: gold.css });
+    check(String(glowOnGold.filter ?? "").toLowerCase().includes("#fde047") && !glowOnGold.textShadow,
+      "a glow around a gradient name takes the gradient's own colour", String(glowOnGold.filter));
+    const neonSolid = lib.computeDisplayNameStyle({ nameEffect: "neon" });
+    check(!!neonSolid.textShadow && !neonSolid.filter, "on a plain name the effect is a text shadow");
+    const poster = lib.computeDisplayNameStyle({ nameFont: "poster" });
+    check(String(poster.fontFamily).startsWith("'Bebas Neue'") && poster.fontWeight === 400,
+      "a single-weight typeface is not given a synthetic bold");
+
+    // Tagline + wiring
+    const popout = read("components/profile/DiscordProfilePopout.tsx");
+    const full = read("components/profile/ContactProfileModal.tsx");
+    const editor = read("components/profile/EditProfileModal.tsx");
+    check([popout, full, editor].every((src) => src.includes('data-profile-tagline=""') &&
+      src.includes("theme.frame?.style") && src.includes("avatarCutoutRadius(")),
+      "the card, the full profile and the editor preview all draw the tagline, the frame and the shape");
+    check(editor.includes('data-profile-tagline-input=""') && editor.includes("data-card-frames") &&
+      editor.includes("data-name-effects") && editor.includes("data-avatar-shapes"),
+      "the editor offers a tagline, frames, name effects and the shape picker");
+
+    // A decorated, clipped avatar: the decoration sits behind the picture.
+    const { Avatar } = await import("../components/ui/Avatar");
+    const decoId = lib.AVATAR_DECORATION_IDS[0];
+    const av = await render(el(Avatar, { label: "Kenji", size: 64, shape: "shield", decoration: decoId }));
+    const ring = av.host.querySelector("[data-avatar-decoration]");
+    check(!!ring && ring.className.includes("z-0") && !ring.className.includes("z-10") && !ring.className.includes("mc-deco-spin"),
+      "a clipped avatar's decoration is behind the picture and does not spin", ring?.className ?? "none");
+    await act(async () => { av.root.unmount(); });
+  }
+
+  section("63zh. Profile extras: ready-made looks, copying a look, moving banners, achievements");
+  {
+    const fs = await import("node:fs");
+    const root = resolve(__dirname, "..");
+    const read = (f: string) => fs.readFileSync(join(root, f), "utf8");
+    const lib = await import("../lib/discord-profile");
+    const looks = await import("../lib/profile-looks");
+    const ach = await import("../lib/profile-achievements");
+    const css = read("app/globals.css");
+
+    // ── Ready-made looks ───────────────────────────────────────────────────
+    check(looks.STARTER_LOOKS.length >= 8 &&
+      new Set(looks.STARTER_LOOKS.map((l) => l.id)).size === looks.STARTER_LOOKS.length,
+      "there are at least eight ready-made looks, each with its own id", String(looks.STARTER_LOOKS.length));
+    check(looks.STARTER_LOOKS.every((l) => lib.savedLookSchema.safeParse(l).success),
+      "every ready-made look is something the server accepts");
+    check(looks.STARTER_LOOKS.every((l) => !l.bannerGradientPreset ||
+      lib.BANNER_GRADIENT_PRESETS.some((g) => g.id === l.bannerGradientPreset)),
+      "every ready-made look names a banner gradient that exists");
+    const mine = { tagline: "Mine", savedLooks: [], showcase: [] };
+    check(looks.STARTER_LOOKS.every((l) => {
+      const up = looks.lookToProfileUpdate(l, mine);
+      return lib.profileStyleSchema.safeParse(up.profileStyle).success && up.profileStyle.tagline === "Mine";
+    }), "wearing a look keeps the wearer's own tagline and saved slots");
+    check(looks.STARTER_LOOKS.every((l) => l.emojiStatus === undefined && l.status === undefined && l.image === undefined),
+      "a ready-made look says nothing about status, emoji status or pictures");
+
+    // "Surprise me": a seeded generator, so the same 300 looks are checked every run.
+    let seed = 7;
+    const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    let badRandom = 0;
+    for (let i = 0; i < 300; i += 1) {
+      const l = looks.randomLook(rand);
+      if (!lib.savedLookSchema.safeParse(l).success) badRandom += 1;
+      else if (!lib.profileStyleSchema.safeParse(looks.lookToProfileUpdate(l, {}).profileStyle).success) badRandom += 1;
+      else if (!l.cardFrame || l.cardFrame === "none" || l.nameFont === "default") badRandom += 1;
+    }
+    check(badRandom === 0, "300 random looks are all valid, framed, and never the 'default' typeface", String(badRandom));
+
+    // ── Copying someone's look ─────────────────────────────────────────────
+    const theirs = {
+      displayName: "Mira", bannerColor: "#112233", themePrimary: "#1e1b4b", themeAccent: "#818cf8",
+      avatarDecoration: "not-a-real-ring",
+      profileStyle: { tagline: "Hers", cardFrame: "gold" as const, nameFont: "pixel" as const, nameGlow: true,
+        bannerMotion: "drift" as const, voiceIntroUrl: "https://example.com/a.mp3" },
+    };
+    const copied = looks.lookFromProfile(theirs);
+    check(copied.cardFrame === "gold" && copied.nameFont === "pixel" && copied.nameEffect === "glow" &&
+      copied.bannerMotion === "drift" && copied.themeAccent === "#818cf8",
+      "a copied look carries the frame, typeface, effect, banner motion and theme");
+    check(!("tagline" in copied) && !("bannerImage" in copied) && !("status" in copied) && copied.avatarDecoration === null,
+      "…but never the tagline, the pictures or the status, and an unknown decoration is dropped");
+    const worn = looks.lookToProfileUpdate(copied, { tagline: "Mine", voiceIntroLabel: "hi" });
+    check(worn.profileStyle.tagline === "Mine" && worn.profileStyle.voiceIntroLabel === "hi" &&
+      worn.profileStyle.voiceIntroUrl === undefined && worn.profileStyle.cardFrame === "gold",
+      "wearing it changes only the look; what the wearer wrote stays, and nothing personal comes across");
+    check(!looks.hasCopyableLook({ profileStyle: {} }) && !looks.hasCopyableLook({ profileStyle: { tagline: "x" } }) &&
+      looks.hasCopyableLook({ profileStyle: { cardFrame: "solid" } }) && looks.hasCopyableLook({ themeAccent: "#ffffff" }),
+      "'Use this look' is only offered when there is a look to copy");
+    const before = looks.currentLookSnapshot({ bannerColor: "#000000", profileStyle: { cardFrame: "neon", tagline: "t" } });
+    check(before.bannerColor === "#000000" && before.profileStyle.cardFrame === "neon" && before.profileStyle.tagline === "t" &&
+      before.themePrimary === null, "the snapshot taken for Undo is the look exactly as it was");
+    const full = read("components/profile/ContactProfileModal.tsx");
+    const wear = read("components/profile/use-wear-look.ts");
+    check(full.includes('data-use-look=""') && full.includes("canCopyLook") && full.includes("!profile.isSelf"),
+      "the full profile offers 'Use this look' in its menu, never on your own profile");
+    check(wear.includes("currentLookSnapshot(me)") && wear.includes('label: "Undo"'),
+      "copying a look acts at once and offers Undo");
+
+    // ── Entrance effects ───────────────────────────────────────────────────
+    const fxNew = ["snow", "fireflies", "confetti", "bubbles"] as const;
+    check(fxNew.every((id) => lib.PROFILE_EFFECT_IDS.includes(id) && lib.PROFILE_EFFECTS.some((f) => f.id === id)) &&
+      lib.PROFILE_EFFECTS.every((f) => lib.PROFILE_EFFECT_IDS.includes(f.id)),
+      "snow, fireflies, confetti and bubbles are valid effects on offer");
+    const prim = await import("../components/profile/DiscordProfilePrimitives");
+    for (const [id, cls, n] of [["snow", "mc-fx-fall", 10], ["confetti", "mc-fx-fall", 12], ["bubbles", "mc-fx-rise", 8], ["fireflies", "mc-fx-twinkle", 8]] as const) {
+      const r = await render(el(prim.ProfileEntranceEffect, { effect: id }));
+      const box = r.host.querySelector(`[data-profile-effect="${id}"]`);
+      const parts = box ? [...box.querySelectorAll("span")] : [];
+      check(parts.length === n && parts.every((p) => p.className.includes(cls) && (p as HTMLElement).style.opacity === "0"),
+        `${id}: ${n} particles that stay unseen until they play`, `${parts.length}`);
+      await act(async () => { r.root.unmount(); });
+    }
+
+    // ── Moving banners ─────────────────────────────────────────────────────
+    check(lib.BANNER_MOTIONS.length === lib.BANNER_MOTION_IDS.length &&
+      lib.profileStyleSchema.safeParse({ bannerMotion: "sparkle" }).success &&
+      !lib.profileStyleSchema.safeParse({ bannerMotion: "spin" }).success,
+      "banner motion is one of still, drift or sparkle");
+    {
+      const r = await render(el(prim.DiscordBanner, { bannerGradientPreset: "ocean-deep", bannerMotion: "drift" }));
+      const b = r.host.querySelector("[data-discord-banner]") as HTMLElement | null;
+      check(!!b && b.className.includes("mc-banner-drift") && b.getAttribute("data-banner-motion") === "drift" &&
+        b.style.backgroundSize === "220% 220%", "a drifting banner is oversized and slides its own colours");
+      await act(async () => { r.root.unmount(); });
+    }
+    {
+      const r = await render(el(prim.DiscordBanner, { bannerImage: "https://example.com/b.png", bannerMotion: "drift" }));
+      const b = r.host.querySelector("[data-discord-banner]") as HTMLElement | null;
+      const img = r.host.querySelector("img");
+      check(!!b && !b.className.includes("mc-banner-drift") && !!img && img.className.includes("mc-banner-pan"),
+        "an uploaded banner picture pans instead");
+      await act(async () => { r.root.unmount(); });
+    }
+    {
+      const r = await render(el(prim.DiscordBanner, { bannerColor: "#334455", bannerMotion: "sparkle" }));
+      check(r.host.querySelectorAll(".mc-banner-sparkle").length === 2, "a sparkling banner has two fields of lights fading in turn");
+      await act(async () => { r.root.unmount(); });
+    }
+    {
+      const r = await render(el(prim.DiscordBanner, { bannerColor: "#334455" }));
+      const b = r.host.querySelector("[data-discord-banner]") as HTMLElement | null;
+      check(!!b && !b.hasAttribute("data-banner-motion") && r.host.querySelectorAll(".mc-banner-sparkle").length === 0,
+        "a banner with no motion chosen is still");
+      await act(async () => { r.root.unmount(); });
+    }
+    const rmBlocks = css.split("@media (prefers-reduced-motion: reduce)").slice(1).join("\n");
+    check(["mcFxRise", "mcBannerDrift", "mcBannerPan", "mcBannerSparkle"].every((k) => css.includes(`@keyframes ${k}`)) &&
+      [".mc-fx-rise", ".mc-banner-drift", ".mc-banner-pan", ".mc-banner-sparkle"].every((c) => rmBlocks.includes(c)),
+      "the new motions exist and all stop under reduced motion");
+    const editor = read("components/profile/EditProfileModal.tsx");
+    check(editor.includes('data-starter-looks=""') && editor.includes('data-surprise-look=""') &&
+      editor.includes('data-banner-motions=""') && editor.includes("applySavedLook(randomLook())"),
+      "the editor offers ready-made looks, Surprise me and the banner motion");
+    check(/if \(look\.emojiStatus !== undefined\) setEmojiStatus/.test(editor),
+      "applying a ready-made look leaves the emoji status alone");
+
+    // ── Achievements ───────────────────────────────────────────────────────
+    const counts = { gamesPlayed: 12, gamesWon: 5, gameKinds: 1, songsPlayed: 430, playlistsMade: 0, daysOnMatChat: 40 };
+    const own = ach.computeAchievements(counts, { forOwner: true });
+    const byId = (list: typeof own, id: string) => list.find((a) => a.id === id);
+    check(own.length === ach.ACHIEVEMENT_IDS.length, "the owner sees every achievement, earned or not");
+    check(byId(own, "player")?.tier === "silver" && byId(own, "player")?.value === 12 && byId(own, "player")?.nextGoal === 50 &&
+      byId(own, "winner")?.tier === "silver" && byId(own, "all_rounder")?.tier === null && byId(own, "all_rounder")?.nextGoal === 2 &&
+      byId(own, "listener")?.tier === "gold" && byId(own, "listener")?.nextGoal === null &&
+      byId(own, "curator")?.tier === null && byId(own, "regular")?.tier === "silver",
+      "tiers and the next goal follow the counts");
+    const seen = ach.computeAchievements(counts, { forOwner: false });
+    check(seen.length === 4 && seen.every((a) => a.tier && a.nextGoal === null) &&
+      byId(seen, "player")?.value === 10 && byId(seen, "listener")?.value === 400,
+      "other people get only earned tiers, with the tier's goal instead of the real count");
+    const hidden = ach.computeAchievements({ ...counts, songsPlayed: null }, { forOwner: false });
+    check(!byId(hidden, "listener"), "listening stays out when the viewer may not see the person's activity");
+    check(Object.values(ach.ACHIEVEMENTS).every((a) => a.unitOne.length > 0 && a.unitOne !== a.unit) &&
+      read("components/profile/ProfileAchievements.tsx").includes("a.value === 1 ? spec.unitOne : spec.unit"),
+      "a count of exactly one reads in the singular: \"1 match won\", not \"1 matches won\"");
+    check(ach.ACHIEVEMENTS.listener.goals[2] < 500, "the top listening goal is below the 500-play history cap, so it can be reached");
+    check(Object.values(ach.ACHIEVEMENTS).every((a) => a.goals[0] < a.goals[1] && a.goals[1] < a.goals[2]),
+      "every achievement's three goals climb");
+    check(ach.daysBetween(0, 86_400_000 * 3 + 5) === 3 && ach.daysBetween(10, 0) === 0 && ach.achievementScore(own) === 2 + 2 + 3 + 2,
+      "days are whole and never negative; the score counts tiers");
+    const { ProfileAchievements } = await import("../components/profile/ProfileAchievements");
+    {
+      const r = await render(el(ProfileAchievements, { achievements: seen, isSelf: false }));
+      const items = [...r.host.querySelectorAll("[data-achievement]")];
+      check(items.length === 4 && (r.host.textContent ?? "").includes("10+") && !(r.host.textContent ?? "").includes("12 ") &&
+        r.host.querySelectorAll('[role="progressbar"]').length === 0,
+        "someone else's achievements show earned tiers only, with no progress bars and no exact counts");
+      await act(async () => { r.root.unmount(); });
+    }
+    {
+      const r = await render(el(ProfileAchievements, { achievements: own, isSelf: true }));
+      check(r.host.querySelectorAll("[data-achievement]").length === 6 &&
+        r.host.querySelectorAll('[role="progressbar"]').length === 5 &&
+        r.host.querySelectorAll('[data-achievement-tier="none"]').length === 2,
+        "your own show all six, with a bar towards each next tier");
+      await act(async () => { r.root.unmount(); });
+    }
+    {
+      const r = await render(el(ProfileAchievements, { achievements: [], isSelf: false }));
+      check(!r.host.querySelector("[data-profile-achievements]"), "nothing is drawn when nothing has been earned");
+      await act(async () => { r.root.unmount(); });
+    }
+    const q = read("lib/discord-profile-queries.ts");
+    check(q.includes("options.isSelf || options.showListening") && q.includes('eq(musicPlaylists.visibility, "public")') &&
+      /options\.blockedBy\s*\?\s*\[\]\s*:\s*computeAchievements/.test(q),
+      "the server counts listening only for viewers allowed to see it, private playlists only for the owner, and nothing for a blocked viewer");
+    check(full.includes("<ProfileAchievements"), "the full profile shows the achievements");
+
+    // ── Demo people and the avatar's journey ───────────────────────────────
+    const demo = read("lib/demo-db.ts");
+    const seeded = [...demo.matchAll(/starter: "(starter-[a-z]+)"/g)].map((m) => m[1]!);
+    check(seeded.length >= 6 && seeded.every((id) => looks.STARTER_LOOKS.some((l) => l.id === id)) &&
+      !/\n\s+demo: \{ starter:/.test(demo),
+      "six demo people wear a ready-made look; the demo account itself starts plain", seeded.join(", "));
+    const pop = await import("../components/profile/DiscordProfilePopout");
+    const popSrc = read("components/profile/DiscordProfilePopout.tsx");
+    check(pop.planAvatarFlight(null, { left: 0, top: 0, width: 40, height: 40 }) === null &&
+      popSrc.includes('data-popout-avatar=""') && popSrc.includes('data-avatar-flight=""') &&
+      popSrc.includes("prefers-reduced-motion: reduce") && popSrc.includes("window.innerWidth < 640"),
+      "the tapped avatar travels to the card, except on phone layouts and under reduced motion");
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

@@ -50,6 +50,7 @@ import { encodeMessageWithEffect, type MessageSendEffectId } from "@/lib/chat-th
 import { UndoSendBar } from "./UndoSendBar";
 import { PinnedBanner } from "./PinnedBanner";
 import { ChatHeader, headerSubtitle } from "./ChatHeader";
+import { useTopbarHeight } from "@/components/use-topbar-height";
 import { SlashCommandPalette } from "./SlashCommandPalette";
 import { SecretChatBanner } from "./SecretChatBanner";
 import { ScheduledSend } from "./ScheduledSend";
@@ -259,6 +260,19 @@ export function ChatWindow({
   const { onKeystroke, stopTyping, onActivity } = useActivitySignal(chatId);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  /*
+   * The thread's top edge is the line the mini player docks against, and its
+   * width is the width the player takes: the thread already pads its own top by
+   * the player's height, so that is where the room is. See use-topbar-height.
+   */
+  const publishThreadEdge = useTopbarHeight("top");
+  const attachScroller = useCallback(
+    (node: HTMLDivElement | null) => {
+      scrollRef.current = node;
+      publishThreadEdge(node);
+    },
+    [publishThreadEdge]
+  );
   const virtualRef = useRef<{ scrollToMessage: (id: string) => boolean; offsetForMessage: (id: string) => number | null } | null>(null);
   const [listMode, setListMode] = useState({ chatId, full: false });
   const fullList = listMode.chatId === chatId && listMode.full;
@@ -1259,7 +1273,7 @@ export function ChatWindow({
 
       {/* Messages */}
       <div
-        ref={scrollRef}
+        ref={attachScroller}
         data-thread-scroll="" data-chat-id={chatId}
         onScroll={onScroll}
         className="chat-backdrop min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-[calc(0.75rem+var(--mc-mini-player-h,0px))] sm:px-6"

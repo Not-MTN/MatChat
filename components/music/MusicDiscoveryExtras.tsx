@@ -17,6 +17,8 @@ import { pause, unlockAudio, usePlayerState, type MusicTrack } from "@/lib/playe
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 import { Artwork } from "./MiniPlayerBar";
+import { HScroll, SHELF_TILE_W } from "./HScroll";
+import { oneFromEachAlbum } from "@/lib/music/shelf";
 import {
   CassetteTapeIcon,
   FlameDropIcon,
@@ -70,6 +72,9 @@ export function MoodBpmFilterShelf({
     return enriched.filter((x) => x.mood?.toLowerCase() === filter.toLowerCase());
   }, [enriched, filter]);
 
+  // What the row shows: one cover per album. The queue stays `filtered`.
+  const shown = useMemo(() => oneFromEachAlbum(filtered, (x) => x.track).slice(0, 14), [filtered]);
+
   const moodMixes = useMemo(() => MOOD_FILTERS.filter((f) => f.id !== "all" && !f.id.startsWith("bpm_"))
     .map((f) => ({ ...f, tracks: enriched.filter((item) => item.mood?.toLowerCase() === f.id.toLowerCase()).map((item) => item.track) }))
     .filter((mix) => mix.tracks.length > 0), [enriched]);
@@ -79,17 +84,17 @@ export function MoodBpmFilterShelf({
   return (
     <section className="mt-5 px-4" data-mood-bpm-shelf="">
       {moodMixes.length > 0 && <section className="mb-5" aria-label={t("Mood mixes")} data-mood-mixes="">
-        <h3 className="mb-2 text-[16px] font-bold text-ink">{t("Mood mixes")}</h3>
-        <div className="flex gap-2.5 overflow-x-auto pb-2">
+        <h3 className="text-[16px] font-bold text-ink">{t("Mood mixes")}</h3>
+        <HScroll label={t("Mood mixes")} className="-mx-4 gap-3 px-4 pb-3 pt-2">
           {moodMixes.map((mix) => <button key={mix.id} type="button" onPointerDown={() => unlockAudio()}
             onClick={() => void playMusicBatch(mix.tracks, 0, "library")}
             aria-label={`${t("Play")} ${t(mix.label)} · ${mix.tracks.length}`}
-            className="w-36 shrink-0 overflow-hidden rounded-2xl border border-line bg-panel p-2 text-start hover:bg-hover">
-            <Artwork track={mix.tracks[0]} size={128} className="!h-28 !w-full !rounded-xl" />
-            <span className="mt-2 block truncate text-sm font-bold text-ink">{t(mix.label)}</span>
-            <span className="block text-xs text-mist">{mix.tracks.length} {t("songs")}</span>
+            className={`music-tile-hover ${SHELF_TILE_W} shrink-0 rounded-xl text-start`}>
+            <Artwork track={mix.tracks[0]} size={160} className="!aspect-square !h-auto !w-full !rounded-xl border border-line/40" />
+            <span className="mt-1.5 block truncate text-[13px] font-semibold text-ink">{t(mix.label)}</span>
+            <span className="block truncate text-[11px] text-mist">{mix.tracks.length} {t("songs")}</span>
           </button>)}
-        </div>
+        </HScroll>
       </section>}
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div>
@@ -120,7 +125,8 @@ export function MoodBpmFilterShelf({
       </div>
 
       {/* Filter Pills */}
-      <div className="mb-3 flex gap-1.5 overflow-x-auto pb-1">
+      <div className="mb-1">
+      <HScroll arrows={false} label={t("Vibe & tempo")} className="gap-1.5">
         {MOOD_FILTERS.map((f) => (
           <button
             key={f.id}
@@ -137,6 +143,7 @@ export function MoodBpmFilterShelf({
             <span>{f.label}</span>
           </button>
         ))}
+      </HScroll>
       </div>
 
       {filtered.length === 0 ? (
@@ -144,11 +151,12 @@ export function MoodBpmFilterShelf({
           No catalog songs match this vibe filter yet.
         </p>
       ) : (
-        <div className="flex gap-2.5 overflow-x-auto pb-2">
-          {filtered.slice(0, 14).map((item, idx) => (
+        <HScroll label={t("Vibe & tempo")} className="-mx-4 gap-3 px-4 pb-3 pt-2">
+          {shown.map((item) => (
             <div
               key={item.track.trackId}
-              className="group flex w-44 shrink-0 flex-col justify-between rounded-2xl border border-line/50 bg-panel p-2.5 transition hover:border-line-strong"
+              className={`group relative ${SHELF_TILE_W} shrink-0`}
+              data-vibe-tile=""
             >
               <button
                 type="button"
@@ -156,38 +164,43 @@ export function MoodBpmFilterShelf({
                 onClick={() =>
                   void playMusicBatch(
                     filtered.map((f) => f.track),
-                    idx,
+                    filtered.indexOf(item),
                     "library"
                   )
                 }
-                className="text-start"
+                className="music-tile-hover block w-full rounded-xl text-start"
               >
-                <div className="relative">
-                  <Artwork track={item.track} size={152} className="!h-36 !w-full !rounded-xl" />
+                <span className="relative block">
+                  <Artwork track={item.track} size={160} className="!aspect-square !h-auto !w-full !rounded-xl border border-line/40" />
                   {(item.bpm !== null || item.musicalKey) && <span className="absolute start-1.5 bottom-1.5 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-white">
                     {[item.bpm !== null ? `${item.bpm} BPM` : null, item.musicalKey].filter(Boolean).join(" · ")}
                   </span>}
-                </div>
-                <p className="mt-2 truncate text-[13px] font-bold text-ink">
+                </span>
+                <span className="mt-1.5 block truncate text-[13px] font-semibold text-ink">
                   {item.track.title}
-                </p>
-                <p className="truncate text-[11px] text-mist">{item.track.artist}</p>
+                </span>
+                <span className="block truncate text-[11px] text-mist">
+                  {item.mood ? `${item.track.artist} · ${item.mood}` : item.track.artist}
+                </span>
               </button>
-              <div className="mt-1.5 flex items-center justify-between text-[10px]">
-                {item.mood ? <span className="rounded-full bg-inset px-2 py-0.5 font-semibold text-mist">{item.mood}</span> : <span /> }
-                {onShare && (
-                  <button
-                    type="button"
-                    onClick={() => onShare(item.track)}
-                    className="font-bold text-mist hover:text-accent"
-                  >
-                    Share
-                  </button>
-                )}
-              </div>
+              {/* Share is a secondary action: it waits on the cover until the
+                  card is hovered or focused. Touch has no hover, so there it is
+                  simply always shown. */}
+              {onShare && (
+                <button
+                  type="button"
+                  onClick={() => onShare(item.track)}
+                  aria-label={`${t("Share")} ${item.track.title}`}
+                  title={t("Share")}
+                  data-vibe-share=""
+                  className="absolute end-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/70 text-white opacity-0 shadow-md transition-opacity duration-150 hover:bg-accent focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+                >
+                  <ShareGlyph />
+                </button>
+              )}
             </div>
           ))}
-        </div>
+        </HScroll>
       )}
     </section>
   );
@@ -202,7 +215,7 @@ export function HeavyRotationShelf() {
 
   return (
     <section className="mt-5 px-4" data-heavy-rotation-shelf="">
-      <div className="mb-2.5 flex items-center justify-between">
+      <div className="mb-0.5 flex items-center justify-between">
         <div>
           <h3 className="inline-flex items-center gap-2 text-[16px] font-extrabold tracking-tight text-ink">
             <FlameDropIcon size={17} className="text-amber-400" />
@@ -227,7 +240,7 @@ export function HeavyRotationShelf() {
           Play All
         </button>
       </div>
-      <div className="flex gap-3 overflow-x-auto pb-2">
+      <HScroll label="Heavy rotation" className="-mx-4 gap-3 px-4 pb-3 pt-2">
         {items.map((item, idx) => (
           <button
             key={`${item.contact.id}:${item.track.trackId}`}
@@ -261,7 +274,7 @@ export function HeavyRotationShelf() {
             </div>
           </button>
         ))}
-      </div>
+      </HScroll>
     </section>
   );
 }
@@ -275,7 +288,7 @@ export function GroupMixtapesShelf() {
 
   return (
     <section className="mt-5 px-4" data-group-mixtapes-shelf="">
-      <div className="mb-2.5">
+      <div className="mb-0.5">
         <h3 className="inline-flex items-center gap-2 text-[16px] font-extrabold tracking-tight text-ink">
           <CassetteTapeIcon size={17} className="text-fuchsia-300" />
           <span>Group Chat Mixtapes</span>
@@ -284,7 +297,7 @@ export function GroupMixtapesShelf() {
           Every song shared in your group chats, auto-collected into playable mixtapes
         </p>
       </div>
-      <div className="flex gap-3 overflow-x-auto pb-2">
+      <HScroll label="Group mixtapes" className="-mx-4 gap-3 px-4 pb-3 pt-2">
         {groups.map((g) => (
           <button
             key={g.chatId}
@@ -312,8 +325,16 @@ export function GroupMixtapesShelf() {
             </div>
           </button>
         ))}
-      </div>
+      </HScroll>
     </section>
+  );
+}
+
+function ShareGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M16 6l-4-4-4 4M12 2v14" />
+    </svg>
   );
 }
 

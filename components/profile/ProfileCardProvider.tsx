@@ -35,6 +35,8 @@ export function ProfileCardProvider({
   const [popoutState, setPopoutState] = useState<{
     userId: string;
     rect: DOMRect | null;
+    /** The picture that was tapped (the row's avatar), for the avatar's journey to the card. */
+    avatarRect: DOMRect | null;
     chatId?: string | null;
   } | null>(null);
 
@@ -42,7 +44,14 @@ export function ProfileCardProvider({
     (userId: string, anchorEl?: HTMLElement | null, chatId?: string | null) => {
       if (!userId) return;
       const rect = anchorEl ? anchorEl.getBoundingClientRect() : null;
-      setPopoutState({ userId, rect, chatId: chatId ?? null });
+      // A tapped row is not a picture, but it usually holds one.
+      const avatarEl = anchorEl
+        ? anchorEl.matches("[data-avatar]")
+          ? anchorEl
+          : anchorEl.querySelector("[data-avatar]")
+        : null;
+      const avatarRect = avatarEl ? avatarEl.getBoundingClientRect() : null;
+      setPopoutState({ userId, rect, avatarRect, chatId: chatId ?? null });
     },
     []
   );
@@ -71,6 +80,7 @@ export function ProfileCardProvider({
         userId={popoutState?.userId ?? null}
         chatId={popoutState?.chatId ?? null}
         anchorRect={popoutState?.rect ?? null}
+        avatarRect={popoutState?.avatarRect ?? null}
         onClose={closePopout}
         onViewFullProfile={openFullProfile}
         onEditProfile={onEditSelfProfile}

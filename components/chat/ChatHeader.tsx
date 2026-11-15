@@ -7,7 +7,7 @@ import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { IconButton } from "@/components/ui/IconButton";
 import { PaletteBoardIcon } from "@/components/ui/AppIcons";
 import { ArrowBack, BookmarkIcon, MoreVert, Phone, Video } from "./icons";
-import { useTopbarHeight } from "@/components/use-topbar-height";
+import { ChatToolsMenu, chatHasTools } from "./ChatToolsMenu";
 
 /** Best subtitle for the chat header: presence, a last-seen line, or member/subscriber counts. */
 export function headerSubtitle(chat: ChatSummary | null): { text: string; online: boolean } | null {
@@ -58,11 +58,16 @@ function ChatHeaderView({
   focusMode,
   onToggleFocus,
 }: ChatHeaderProps) {
-  const headerRef = useTopbarHeight();
+  /*
+   * The header no longer publishes `--mc-topbar-h` itself. The mini player has
+   * to dock beneath everything that sits above the messages — topics, pinned
+   * strip, search — not just beneath this bar, so ChatWindow measures the top
+   * of the thread instead (see components/use-topbar-height.ts).
+   */
+  const hasTools = chatHasTools(chat);
 
   return (
     <header
-      ref={headerRef}
       className="z-10 flex h-14 shrink-0 items-center gap-0.5 border-b border-line bg-panel/75 px-1.5 backdrop-blur-sm sm:h-16 sm:gap-1 sm:px-2"
     >
       {onBack && (
@@ -164,9 +169,16 @@ function ChatHeaderView({
           </IconButton>
         </>
       )}
+      {/*
+        Checklists, whiteboard, games, events, moderation: one menu, where two
+        rows of pills used to be. On phones it also carries the theme entry, so
+        the palette button below can step aside and leave the title its room.
+      */}
+      {hasTools && <ChatToolsMenu chat={chat} />}
       {chat && chat.type !== "secret" && (
         <IconButton
           label="Chat theme"
+          className={hasTools ? "max-sm:hidden" : undefined}
           onClick={() => {
             window.dispatchEvent(
               new window.CustomEvent("matchat:open-chat-theme", {

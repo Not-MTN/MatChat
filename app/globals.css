@@ -18,6 +18,21 @@
 @import "@fontsource-variable/inter/index.css";
 @import "@fontsource-variable/vazirmatn/index.css";
 
+/*
+ * Display-name typefaces people can pick for their profile. One weight each,
+ * Latin only (a Persian name keeps Vazirmatn). A browser fetches a face the
+ * first time a name on screen actually uses it, so these cost nothing until
+ * somebody chooses one.
+ */
+@import "@fontsource/roboto-slab/latin-700.css";
+@import "@fontsource/playfair-display/latin-700.css";
+@import "@fontsource/bebas-neue/latin-400.css";
+@import "@fontsource/permanent-marker/latin-400.css";
+@import "@fontsource/bangers/latin-400.css";
+@import "@fontsource/pixelify-sans/latin-700.css";
+@import "@fontsource/orbitron/latin-700.css";
+@import "@fontsource/caveat/latin-700.css";
+
 /* ── MatChat design tokens (Tailwind v4 CSS-first theme) ─────────────────────
    A Telegram-inspired dark palette. Semantic names map to Tailwind utilities,
    e.g. bg-canvas, bg-panel, text-ink, border-line, text-accent.
@@ -170,24 +185,34 @@ body {
    green. Every panel, sheet and pane inherited it, so a day-mode white card
    wore a green bar and a themed accent left its scrollbar behind. The bar now
    follows `--color-accent` through color-mix, so it matches whatever accent the
-   chat or app is wearing, in either theme, without a second set of rules. */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--color-accent) 32%, transparent) transparent;
-}
-*::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-*::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
-  border-radius: 8px;
-}
-*::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--color-accent) 48%, transparent);
-}
-*::-webkit-scrollbar-track {
-  background: transparent;
+   chat or app is wearing, in either theme, without a second set of rules.
+
+   In `@layer base`, deliberately. Tailwind's utilities live in a cascade layer,
+   and an unlayered rule beats every layered one no matter how weak its
+   selector — so while this `*` rule sat outside a layer, the
+   `[scrollbar-width:none]` that every horizontal strip in the app asks for
+   (shelves, pill rows, the emoji picker's pack row) silently lost to it, and
+   each of them grew an accent-coloured bar underneath. As a base-layer default
+   it still styles every real scroller, and a utility can now turn it off. */
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--color-accent) 32%, transparent) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+    border-radius: 8px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--color-accent) 48%, transparent);
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
 }
 
 /* Remove default focus ring on inputs; we style focus ourselves */
@@ -5184,7 +5209,59 @@ body .music-root .now-playing-ring {
   animation: mcFxTwinkle var(--fx-dur, 2.2s) ease-in-out 2;
 }
 
+/* ── Profile card: moving name effects and the holographic frame ────────────
+   Driven from lib/discord-profile.ts (computeDisplayNameStyle, computeCardFrame).
+   Both move slowly and rest between passes; neither loops fast enough to pull
+   the eye away from the card's content. */
+@keyframes mcNameShimmer {
+  0% { background-position: 100% 0, 0 0; }
+  55%, 100% { background-position: 0% 0, 0 0; }
+}
+@keyframes mcNamePulse {
+  0%, 100% { filter: drop-shadow(0 0 1px var(--mc-name-glow, #60a5fa)); }
+  50% { filter: drop-shadow(0 0 9px var(--mc-name-glow, #60a5fa)); }
+}
+@keyframes mcCardFrameHolo {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 100% 50%; }
+}
+.mc-card-frame-holo { animation: mcCardFrameHolo 9s ease-in-out infinite alternate; }
+
+/* ── Profile card: rising entrance particles and moving banners ─────────────
+   `mc-fx-rise` is the upward twin of `mc-fx-fall` (bubbles). The banner
+   motions are ambient: each takes several seconds per pass, so the banner
+   reads as alive without competing with the name beneath it. */
+@keyframes mcFxRise {
+  0% { transform: translateY(0) scale(0.7); opacity: 0; }
+  15% { opacity: 0.85; }
+  85% { opacity: 0.6; }
+  100% { transform: translateY(-170px) translateX(var(--fx-drift, 16px)) scale(1.1); opacity: 0; }
+}
+.mc-fx-rise {
+  pointer-events: none;
+  animation: mcFxRise var(--fx-dur, 3s) ease-out forwards;
+}
+@keyframes mcBannerDrift {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 100% 50%; }
+}
+.mc-banner-drift { animation: mcBannerDrift 16s ease-in-out infinite alternate; }
+@keyframes mcBannerPan {
+  0% { transform: scale(1.08) translate(-1.5%, 0); }
+  100% { transform: scale(1.08) translate(1.5%, 0); }
+}
+.mc-banner-pan { animation: mcBannerPan 18s ease-in-out infinite alternate; }
+@keyframes mcBannerSparkle {
+  0%, 100% { opacity: 0.1; }
+  50% { opacity: 1; }
+}
+.mc-banner-sparkle { animation: mcBannerSparkle 4.2s ease-in-out infinite; }
+
 @media (prefers-reduced-motion: reduce) {
+  /* The name effects set their animation inline, so they are matched by it. */
+  [style*="mcNameShimmer"],
+  [style*="mcNamePulse"],
+  .mc-card-frame-holo,
   .mc-deco-spin,
   .mc-deco-pulse,
   .mc-deco-shimmer,
@@ -5193,6 +5270,10 @@ body .music-root .now-playing-ring {
   .mc-burst-particle,
   .mc-fx-fall,
   .mc-fx-twinkle,
+  .mc-fx-rise,
+  .mc-banner-drift,
+  .mc-banner-pan,
+  .mc-banner-sparkle,
   .msg-fx-slam,
   .msg-fx-loud,
   .msg-fx-gentle {

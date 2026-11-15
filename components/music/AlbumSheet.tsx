@@ -22,6 +22,7 @@ import {
 import { formatDuration } from "@/components/chat/uploads";
 import { toast } from "sonner";
 import { Artwork } from "./MiniPlayerBar";
+import { MUSIC_PAGE_PAD_BOTTOM } from "./music-section";
 import { Heart } from "./MusicSurface";
 
 /** The album-shaped value the Library passes up when a tile is opened. */
@@ -93,7 +94,7 @@ export function AlbumSheet({
 
       <div
         className="min-h-0 flex-1 overflow-y-auto px-3 py-4"
-        style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
+        style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: MUSIC_PAGE_PAD_BOTTOM }}
       >
         {/* Cover header */}
         <div className="mb-4 flex items-center gap-4 px-1">

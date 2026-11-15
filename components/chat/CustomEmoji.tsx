@@ -41,6 +41,7 @@ import {
   getAllEmojiPacks,
   resolveCustomEmoji,
   setDynamicEmojiPacks,
+  splitCustomEmojis,
   subscribeEmojiPacks,
   type CustomEmojiAnim,
   type CustomEmojiDef,
@@ -243,6 +244,48 @@ export function CustomEmojiInline({
  * Telegram Premium-style animated Emoji Status badge beside display names!
  * Free for all MatChat users. Supports both `:shortcode:` custom emojis and standard emojis.
  */
+/**
+ * A custom status on one line: its emoji, then its text.
+ *
+ * The status emoji is stored the way every custom emoji is — as a `:shortcode:`
+ * token — and the compact places that show a status (the user bar, the member
+ * list) used to build the line by string concatenation, so they printed the
+ * token itself: ":nitro_fire: chill". This draws the artwork instead, and does
+ * the same for a shortcode typed into the status text. A token whose pack no
+ * longer exists is left out rather than shown raw.
+ */
+export function StatusLine({
+  emoji,
+  text,
+  size = 13,
+}: {
+  emoji?: string | null;
+  text?: string | null;
+  size?: number;
+}) {
+  useCustomEmojiPacks();
+  const token = emoji?.trim() ?? "";
+  const custom = token ? resolveCustomEmoji(token) : null;
+  const looksLikeToken = /^:[a-zA-Z0-9_]{2,32}:$/.test(token);
+  const segments = text ? splitCustomEmojis(text) : [];
+  return (
+    <>
+      {custom ? (
+        <CustomEmojiInline shortcode={custom.shortcode} size={size} />
+      ) : token && !looksLikeToken ? (
+        `${token} `
+      ) : null}
+      {segments.map((seg, i) =>
+        seg.kind === "emoji" ? (
+          <CustomEmojiInline key={i} shortcode={seg.emoji.shortcode} size={size} />
+        ) : (
+          <span key={i}>{seg.value}</span>
+        )
+      )}
+    </>
+  );
+}
+
 export function EmojiStatusBadge({
   emojiStatus,
   size = 16,
@@ -290,6 +333,10 @@ export function EmojiStatusBadge({
       </span>
     );
   }
+
+  // A `:code:` that matches no emoji — a typo, or a pack that was removed —
+  // is not something to print next to someone's name. Show nothing instead.
+  if (/^:[^:\s]+:$/.test(trimmed)) return null;
 
   return (
     <span

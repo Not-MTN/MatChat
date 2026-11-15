@@ -8,14 +8,14 @@ import { Avatar } from "@/components/ui/Avatar";
 import { RowSkeletonList } from "@/components/ui/RowSkeleton";
 import { Modal } from "@/components/ui/Modal";
 import { useProfileCard } from "@/components/profile/ProfileCardProvider";
-import { EmojiStatusBadge } from "@/components/chat/CustomEmoji";
+import { EmojiStatusBadge, StatusLine } from "@/components/chat/CustomEmoji";
 import {
   computeDisplayNameStyle,
   computeNameplateStyle,
 } from "@/lib/discord-profile";
 import { subscribeRealtime } from "@/lib/realtime-client";
 import type { GroupCustomRole, GroupRosterPayload, GroupSidebarMember } from "@/lib/group-roles";
-import { CrownOwnerIcon } from "@/components/ui/AppIcons";
+import { CloseXIcon, CrownOwnerIcon } from "@/components/ui/AppIcons";
 
 const ROLE_SWATCHES = [
   "#5865f2",
@@ -92,42 +92,53 @@ export function GroupMemberSidebar({
         aria-label={t("Group Members")}
         data-group-member-sidebar=""
       >
-        <div className="flex h-16 shrink-0 items-center justify-between border-b border-line px-3.5">
+        {/*
+          The header carries the title and the close button, nothing else. The
+          panel is 256px wide: with "My Card" and "Roles" on the same row the
+          title was cut to "MEMBERS …" and "My Card" wrapped onto two lines.
+        */}
+        <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line ps-3.5 pe-2 sm:h-16">
           <div className="min-w-0">
             <h3 className="truncate text-xs font-bold uppercase tracking-wider text-ink">
               {t("Members")} · {members.length}
             </h3>
-            <p className="text-[11px] text-fog">
+            <p className="truncate text-[11px] text-fog">
               {onlineMembers.length} {t("online")}
             </p>
           </div>
-          <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("Close member list")}
+            title={t("Close member list")}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-mist hover:bg-hover hover:text-ink"
+          >
+            <CloseXIcon size={15} />
+          </button>
+        </div>
+
+        {/* Actions get their own row, each button wide enough for its label. */}
+        <div
+          className="flex shrink-0 items-center gap-1.5 border-b border-line/60 px-2.5 py-2"
+          data-member-sidebar-actions=""
+        >
+          <button
+            type="button"
+            onClick={() => setMyGroupProfileOpen(true)}
+            title="Customize your nickname, avatar & bio in this group"
+            className="min-w-0 flex-1 truncate whitespace-nowrap rounded-lg border border-line bg-inset/60 px-2 py-1.5 text-[11px] font-semibold text-ink hover:bg-hover"
+          >
+            My Card
+          </button>
+          {data?.canManageRoles && (
             <button
               type="button"
-              onClick={() => setMyGroupProfileOpen(true)}
-              title="Customize your nickname, avatar & bio in this group"
-              className="rounded-lg border border-accent/30 bg-accent/10 px-2 py-1 text-[11px] font-semibold text-accent hover:bg-accent/20"
+              onClick={() => setManageOpen(true)}
+              className="min-w-0 flex-1 truncate whitespace-nowrap rounded-lg border border-line bg-inset/60 px-2 py-1.5 text-[11px] font-semibold text-ink hover:bg-hover"
             >
-              My Card
+              {t("Roles")}
             </button>
-            {data?.canManageRoles && (
-              <button
-                type="button"
-                onClick={() => setManageOpen(true)}
-                className="rounded-lg border border-line bg-inset/60 px-2 py-1 text-[11px] font-semibold text-ink hover:bg-hover"
-              >
-                {t("Roles")}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t("Close member list")}
-              className="rounded-lg p-1.5 text-mist hover:bg-hover hover:text-ink"
-            >
-              ✕
-            </button>
-          </div>
+          )}
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
@@ -275,8 +286,7 @@ function MemberRow({
         </div>
         {(member.statusEmoji || member.status) && (
           <div className="truncate text-[11px] text-fog">
-            {member.statusEmoji ? `${member.statusEmoji} ` : ""}
-            {member.status ?? ""}
+            <StatusLine emoji={member.statusEmoji} text={member.status} size={12} />
           </div>
         )}
       </div>
@@ -299,6 +309,7 @@ function EditMyGroupProfileModal({
   const [bio, setBio] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const t = useT();
 
   useEffect(() => {
     let cancelled = false;
@@ -336,12 +347,12 @@ function EditMyGroupProfileModal({
           bio: bio.trim() || null,
         }),
       });
-      if (!res.ok) throw new Error("Failed to save group profile");
-      toast.success("Per-group profile saved!");
+      if (!res.ok) throw new Error(t("Could not save your card for this group"));
+      toast.success(t("Saved for this group"));
       onSaved();
       onClose();
     } catch (err) {
-      toast.error((err as Error)?.message || "Could not save");
+      toast.error((err as Error)?.message || t("Could not save"));
     } finally {
       setSaving(false);
     }
@@ -350,52 +361,78 @@ function EditMyGroupProfileModal({
   return (
     <Modal open onClose={onClose} size="md">
       <form onSubmit={submit} className="space-y-3.5 p-5">
+        {/*
+          Plain words. This was titled as a "profile override" with fields
+          called "Group Avatar URL" — the vocabulary of the database table, not
+          of someone who pressed a button that says "My card".
+        */}
         <div>
-          <h3 className="text-base font-bold text-ink">Per-Group Profile Override</h3>
+          <h3 className="text-base font-bold text-ink">{t("My card in this group")}</h3>
           <p className="text-xs text-fog">
-            Customize how you appear inside this group only (global profile is untouched).
+            {t("Only people in this group see these. Your main profile stays as it is.")}
           </p>
         </div>
         {loading ? (
-          <p className="py-6 text-center text-xs text-fog">Loading…</p>
+          <div className="space-y-3 py-1" aria-busy="true" aria-label={t("Loading…")}>
+            <div className="h-9 animate-pulse rounded-lg bg-white/[0.06]" />
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="h-9 animate-pulse rounded-lg bg-white/[0.06]" />
+              <div className="h-9 animate-pulse rounded-lg bg-white/[0.06]" />
+            </div>
+            <div className="h-14 animate-pulse rounded-lg bg-white/[0.06]" />
+          </div>
         ) : (
           <>
             <div>
-              <label className="block text-xs font-medium text-mist">Group Nickname</label>
+              <label htmlFor="group-card-nickname" className="block text-xs font-medium text-mist">
+                {t("Name in this group")}
+              </label>
               <input
+                id="group-card-nickname"
                 value={nickname}
                 onChange={(e) => setNickname(e.target.value.slice(0, 60))}
-                placeholder="Leave blank to use global display name"
+                placeholder={t("Leave empty to use your usual name")}
                 className="mc-input mt-1"
               />
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-xs font-medium text-mist">Group Avatar URL</label>
+                <label htmlFor="group-card-avatar" className="block text-xs font-medium text-mist">
+                  {t("Photo link")}
+                </label>
                 <input
+                  id="group-card-avatar"
                   value={avatarUrl}
                   onChange={(e) => setAvatarUrl(e.target.value.slice(0, 1000))}
-                  placeholder="https://..."
+                  placeholder="https://…"
+                  inputMode="url"
                   className="mc-input mt-1 text-xs"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-mist">Group Banner URL</label>
+                <label htmlFor="group-card-banner" className="block text-xs font-medium text-mist">
+                  {t("Banner link")}
+                </label>
                 <input
+                  id="group-card-banner"
                   value={bannerUrl}
                   onChange={(e) => setBannerUrl(e.target.value.slice(0, 1000))}
-                  placeholder="https://..."
+                  placeholder="https://…"
+                  inputMode="url"
                   className="mc-input mt-1 text-xs"
                 />
               </div>
             </div>
             <div>
-              <label className="block text-xs font-medium text-mist">Group Bio</label>
+              <label htmlFor="group-card-bio" className="block text-xs font-medium text-mist">
+                {t("About you in this group")}
+              </label>
               <textarea
+                id="group-card-bio"
                 rows={2}
                 value={bio}
                 onChange={(e) => setBio(e.target.value.slice(0, 240))}
-                placeholder="Role or intro specific to this group…"
+                placeholder={t("Your role here, or a short intro…")}
                 className="mc-textarea mt-1 resize-none text-xs"
               />
             </div>
@@ -407,14 +444,14 @@ function EditMyGroupProfileModal({
             onClick={onClose}
             className="rounded-xl border border-line px-3.5 py-2 text-xs font-semibold text-mist hover:text-ink"
           >
-            Cancel
+            {t("Cancel")}
           </button>
           <button
             type="submit"
             disabled={saving || loading}
             className="rounded-xl bg-accent px-4 py-2 text-xs font-bold text-white hover:brightness-110 disabled:opacity-50"
           >
-            {saving ? "Saving…" : "Save Group Profile"}
+            {saving ? t("Saving…") : t("Save")}
           </button>
         </div>
       </form>

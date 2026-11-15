@@ -7,6 +7,7 @@ import { hasCapability } from "@/lib/permissions";
 import {
   createSong,
   searchSongs,
+  searchSongsPage,
   verifyCatalogUpload,
 } from "@/lib/music/catalog";
 
@@ -23,6 +24,10 @@ export const dynamic = "force-dynamic";
 const getQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   limit: z.coerce.number().int().min(1).max(1000).optional(),
+  paged: z.enum(["1"]).optional(),
+  sort: z.enum(["recent", "title", "artist", "album"]).optional(),
+  genre: z.string().trim().max(60).optional(),
+  cursor: z.string().min(1).max(2048).optional(),
 });
 
 const createSchema = z.object({
@@ -53,6 +58,15 @@ export async function GET(req: NextRequest) {
   const parsed = readQuery(req, getQuerySchema);
   if (!parsed.ok) return parsed.response;
 
+  if (parsed.data.paged) {
+    try {
+      const page = await searchSongsPage(db, { q: parsed.data.q ?? "", genre: parsed.data.genre ?? "", sort: parsed.data.sort ?? "recent", cursor: parsed.data.cursor, limit: parsed.data.limit });
+      return NextResponse.json(page);
+    } catch (error) {
+      if (error instanceof Error && error.message === "Invalid catalog cursor") return badRequest(error.message);
+      throw error;
+    }
+  }
   const songs = await searchSongs(db, parsed.data.q ?? "", parsed.data.limit ?? 200);
   return NextResponse.json({ items: songs });
 }

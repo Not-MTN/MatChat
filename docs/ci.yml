@@ -74,6 +74,14 @@ jobs:
         run: npm run verify:ui
       - name: Storage range reads (in-memory Postgres)
         run: npm run verify:storage
+      - name: Player start and transition assertions
+        run: npm run verify:player
+      # The resume path is the one that only misbehaves on a flaky network, so its
+      # harnesses (resume, multipart protocol, cross-tab exclusion) gate the PR too.
+      - name: Resumable upload, multipart protocol and cross-tab lock assertions
+        run: npm run verify:resumable
+      - name: Blob pool accounting assertions
+        run: npm run verify:blob-pools
       - name: Auth and session assertions
         run: npm run verify:auth
       - name: Login-email change assertions
@@ -169,6 +177,10 @@ jobs:
           done
           cat /tmp/browser-server.log
           exit 1
+      # Real Web Locks in real Chromium: a shared multipart session must not be
+      # completed by two tabs at once. This job is where a browser exists.
+      - name: Cross-tab upload lock in real Chromium
+        run: npm run verify:upload-lock-browser
       - name: Browser suite
         run: npm run verify:e2e
       - name: Server log when anything failed

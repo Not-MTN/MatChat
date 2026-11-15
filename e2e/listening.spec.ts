@@ -102,3 +102,47 @@ test("one chat can opt into host-led listening and leave", async ({ page, browse
     expect(forgedHistory.track.previewUrl).toBeUndefined();
   } finally { await peer.close(); }
 });
+
+test("concurrent party actions preserve listeners, votes and reactions", async ({ page, browser }) => {
+  const peer = await browser.newContext({ storageState: STATE.peer });
+  const listener = await peer.newPage();
+  try {
+    await page.goto("/"); await listener.goto("/");
+    const direct = (await listChats(page)).find((chat) => chat.type === "direct" && chat.peer?.username === "mira");
+    expect(direct).toBeTruthy();
+    const chatId = direct!.id;
+    const hostId = await page.evaluate(async () => (await (await fetch("/api/me")).json()).id);
+    const songs = await page.evaluate(async () => (await (await fetch("/api/music/songs?limit=5")).json()).items as { id: string }[]);
+    expect(songs.length).toBeGreaterThanOrEqual(2);
+    const start = await page.evaluate(async ({ chatId, songId }) => (await fetch("/api/music/listening", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, track: { provider: "matchat", trackId: songId }, positionMs: 0, playing: true }) })).status, { chatId, songId: songs[0].id });
+    expect(start).toBe(200);
+    const action = (p: typeof page, data: Record<string, unknown>) => p.evaluate(async (payload) => {
+      const response = await fetch("/api/music/listening/party", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+      return { status: response.status, body: await response.json() };
+    }, { chatId, hostId, ...data });
+    const first = await Promise.all([
+      action(page, { action: "join" }), action(listener, { action: "join" }),
+      action(page, { action: "enqueue", track: { provider: "matchat", trackId: songs[0].id } }),
+      action(listener, { action: "enqueue", track: { provider: "matchat", trackId: songs[1].id } }),
+      action(page, { action: "react", emoji: "🔥" }), action(listener, { action: "react", emoji: "💜" }),
+    ]);
+    expect(first.map((r) => r.status)).toEqual(Array(6).fill(200));
+    const state = () => page.evaluate(async ({ chatId, hostId }) => (await (await fetch(`/api/music/listening?chatId=${chatId}&hostId=${hostId}`)).json()).session, { chatId, hostId });
+    const initial = await state();
+    expect(initial.listeners).toHaveLength(2);
+    expect(initial.partyQueue).toHaveLength(2);
+    expect(initial.reactions.map((r: { emoji: string }) => r.emoji).sort()).toEqual(["🔥", "💜"].sort());
+    const item = initial.partyQueue.find((entry: { track: { trackId: string } }) => entry.track.trackId === songs[0].id);
+    const votes = await Promise.all([action(listener, { action: "vote", itemId: item.id }), action(page, { action: "react", emoji: "⚡" })]);
+    expect(votes.map((r) => r.status)).toEqual([200, 200]);
+    const afterVotes = await state();
+    expect(afterVotes.partyQueue.find((entry: { id: string }) => entry.id === item.id).votes).toHaveLength(2);
+    expect(afterVotes.reactions).toHaveLength(3);
+    expect((await action(listener, { action: "popNext" })).status).toBe(403);
+    const pop = await action(page, { action: "popNext" });
+    expect(pop.status).toBe(200);
+    expect(pop.body.poppedTrack.trackId).toBe(songs[0].id);
+    await page.evaluate(async (chatId) => { await fetch("/api/music/listening", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId }) }); }, chatId);
+    expect((await action(page, { action: "join" })).status).toBe(404);
+  } finally { await peer.close(); }
+});

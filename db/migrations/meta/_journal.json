@@ -365,6 +365,34 @@
       "when": 1794660397895,
       "tag": "0051_story_archive_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1794682587515,
+      "tag": "0052_flippant_mesmero",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1794687932538,
+      "tag": "0053_illegal_roland_deschain",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1794688132528,
+      "tag": "0054_calm_husk",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1794688377652,
+      "tag": "0055_military_doomsday",
+      "breakpoints": true
     }
   ]
 }

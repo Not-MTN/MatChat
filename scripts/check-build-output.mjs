@@ -14,7 +14,9 @@
  *     `export const dynamic = "force-dynamic"` exists to prevent, and a missing
  *     line is invisible until someone reads a stale response);
  *   • a client chunk missing for a page, which surfaces as a blank screen with a
- *     404 in the network tab rather than as a build error.
+ *     404 in the network tab rather than as a build error;
+ *   • a build-time secret — or the Blob SDK's API-host override — compiled into
+ *     the client bundle, which no later check can undo.
  *
  * It reads only the manifests Next writes, so it works the same in CI and after a
  * local `npm run build`.
@@ -231,6 +233,75 @@ if (prerender) {
     note(`only ${clientJs} client chunk(s) found in ${foundIn} — a real app bundles more than this`);
   } else {
     process.stdout.write(`client bundle: ${clientJs} chunk(s) in ${foundIn}\n`);
+  }
+}
+
+/* ── the build machine's own settings must not travel to the browser ───────── */
+{
+  /*
+   * The Blob SDK reads NEXT_PUBLIC_VERCEL_BLOB_API_URL at *build* time in the
+   * browser bundle, and Next inlines every NEXT_PUBLIC_ value it finds. That
+   * makes this variable the one host override the server-side guard in
+   * lib/blob-sdk-host.ts cannot take back: once a chunk carries a custom host,
+   * every client upload token in every browser is POSTed there. Refusing the
+   * build is the only place left to refuse it.
+   */
+  const overrideVars = ["NEXT_PUBLIC_VERCEL_BLOB_API_URL"];
+  for (const name of overrideVars) {
+    if ((process.env[name] ?? "").trim()) {
+      note(
+        `${name} is set at build time — it is compiled into the client bundle and decides where ` +
+          `upload credentials are sent. Unset it for the build and use BLOB_API_URL instead.`
+      );
+    }
+  }
+
+  /*
+   * "Build output must not leak secrets" was a claim in the CI step's name with
+   * nothing behind it. This is the something: every secret-shaped variable the
+   * build process can see is searched for, verbatim, in the client chunks. A
+   * value that only exists on the server cannot be leaked by this build; a value
+   * that was pasted into a NEXT_PUBLIC_ variable would have been.
+   *
+   * Short values are skipped: a five-character "secret" would match ordinary
+   * JavaScript and turn the check into noise.
+   */
+  const secretVars = [
+    "BETTER_AUTH_SECRET",
+    "DATABASE_URL",
+    "BLOB_READ_WRITE_TOKEN",
+    "BLOB_STORE_ID",
+    "S3_SECRET_ACCESS_KEY",
+    "TRANSCRIPTION_OPENAI_API_KEY",
+    "TURN_SHARED_SECRET",
+    "CRON_SECRET",
+    "VAPID_PRIVATE_KEY",
+    "RESEND_API_KEY",
+    "SMTP_PASSWORD",
+  ];
+  const live = secretVars
+    .map((name) => [name, (process.env[name] ?? "").trim()])
+    .filter(([, value]) => value.length >= 8);
+  if (live.length) {
+    const staticDir = join(NEXT, "static");
+    const files = existsSync(staticDir)
+      ? readdirSync(staticDir, { recursive: true })
+          .map((f) => join(staticDir, String(f)))
+          .filter((f) => f.endsWith(".js") && statSync(f).isFile())
+      : [];
+    const leaked = [];
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      for (const [name, value] of live) {
+        if (text.includes(value)) leaked.push(`${name} → ${file.slice(ROOT.length + 1)}`);
+      }
+    }
+    if (leaked.length) {
+      for (const hit of leaked.slice(0, 5)) note(`a build-time secret is in a client chunk: ${hit}`);
+      note("rotate the leaked value; it is in the shipped JavaScript, not just in the repository");
+    } else {
+      process.stdout.write(`secret scan: ${live.length} variable(s) checked against ${files.length} client chunk(s)\n`);
+    }
   }
 }
 

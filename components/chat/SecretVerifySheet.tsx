@@ -130,7 +130,10 @@ function SecretVerifyContent({
       </div>
 
       <p className="mb-4 text-[13px] leading-snug text-mist">
-        <PersianText text={"Compare these"} /> {SAFETY_NUMBER_DIGITS} <PersianText text={"digits with"} /> {peerName} <PersianText text={"somewhere you both already trust — a call, or in person. If they read the same, nobody is reading this chat between you."} />
+        <PersianText text={"Compare these"} /> {SAFETY_NUMBER_DIGITS} <PersianText text={"digits with"} /> {peerName} <PersianText text={"somewhere you both already trust — a call, or in person. Matching numbers help verify who you are talking to."} />
+      </p>
+      <p className="mb-4 rounded-lg border border-line p-3 text-[12px] leading-snug text-mist">
+        <PersianText text="Secret chat has not had an independent security review. If your stored device keys are compromised, older messages may also be at risk. Keep your encrypted key backup and its password safe; lost keys cannot be recovered by the server." />
       </p>
 
           <div className="mb-3 rounded-xl border border-line/60 bg-pop/80 p-3">

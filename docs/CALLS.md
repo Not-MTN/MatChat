@@ -1,3 +1,81 @@
+# Voice and video calls
+
+**Status: implemented** for direct chats and group voice lounges using WebRTC.
+Signalling is stored in Postgres and wakes clients through `/api/events`; media
+travels peer-to-peer when possible. Secret chats and blocked direct peers cannot
+use these calls. Group rooms use a mesh with a maximum of eight participants.
+
+## Direct calls and ringing
+
+An authenticated, unlocked, open MatChat tab discovers incoming calls through a
+small authenticated inbox, refreshed on chat events, reconnect/wake, and every
+five seconds as a repair path. The inbox only returns recent rings in direct
+chats the recipient belongs to, from an unblocked caller who is still in the
+room. Caller identity comes from the account, not the ring payload. Accepting in
+another tab or the caller leaving removes the call from the inbox. Rings expire
+after 40 seconds; the caller can cancel and the recipient can decline. The
+outgoing screen says “Calling”, not “connected”, while waiting.
+
+A browser may block sound until the user has interacted with the page; it can
+also suspend background tabs. Ringing is best effort, not a native phone call:
+closed-app call alerts use best-effort Web Push when VAPID is configured and the
+recipient has enabled and subscribed to notifications. The normal notification,
+chat mute, block, DND and quiet-hours settings apply. Push may be delayed or
+dropped; a notification can remain visible after a caller cancels, and opening
+it checks the current call inbox rather than automatically answering. On iOS,
+Web Push requires a supported installed Home Screen web app and permission; it
+is not a native CallKit incoming-call screen. Test on the actual browsers and
+phones you intend to support. Accepting needs microphone
+permission; video also needs camera permission and may fall back to audio.
+
+## Call history and its retention
+
+`direct_call_history` records one row per ring (caller, recipient, the signal it
+came from, and when it was answered, declined or ended). It is written only when
+the same authenticated inbox would have delivered the ring, so a blocked caller
+or a ring outside its 40-second life cannot appear in someone's history. A row is
+marked answered when the recipient joins the room — that is evidence of a join,
+not of audible media, and the UI should not claim more.
+
+Rows are pruned 90 days after `started_at` by the cleanup job's
+`sweepOldCallHistory` (`CALL_HISTORY_RETENTION_MS`). Measuring from the start and
+not from the end is deliberate: a caller that crashed before closing the record
+leaves an un-ended row, and those are exactly the rows that would otherwise never
+expire.
+
+## TURN configuration
+
+Without a relay, restrictive networks may prevent media from connecting even
+when signalling works. Supply a coturn-compatible server and set both values on
+the server, then redeploy:
+
+```
+TURN_URLS=turns:turn.example.com:443?transport=tcp,turn:turn.example.com:3478
+TURN_SHARED_SECRET=<coturn static-auth-secret>
+```
+
+The server mints one-hour TURN REST credentials using HMAC-SHA1 and returns
+those to authenticated room members. The shared secret never goes to the client.
+TURN is optional and must be operated separately; setting environment variables
+does not prove that the relay, firewall, TLS or quotas are working. Restrict and
+monitor the relay. A live cross-network test is necessary.
+
+## Deployment verification
+
+Use two accounts on separate browsers/devices, ideally separate networks and
+server instances. Verify audio and video, decline, cancellation, no answer,
+permission denial, tab sleep/reconnect, an SSE interruption, and a restrictive
+network with and without TURN. Confirm call indicators and controls with a
+keyboard, screen reader and reduced motion. Avoid claiming these cases passed
+based on local unit tests alone.
+
+
+---
+
+## Earlier architecture notes (historical)
+
+These notes predate the current implementation described above; configuration and status claims here may be out of date.
+
 # Voice and video calls — P2P WebRTC architecture & TURN notes
 
 **Status: implemented (P2P WebRTC Voice & Video for Direct & Group Chats).**

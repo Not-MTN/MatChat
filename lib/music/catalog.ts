@@ -7,10 +7,10 @@
  *   • Every song maps to the SAME MusicTrack shape the player already speaks
  *     (provider "matchat", trackId = song id), so likes, history, the queue and
  *     chat shares keep working unchanged.
- *   • Playlist order is an integer position maintained in JS; the unique
- *     (playlist, song) index makes re-adding a no-op instead of a dupe.
+ *   • Playlist membership writes serialize in the database; integer positions
+ *     define order and the unique (playlist, song) index prevents duplicates.
  */
-import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import {
   chatParticipants,
@@ -26,6 +26,8 @@ import { songToTrack } from "@/lib/music/song-track";
 import type { CatalogSong } from "@/lib/music/song-track";
 import { FORMER_STAFF_LABEL, publicStaffLabel } from "@/lib/permissions";
 import { logger } from "@/lib/log";
+import { containsPattern } from "@/lib/like";
+import { platformRows } from "@/lib/platform-write-lock";
 import { markCatalogUploadsAttached } from "@/lib/uploads";
 
 export type { CatalogSong };
@@ -263,6 +265,49 @@ export async function searchSongs(
   return await withUploaderLabels(db, rows.map(rowToSong));
 }
 
+export type CatalogPageSort = "recent" | "title" | "artist" | "album";
+type CatalogCursor = { q: string; genre: string; sort: CatalogPageSort; key: string; id: string };
+
+/** A bounded, stable keyset page over the complete catalog, not an in-memory slice. */
+export async function searchSongsPage(db: Db, options: { q: string; genre: string; sort: CatalogPageSort; cursor?: string; limit?: number }): Promise<{ items: CatalogSong[]; nextCursor: string | null }> {
+  const q = clean(options.q, 100), genre = clean(options.genre, 60), sort = options.sort;
+  const size = Math.max(1, Math.min(100, options.limit ?? 50));
+  let cursor: CatalogCursor | null = null;
+  if (options.cursor) {
+    try {
+      const v = JSON.parse(Buffer.from(options.cursor, "base64url").toString()) as CatalogCursor;
+      if (!v || v.q !== q || v.genre !== genre || v.sort !== sort || typeof v.key !== "string" || v.key.length > 256 ||
+        typeof v.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.id) ||
+        (sort === "recent" && !Number.isFinite(Date.parse(v.key)))) throw new Error();
+      cursor = v;
+    } catch { throw new Error("Invalid catalog cursor"); }
+  }
+  // Truncate to milliseconds before comparison, matching JavaScript's date
+  // precision; UUID breaks ties so no rows are skipped within a millisecond.
+  const sortKey: SQL = sort === "recent" ? sql`date_trunc('milliseconds', ${musicSongs.createdAt})` : sql`lower(${musicSongs[sort]})`;
+  const conditions: SQL[] = [];
+  if (q) {
+    const like = containsPattern(q);
+    conditions.push(or(ilike(musicSongs.title, like), ilike(musicSongs.artist, like), ilike(musicSongs.album, like), ilike(musicSongs.genre, like))!);
+  }
+  if (genre) conditions.push(sql`exists (select 1 from regexp_split_to_table(coalesce(${musicSongs.genre}, ''), '[,;/|]') as g(value) where lower(btrim(g.value)) = lower(${genre}))`);
+  if (cursor) {
+    const key = sort === "recent" ? sql`${cursor.key}::timestamptz` : sql`${cursor.key}`;
+    conditions.push(sort === "recent"
+      ? or(sql`${sortKey} < ${key}`, and(sql`${sortKey} = ${key}`, lt(musicSongs.id, cursor.id)))!
+      : or(sql`${sortKey} > ${key}`, and(sql`${sortKey} = ${key}`, gt(musicSongs.id, cursor.id)))!);
+  }
+  const rows = await db.select({ song: musicSongs, key: sql<string>`${sortKey}::text` }).from(musicSongs)
+    .where(conditions.length ? and(...conditions) : undefined)
+    .orderBy(sort === "recent" ? desc(sortKey) : asc(sortKey), sort === "recent" ? desc(musicSongs.id) : asc(musicSongs.id))
+    .limit(size + 1);
+  const page = rows.slice(0, size);
+  const last = page[page.length - 1];
+  const nextCursor = rows.length > size && last
+    ? Buffer.from(JSON.stringify({ q, genre, sort, key: last.key, id: last.song.id } satisfies CatalogCursor)).toString("base64url") : null;
+  return { items: await withUploaderLabels(db, page.map(({ song }) => rowToSong(song))), nextCursor };
+}
+
 export async function getSongsByIds(db: Db, ids: string[]): Promise<CatalogSong[]> {
   const clean = ids.filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, 100);
   if (clean.length === 0) return [];
@@ -276,6 +321,17 @@ export async function getSongsByIds(db: Db, ids: string[]): Promise<CatalogSong[
 export async function songById(db: Db, id: string): Promise<CatalogSong | null> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
   const [row] = await db.select().from(musicSongs).where(eq(musicSongs.id, id)).limit(1);
+  return row ? rowToSong(row) : null;
+}
+
+/** Update only display metadata; media URLs and upload ownership never come from this edit. */
+export async function updateSongMetadata(db: Db, id: string, input: { title: string; artist: string; album: string; genre: string | null; year: number | null }): Promise<CatalogSong | null> {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+  const title = clean(input.title, 200), artist = clean(input.artist, 200), album = clean(input.album, 200);
+  if (!title || !artist || !album) throw new Error("Title, artist and album are required");
+  if (input.year !== null && (!Number.isInteger(input.year) || input.year < 1900 || input.year > 2100)) throw new Error("Year must be a real year");
+  const genre = input.genre ? clean(input.genre, 60) || null : null;
+  const [row] = await db.update(musicSongs).set({ title, artist, album, genre, year: input.year, updatedAt: new Date() }).where(eq(musicSongs.id, id)).returning();
   return row ? rowToSong(row) : null;
 }
 
@@ -500,7 +556,7 @@ export async function playlistDetail(db: Db, id: string): Promise<PlaylistDetail
     .from(musicPlaylistSongs)
     .innerJoin(musicSongs, eq(musicSongs.id, musicPlaylistSongs.songId))
     .where(eq(musicPlaylistSongs.playlistId, id))
-    .orderBy(asc(musicPlaylistSongs.position), asc(musicPlaylistSongs.addedAt));
+    .orderBy(asc(musicPlaylistSongs.position), asc(musicPlaylistSongs.addedAt), asc(musicPlaylistSongs.id));
   return {
     ...summary!,
     songs: await withUploaderLabels(db, songRows.map((r) => rowToSong(r.song))),
@@ -561,70 +617,92 @@ export async function createPlaylist(
   return detail!;
 }
 
-/** Append songs at the end of a playlist; duplicates are skipped, order kept. */
-export async function addSongsToPlaylist(
-  db: Db,
-  playlistId: string,
-  songIds: string[],
-  adminId: string
-): Promise<number> {
-  if (!/^[0-9a-f-]{36}$/i.test(playlistId)) throw new Error("Bad playlist");
-  const ids = songIds.filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, 100);
-  if (ids.length === 0) return 0;
-  const [{ maxPos }] = await db
-    .select({ maxPos: sql<number>`coalesce(max(${musicPlaylistSongs.position}), -1)::int` })
-    .from(musicPlaylistSongs)
-    .where(eq(musicPlaylistSongs.playlistId, playlistId));
-  let pos = Number(maxPos) + 1;
-  let added = 0;
-  for (const songId of ids) {
-    const res = await db
-      .insert(musicPlaylistSongs)
-      .values({ playlistId, songId, position: pos, addedBy: adminId })
-      .onConflictDoNothing()
-      .returning({ id: musicPlaylistSongs.id });
-    if (res.length > 0) {
-      added += 1;
-      pos += 1;
-    }
+const playlistUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** All playlist membership writers take the same transaction-scoped lock.
+ * The mutation is a *separate* statement, so Neon READ COMMITTED sees the
+ * winner's state after waiting; interactive transactions aren't available on
+ * Neon HTTP. PGlite uses the same statements in a callback transaction.
+ */
+async function playlistWrite(db: Db, playlistId: string, mutation: SQL): Promise<unknown> {
+  if (!playlistUuid.test(playlistId)) throw new Error("Bad playlist");
+  const lock = sql`select pg_advisory_xact_lock(hashtextextended(${`matchat:playlist-songs:${playlistId.toLowerCase()}`}, 0))`;
+  const write = sql`with changed as (${mutation}), touched as (
+    update music_playlists set updated_at = clock_timestamp()
+    where id = ${playlistId}::uuid and exists (select 1 from changed)
+  ) select * from changed`;
+  if (typeof db.batch === "function") {
+    const result = await db.batch([db.execute(lock), db.execute(write)]);
+    return result[1];
   }
-  await db.update(musicPlaylists).set({ updatedAt: new Date() }).where(eq(musicPlaylists.id, playlistId));
-  return added;
+  return db.transaction(async (tx) => {
+    await tx.execute(lock);
+    return tx.execute(write);
+  });
 }
 
-export async function removeSongFromPlaylist(
-  db: Db,
-  playlistId: string,
-  songId: string
-): Promise<boolean> {
-  const deleted = await db
-    .delete(musicPlaylistSongs)
-    .where(and(eq(musicPlaylistSongs.playlistId, playlistId), eq(musicPlaylistSongs.songId, songId)))
-    .returning({ id: musicPlaylistSongs.id });
-  return deleted.length > 0;
+/** Append without position races or partially committed batches. */
+export async function addSongsToPlaylist(db: Db, playlistId: string, songIds: string[], adminId: string): Promise<number> {
+  const ids = Array.from(new Set(songIds.filter((id) => playlistUuid.test(id)).map((id) => id.toLowerCase()))).slice(0, 200);
+  if (!ids.length) return 0;
+  const input = sql.join(ids.map((id, i) => sql`(${id}::uuid, ${i}::int)`), sql`, `);
+  const result = await playlistWrite(db, playlistId, sql`
+    with incoming(song_id, ordinal) as (values ${input}),
+      base as (select coalesce(max(position), -1)::int as pos from music_playlist_songs where playlist_id = ${playlistId}::uuid)
+    insert into music_playlist_songs (playlist_id, song_id, position, added_by)
+    select ${playlistId}::uuid, incoming.song_id, base.pos + incoming.ordinal + 1, ${adminId}::uuid
+    from incoming cross join base
+    order by incoming.ordinal
+    on conflict (playlist_id, song_id) do nothing returning id`);
+  return platformRows(result).length;
 }
 
-export async function reorderPlaylistSongs(
-  db: Db,
-  playlistId: string,
-  orderedSongIds: string[]
-): Promise<void> {
-  const validIds = orderedSongIds.filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, 200);
-  for (let i = 0; i < validIds.length; i++) {
-    await db
-      .update(musicPlaylistSongs)
-      .set({ position: i })
-      .where(
-        and(
-          eq(musicPlaylistSongs.playlistId, playlistId),
-          eq(musicPlaylistSongs.songId, validIds[i]!)
-        )
-      );
-  }
-  await db
-    .update(musicPlaylists)
-    .set({ updatedAt: new Date() })
-    .where(eq(musicPlaylists.id, playlistId));
+export async function removeSongsFromPlaylist(db: Db, playlistId: string, songIds: string[]): Promise<number> {
+  const ids = Array.from(new Set(songIds.filter((id) => playlistUuid.test(id)))).slice(0, 200);
+  if (!ids.length) return 0;
+  const values = sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `);
+  const result = await playlistWrite(db, playlistId, sql`delete from music_playlist_songs
+    where playlist_id = ${playlistId}::uuid and song_id in (${values}) returning id`);
+  return platformRows(result).length;
+}
+
+export async function removeSongFromPlaylist(db: Db, playlistId: string, songId: string): Promise<boolean> {
+  return (await removeSongsFromPlaylist(db, playlistId, [songId])) > 0;
+}
+
+/** Legacy replacement requires the full current membership; reject stale lists. */
+export async function reorderPlaylistSongs(db: Db, playlistId: string, orderedSongIds: string[]): Promise<boolean> {
+  const ids = orderedSongIds.map((id) => id.toLowerCase());
+  if (!ids.length || ids.length > 200 || ids.some((id) => !playlistUuid.test(id)) || new Set(ids).size !== ids.length) return false;
+  const input = sql.join(ids.map((id, i) => sql`(${id}::uuid, ${i}::int)`), sql`, `);
+  const result = await playlistWrite(db, playlistId, sql`
+    with wanted(song_id, pos) as (values ${input}),
+    valid as (select 1 where
+      (select count(*) from music_playlist_songs where playlist_id = ${playlistId}::uuid) = ${ids.length}
+      and (select count(*) from music_playlist_songs p join wanted w on p.song_id = w.song_id where p.playlist_id = ${playlistId}::uuid) = ${ids.length})
+    update music_playlist_songs p set position = w.pos from wanted w, valid
+    where p.playlist_id = ${playlistId}::uuid and p.song_id = w.song_id returning p.id`);
+  return platformRows(result).length === ids.length;
+}
+
+/** Move one adjacent pair against current server order, or reject a stale view.
+ * Normalising positions also repairs old duplicate/gapped positions. Work is
+ * independent of the request payload size and supports playlists over 200.
+ */
+export async function movePlaylistSong(db: Db, playlistId: string, songId: string, neighborId: string, direction: "up" | "down"): Promise<boolean> {
+  if (!playlistUuid.test(songId) || !playlistUuid.test(neighborId) || songId.toLowerCase() === neighborId.toLowerCase()) return false;
+  const delta = direction === "up" ? -1 : 1;
+  const result = await playlistWrite(db, playlistId, sql`
+    with ranked as materialized (
+      select id, song_id, row_number() over (order by position, added_at, id)::int - 1 as pos
+      from music_playlist_songs where playlist_id = ${playlistId}::uuid
+    ), pair as (
+      select a.pos as src, b.pos as dst from ranked a cross join ranked b
+      where a.song_id = ${songId}::uuid and b.song_id = ${neighborId}::uuid and b.pos = a.pos + ${delta}
+    )
+    update music_playlist_songs p set position = case when r.pos = pair.src then pair.dst when r.pos = pair.dst then pair.src else r.pos end
+    from ranked r, pair where p.id = r.id returning p.id`);
+  return platformRows(result).length > 0;
 }
 
 export async function updatePlaylist(

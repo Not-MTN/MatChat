@@ -1,7 +1,7 @@
 "use client";
 import { Trans, useT } from "@/lib/i18n";
 import { ReportDialog } from "@/components/chat/ReportForm";
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { chatTitle, isTempId } from "@/lib/chat-format";
@@ -40,6 +40,7 @@ import { ChatEmptyState } from "@/components/chat/ChatEmptyState";
 import { ThreadSkeleton } from "@/components/chat/ThreadSkeleton";
 import { JumpToLatest } from "@/components/chat/JumpToLatest";
 import { useThreadScroll } from "@/components/chat/use-thread-scroll";
+import { useThreadAnchor } from "@/components/chat/use-thread-anchor";
 import { useThreadMarks } from "@/components/chat/use-thread-marks";
 import { haptics } from "@/lib/haptics";
 import { ComposerStatusStrip } from "./ComposerStatusStrip";
@@ -53,7 +54,9 @@ import { SlashCommandPalette } from "./SlashCommandPalette";
 import { SecretChatBanner } from "./SecretChatBanner";
 import { ScheduledSend } from "./ScheduledSend";
 import { ChatSearchPanel, useChatSearchPanel } from "./ChatSearchPanel";
+import { DiscoveryHint } from "./DiscoveryHint";
 import { useJumpRequest } from "./use-jump-request";
+import { useMessageJump } from "./use-message-jump";
 import { Popover } from "./Popover";
 import { EmojiPickerPanel } from "./EmojiPicker";
 import { FlagReportIcon } from "@/components/ui/AppIcons";
@@ -65,6 +68,7 @@ import { AttachmentComposer } from "./AttachmentComposer";
 import { useComposerCaret } from "./use-composer-caret";
 import { ComposerActions } from "./ComposerActions";
 import { CreatePollModal } from "./CreatePollModal";
+import { ReminderSheet } from "./ReminderSheet";
 import { ReactionRosterSheet, useReactionRoster } from "./ReactionRosterSheet";
 import { useMessageTranslations } from "./use-message-translations";
 import { sounds } from "@/lib/sounds";
@@ -94,6 +98,7 @@ import {
   XMini,
   LinkIcon,
   TranslateIcon,
+  TimerIcon,
   } from "./icons";
 
 import { RecorderBar } from "./RecorderBar";
@@ -168,7 +173,6 @@ export function ChatWindow({
   } = useMessages(chatId, !!chat && chat.type !== "secret");
   const [loadingOlder, setLoadingOlder] = useState(false);
   /** Scroll position captured before older rows are prepended. */
-  const pendingAnchor = useRef<{ height: number; top: number } | null>(null);
   const { data: me } = useMe();
   const t = useT();
   const { prefs } = usePrefs();
@@ -255,6 +259,9 @@ export function ChatWindow({
   const { onKeystroke, stopTyping, onActivity } = useActivitySignal(chatId);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const virtualRef = useRef<{ scrollToMessage: (id: string) => boolean; offsetForMessage: (id: string) => number | null } | null>(null);
+  const [listMode, setListMode] = useState({ chatId, full: false });
+  const fullList = listMode.chatId === chatId && listMode.full;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
   const attachBtnRef = useRef<HTMLButtonElement>(null);
@@ -265,6 +272,7 @@ export function ChatWindow({
   const [forwarding, setForwarding] = useState<MessageRow[] | null>(null);
   /** Message whose edit history is open in the modal. */
   const [editHistoryFor, setEditHistoryFor] = useState<MessageRow | null>(null);
+  const [reminderMessageId, setReminderMessageId] = useState<string | null>(null);
   /** Index of the highlighted row in the @mention autocomplete. */
   const [mentionIndex, setMentionIndex] = useState(0);
   /** True while a file is being dragged over the thread. */
@@ -403,44 +411,7 @@ export function ChatWindow({
 
 
 
-  /**
-   * Bring the reader to a message and flash it.
-   *
-   * This is the jump half of the old `useThreadNav`. It is kept because the chat
-   * line needs it for reasons that have nothing to do with threads: tapping a
-   * quoted reply, or arriving from a notification, has to land on the row even
-   * when that row is outside the loaded window — hence `loadMessageContext`, which
-   * splices the missing neighbourhood in before we look for the node.
-   */
-  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
-  const clearHighlight = useCallback(() => setHighlightedMessageId(null), []);
-  const jumpToMessage = useCallback(
-    async (messageId: string) => {
-      const find = () =>
-        scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
-
-      let el = find();
-      if (!el) {
-        const loaded = await loadMessageContext(messageId);
-        if (!loaded) {
-          toast("Couldn't find that message");
-          return;
-        }
-        // Let React paint the spliced-in rows before looking for the node.
-        await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
-        el = find();
-        if (!el) return;
-      }
-
-      el.scrollIntoView({ block: "center", behavior: "smooth" });
-      setHighlightedMessageId(messageId);
-      window.setTimeout(
-        () => setHighlightedMessageId((current) => (current === messageId ? null : current)),
-        1400
-      );
-    },
-    [loadMessageContext, scrollRef]
-  );
+  const { highlightedMessageId, clearHighlight, jumpToMessage } = useMessageJump(scrollRef, virtualRef, loadMessageContext);
   // Arrive on a message from outside the thread (a global search result).
   useJumpRequest(jumpRequest, jumpToMessage);
   // The in-chat search box under the header.
@@ -493,48 +464,14 @@ export function ChatWindow({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [clearHighlight, closeAllPopovers, setEditing, setReplyTo]);
 
-  /**
-   * Pull in older history when the user scrolls near the top, keeping their
-   * place.
-   *
-   * Prepending rows grows the scroll container upwards, which would otherwise
-   * yank the viewport away from whatever the reader was looking at. Capturing
-   * scrollHeight before the update and restoring the delta afterwards pins the
-   * content visually still — the standard fix, and the reason this cannot live
-   * in the data layer.
-   */
+  const captureAnchor = useThreadAnchor(messages, scrollRef, virtualRef);
   const fetchOlder = useCallback(async () => {
-    const el = scrollRef.current;
-    if (!el || loadingOlder || !hasMoreOlder) return;
-
-    pendingAnchor.current = { height: el.scrollHeight, top: el.scrollTop };
+    if (!scrollRef.current || loadingOlder || !hasMoreOlder) return;
     setLoadingOlder(true);
-    try {
-      const added = await loadOlder();
-      if (added === 0) pendingAnchor.current = null;
-    } finally {
-      setLoadingOlder(false);
-    }
-  }, [loadOlder, loadingOlder, hasMoreOlder]);
-
-  // Near the top: pull the next page. The guard inside `fetchOlder` makes this
-  // idempotent, so a scroll that stays near the top costs nothing.
-  useEffect(() => {
-    if (nearTop) void fetchOlder();
-  }, [nearTop, fetchOlder]);
-
-  /**
-   * Restore the anchor in a layout effect rather than a rAF: this runs after
-   * React has committed the prepended rows but before the browser paints, so
-   * the jump is never visible.
-   */
-  useLayoutEffect(() => {
-    const anchor = pendingAnchor.current;
-    const el = scrollRef.current;
-    if (!anchor || !el) return;
-    pendingAnchor.current = null;
-    el.scrollTop = el.scrollHeight - anchor.height + anchor.top;
-  }, [messages]);
+    try { await loadOlder(() => captureAnchor(chatId)); }
+    finally { setLoadingOlder(false); }
+  }, [chatId, loadOlder, loadingOlder, hasMoreOlder, captureAnchor]);
+  useEffect(() => { if (nearTop) void fetchOlder(); }, [nearTop, fetchOlder]);
 
   const toggleEmoji = () => toggleEmojiAt(emojiBtnRef.current);
 
@@ -744,8 +681,8 @@ export function ChatWindow({
   // component's state, so every keystroke re-renders ChatWindow, and an inline
   // arrow here would re-render every bubble on screen per character typed.
   const holdToSelect = useCallback(
-    (m: MessageRow) => { closeAllPopovers(); selectFromHold(m.id); },
-    [closeAllPopovers, selectFromHold]
+    (m: MessageRow) => { if (selectable) { closeAllPopovers(); selectFromHold(m.id); } else { openMore(m.id); } },
+    [selectable, closeAllPopovers, selectFromHold, openMore]
   );
   const openTimed = useCallback((id: string) => void openTimedFlow(id), [openTimedFlow]);
 
@@ -1262,18 +1199,17 @@ export function ChatWindow({
         focusMode={focusMode}
         onToggleFocus={onToggleFocus}
       />
-
       {subHeader}
-
+      {!isSecret && !searchOpen && !selectable && messages.length > 0 && <DiscoveryHint userId={currentUserId} id="message-actions" text="Hold a message for actions, including reminders. Use More actions on a keyboard or mouse." />}
       {searchOpen && (
         <ChatSearchPanel
           chatId={chatId}
           secret={isSecret}
+          direct={chat?.type === "direct"}
           onJump={(messageId) => void jumpToMessage(messageId)}
           onClose={closeSearch}
         />
       )}
-
       {/* End-to-end-encryption banner, above the pinned strip. Owns the
           verification state and the sheet it opens. */}
       {isSecret && <SecretChatBanner chatId={chatId} peerName={title} ready={secretReady === "ready"} />}
@@ -1324,7 +1260,7 @@ export function ChatWindow({
       {/* Messages */}
       <div
         ref={scrollRef}
-        data-thread-scroll=""
+        data-thread-scroll="" data-chat-id={chatId}
         onScroll={onScroll}
         className="chat-backdrop min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-[calc(0.75rem+var(--mc-mini-player-h,0px))] sm:px-6"
       >
@@ -1358,6 +1294,8 @@ export function ChatWindow({
           </div>
         )}
 
+        {messages.length > 150 && <button type="button" className="min-h-11 text-xs text-mist" onClick={() => setListMode({ chatId, full: !fullList })}><Trans text={fullList ? "Use efficient message list" : "Show all loaded messages"} /></button>}
+
         {isError && (
           <div className="mx-auto max-w-md rounded-xl bg-danger/10 px-4 py-3 text-center text-sm text-danger">
             {(error as Error)?.message ?? "Couldn't load messages"}
@@ -1376,7 +1314,8 @@ export function ChatWindow({
           Null for an ordinary chat, where nothing is transformed.
         */}
         <SecretChatProvider chatId={isSecret ? chatId : null}>
-        <MessageGroup
+        <MessageGroup key={chatId}
+          scrollRef={scrollRef} virtualRef={virtualRef} virtualize={messages.length > 150 && !fullList}
           messages={messages}
           currentUserId={currentUserId}
           group={chat?.type === "group"}
@@ -1466,7 +1405,7 @@ export function ChatWindow({
         width={200}
         zIndex={70}
       >
-        <div className="overflow-hidden rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-sm">
+        <div className="max-h-[min(70vh,32rem)] overflow-y-auto rounded-2xl border border-line/60 bg-pop/90 p-1 shadow-pop backdrop-blur-sm">
           {moreMessage && (
             <MenuGroup>
               <MenuItem icon={<ReplyIcon />} onClick={() => moreMessage && startReply(moreMessage)}>
@@ -1522,6 +1461,11 @@ export function ChatWindow({
               )}
               {/* Timed media and secret content get no link: their body is
                   either sealed or does not outlive the viewer. */}
+              {!moreMsgDeleted && !moreMessage.pending && !moreMessage.timedSeconds && !isSecret && (
+                <MenuItem icon={<TimerIcon size={16} />} onClick={() => { setReminderMessageId(moreMessage.id); closeAllPopovers(); }}>
+                  <Trans text="Remind me" />
+                </MenuItem>
+              )}
               {!moreMsgDeleted && !moreMessage.timedSeconds && !isSecret && (
                 <MenuItem icon={<LinkIcon />} onClick={() => moreMessage && copyMessageLink(moreMessage)}>
                   <Trans text={"Copy link"} />
@@ -1578,9 +1522,8 @@ export function ChatWindow({
           )}
         </div>
       </Popover>
-
+      <ReminderSheet messageId={reminderMessageId} onClose={() => setReminderMessageId(null)} />
       <ReportDialog targetId={reportMessage?.chatId === chatId ? reportMessage.id : null} onClose={() => setReportMessage(null)} />
-
       {/* Drag-and-drop target hint */}
       {dragging && !readOnlyChannel && (
         <div data-file-drop-overlay="" className="pointer-events-none fixed inset-3 z-[55] flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/70 bg-accent/10 backdrop-blur-sm">
@@ -1589,7 +1532,6 @@ export function ChatWindow({
           </span>
         </div>
       )}
-
       {/* Confirm-and-caption sheet for staged files */}
       {pendingFiles && pendingFiles.length > 0 && (
         <AttachmentComposer

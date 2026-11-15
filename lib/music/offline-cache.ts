@@ -67,7 +67,13 @@ export function isTrackCachedOffline(
   return entries.some((e) => e.key === k);
 }
 
-export async function cacheTrackOffline(track: MusicTrack): Promise<boolean> {
+/** Ask the browser to reduce automatic eviction; this is a request, not a guarantee. */
+export async function requestOfflinePersistence(): Promise<boolean | null> {
+  if (typeof navigator === "undefined" || !navigator.storage?.persist) return null;
+  try { return await navigator.storage.persist(); } catch { return null; }
+}
+
+export async function cacheTrackOffline(track: MusicTrack, onProgress?: (fraction: number | null) => void): Promise<boolean> {
   if (typeof window === "undefined" || !("caches" in window)) return false;
   hydrate();
   const audioUrl = track.sourceUrl?.trim() || track.previewUrl?.trim();
@@ -78,7 +84,20 @@ export async function cacheTrackOffline(track: MusicTrack): Promise<boolean> {
     const audioRes = await fetch(audioUrl, { credentials: "same-origin" });
     if (!audioRes.ok) return false;
     const cloned = audioRes.clone();
-    const blob = await cloned.blob();
+    const total = Number(audioRes.headers.get("content-length"));
+    let sizeBytes = 0;
+    onProgress?.(null);
+    if (cloned.body) {
+      const reader = cloned.body.getReader();
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        sizeBytes += value.byteLength;
+        onProgress?.(Number.isFinite(total) && total > 0 ? Math.min(1, sizeBytes / total) : null);
+      }
+    } else {
+      sizeBytes = (await cloned.blob()).size;
+    }
     await cache.put(audioUrl, audioRes);
 
     if (track.artworkUrl) {
@@ -93,7 +112,7 @@ export async function cacheTrackOffline(track: MusicTrack): Promise<boolean> {
       key,
       track,
       audioUrl,
-      sizeBytes: blob.size,
+      sizeBytes,
       cachedAt: new Date().toISOString(),
     });
     persist();
@@ -170,7 +189,18 @@ export async function resolveOfflineBlobUrl(
   try {
     const cache = await window.caches.open(CACHE_NAME);
     const match = await cache.match(found.audioUrl);
-    if (!match) return null;
+    if (!match) {
+      // Storage may have been evicted while localStorage survived. Only prune
+      // the exact entry checked: a newer download must not be removed by this
+      // asynchronous lookup. Storage failures are caught below, not treated as
+      // eviction. Playback then falls back to the network as usual.
+      if (entries.includes(found)) {
+        entries = entries.filter((entry) => entry !== found);
+        persist();
+        emit();
+      }
+      return null;
+    }
     const blob = await match.blob();
     const objUrl = URL.createObjectURL(blob);
     blobUrlCache.set(key, objUrl);

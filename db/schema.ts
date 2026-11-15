@@ -1067,6 +1067,38 @@ export const recoveryBotLinkChallenges = pgTable(
   })
 );
 
+/** Direct-call signalling history. A joined room does not prove media was audible. */
+export const directCallHistory = pgTable("direct_call_history", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  chatId: uuid("chat_id").notNull().references(() => chats.id, { onDelete: "cascade" }),
+  callerId: uuid("caller_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  recipientId: uuid("recipient_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  signalId: bigint("signal_id", { mode: "number" }).notNull(),
+  withVideo: boolean("with_video").default(false).notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
+  answeredAt: timestamp("answered_at", { withTimezone: true }),
+  declinedAt: timestamp("declined_at", { withTimezone: true }),
+  endedAt: timestamp("ended_at", { withTimezone: true }),
+}, (table) => ({
+  signalIdx: uniqueIndex("direct_call_history_signal_idx").on(table.signalId),
+  chatIdx: index("direct_call_history_chat_idx").on(table.chatId, table.startedAt),
+  recipientIdx: index("direct_call_history_recipient_idx").on(table.recipientId, table.startedAt),
+}));
+
+/** Private reminder metadata; message contents are never copied here. */
+export const messageReminders = pgTable("message_reminders", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  messageId: uuid("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
+  chatId: uuid("chat_id").notNull().references(() => chats.id, { onDelete: "cascade" }),
+  remindAt: timestamp("remind_at", { withTimezone: true }).notNull(),
+  notifiedAt: timestamp("notified_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  dueIdx: index("message_reminders_due_idx").on(table.notifiedAt, table.remindAt),
+  userIdx: index("message_reminders_user_idx").on(table.userId, table.remindAt),
+}));
+
 /**
  * A poll attached to one message.
  *
@@ -1087,6 +1119,9 @@ export const polls = pgTable(
     /** [{ id: 0..n, label: string }] — order is the id, so a ballot is one integer. */
     options: jsonb("options").notNull(),
     allowMultiple: boolean("allow_multiple").default(false).notNull(),
+    /** Anonymous to chat members, not to the server that stores ballots. */
+    anonymous: boolean("anonymous").default(false).notNull(),
+    closesAt: timestamp("closes_at", { withTimezone: true }),
     /** The creator may close it early; a closed poll is read-only for everyone. */
     closedAt: timestamp("closed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -1898,6 +1933,7 @@ export const voiceRoomSignals = pgTable(
       table.id
     ),
     senderIdx: index("voice_room_signals_sender_idx").on(table.senderId),
+    incomingIdx: index("voice_room_signals_incoming_idx").on(table.recipientId, table.kind, table.createdAt),
   })
 );
 

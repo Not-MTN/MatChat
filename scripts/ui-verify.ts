@@ -43,8 +43,11 @@ const lockTails = new Map<string, Promise<void>>();
 Object.defineProperty(dom.window.navigator, "locks", {
   configurable: true,
   value: {
-    request<T>(name: string, task: () => Promise<T>): Promise<T> {
-      const run = (lockTails.get(name) ?? Promise.resolve()).then(task);
+    request<T>(name: string, optionsOrTask: LockOptions | ((lock: Lock | null) => Promise<T>), callback?: (lock: Lock | null) => Promise<T>): Promise<T> {
+      const options = typeof optionsOrTask === "function" ? {} : optionsOrTask;
+      const task = typeof optionsOrTask === "function" ? optionsOrTask : callback!;
+      if (options.ifAvailable && lockTails.has(name)) return Promise.resolve(task(null));
+      const run = (lockTails.get(name) ?? Promise.resolve()).then(() => task({ name, mode: "exclusive" }));
       const tail = run.then(() => {}, () => {});
       lockTails.set(name, tail);
       void tail.then(() => { if (lockTails.get(name) === tail) lockTails.delete(name); });
@@ -5714,8 +5717,7 @@ async function main() {
       "a node that announces itself five times a second is a fire alarm, not a courtesy"
     );
 
-    // ── the gate, on real timers: 40 ms is long enough to observe and short
-    //    enough that the suite does not wait on a human-scale window ──
+    // ── Exercise real timers with enough margin for a loaded CI worker. ──
     const log: string[] = [];
     function Probe({ ms }: { ms: number }) {
       const gate = useUndoGate<{ t: string }>({
@@ -5736,14 +5738,14 @@ async function main() {
         React.createElement("span", { "data-held": "1" }, gate.held ? `${gate.held.label}|${gate.secondsLeft}` : "none")
       );
     }
-    const probe = await render(React.createElement(Probe, { ms: 40 }));
+    const probe = await render(React.createElement(Probe, { ms: 400 }));
     const tap = async (sel: string) => {
       await act(async () => {
         (probe.host.querySelector(sel) as HTMLButtonElement).click();
       });
     };
     const held = () => probe.host.querySelector("[data-held]")?.textContent ?? "";
-    const settle = (ms = 140) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+    const settle = (ms = 550) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 
     await tap('[data-arm="a"]');
     check(held() === "a|1", "an armed send is held, and the strip has a second left on it", held());
@@ -5898,8 +5900,8 @@ async function main() {
       "the chat shows the end-to-end-encrypted banner and the waiting state"
     );
     check(
-      banner.includes("only you and this device can read these messages"),
-      "the banner says the messages are readable on THIS device, not on any device"
+      banner.includes("encrypted on your devices"),
+      "the banner says encryption happens on the participants’ devices"
     );
     check(
       chatWindow.includes("<SecretChatBanner") && !chatWindow.includes("End-to-end encrypted"),
@@ -6081,8 +6083,8 @@ async function main() {
       "a trusted number is indicated in the chat after the comparison"
     );
     check(
-      (verifiedBanner.host.textContent ?? "").includes("only you and this device can read these messages"),
-      "…and the banner still states that the keys never leave this device"
+      (verifiedBanner.host.textContent ?? "").includes("encrypted on your devices"),
+      "…and the banner still says the chat is encrypted on the devices"
     );
     await act(async () => {
       verifiedBanner.root.unmount();
@@ -6941,8 +6943,9 @@ async function main() {
     // ── And the upload side is sealed before the bytes leave the device ──────
     const uploads = readFileSync("components/chat/use-chat-uploads.ts", "utf8");
     check(
-      uploads.includes("sealSecretFileForUpload(chatId, file)") &&
-        uploads.includes("uploadFile(payload.file, opts)"),
+      uploads.includes("establishSecretSession(opts.chatId)") &&
+        uploads.includes("sealSecretFileForUpload(opts.chatId, file)") &&
+        uploads.includes("uploadFile(payload.file, { ...opts, resumable: false })"),
       "the upload path hands storage the sealed file, and only that"
     );
     check(
@@ -7310,9 +7313,9 @@ async function main() {
 
     // ── Nothing about the key is offered to anybody but this device ──────────
     check(
-      verifiedText.includes("only you and this device can read these messages") &&
-        quietText.includes("only you and this device can read these messages"),
-      "every state of the banner still says the messages are readable on this device alone"
+      verifiedText.includes("encrypted on your devices") &&
+        quietText.includes("encrypted on your devices"),
+      "every state of the banner still describes device-side encryption"
     );
 
     g.fetch = sectionFetch;
@@ -8933,6 +8936,16 @@ async function main() {
       );
       check(fetchPutsAborted > 0, "…and the dead fetch is aborted via its AbortSignal, not left hanging forever");
 
+      // Cancellation must not fall through to an XHR retry after fetch aborts.
+      const fastCancel = new AbortController();
+      const beforeFast = instances.length;
+      const fastCancelled = uploadFile(smallFile, { kind: "audio", signal: fastCancel.signal }).catch((err: Error) => err);
+      await wait(20);
+      fastCancel.abort();
+      const fastError = await fastCancelled;
+      check(fastError instanceof Error && fastError.name === "AbortError", "cancelling a small direct upload reports cancellation");
+      check(instances.length === beforeFast, "…and does not restart the cancelled transfer using XHR");
+
       // (b) A small-file PUT that answers 403 still reports 403, not a stall.
       g.fetch = (async (url: string) => {
         const u = String(url);
@@ -8973,6 +8986,22 @@ async function main() {
         "…while a small-file PUT that answers 200 completes normally, and completeUpload follows it",
         JSON.stringify(goodSmall)
       );
+
+      // Cancelling after the storage PUT, while verification is pending, must
+      // also stop the completion request and never stage a completed file.
+      let completionStarted = false;
+      g.fetch = (async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (u.endsWith("/api/uploads/init")) return initResponse("presigned") as never;
+        if (u.endsWith("/api/uploads/complete")) { completionStarted = true; return hangingPut(init) as never; }
+        return { ok: true, status: 200, json: async () => ({}) } as never;
+      }) as unknown as typeof fetch;
+      const completionCancel = new AbortController();
+      const pendingCompletion = uploadFile(smallFile, { kind: "audio", signal: completionCancel.signal }).catch((err: Error) => err);
+      await wait(20);
+      completionCancel.abort();
+      const completionError = await pendingCompletion;
+      check(completionStarted && completionError instanceof Error && completionError.name === "AbortError", "cancellation propagates through upload verification and does not stage the file");
 
       // ── XHR path (large files + proxy) ─────────────────────────────────────
 
@@ -9054,6 +9083,15 @@ async function main() {
       );
       const postXhr = instances.find((x) => x.method === "POST" && x.url === "/api/uploads");
       check(!!postXhr && postXhr.aborted, "…and that request is aborted as well");
+
+      const proxyCancel = new AbortController();
+      const proxyCancelled = uploadFile(smallFile, { kind: "audio", signal: proxyCancel.signal }).catch((err: Error) => err);
+      await wait(20);
+      const cancelledPost = instances[instances.length - 1];
+      proxyCancel.abort();
+      const proxyError = await proxyCancelled;
+      check(cancelledPost.method === "POST" && cancelledPost.aborted, "cancelling a proxy upload aborts the live request");
+      check(proxyError instanceof Error && proxyError.name === "AbortError", "…and reports cancellation instead of a network error or timeout");
 
       // (h) A real refusal on the XHR path still reports the refusal, not a stall.
       g.fetch = (async (url: string) => {
@@ -10331,17 +10369,17 @@ async function main() {
     await act(async () => {
       await sleep(600);
     });
-    check(holds === 1, "holding a message still selects it", `holds=${holds}`);
+    check(holds === 0, "the hold waits for release before opening actions", `holds=${holds}`);
+    await touch("touchend", 200, 300);
+    check(holds === 1, "releasing a held message opens its actions", `holds=${holds}`);
 
-    // The browser still emits a click when the finger lifts.
+    // A defensive fallback also swallows a synthetic click on the old row.
     await act(async () => {
       row.querySelector("button")!.dispatchEvent(
         new dom.window.MouseEvent("click", { bubbles: true, cancelable: true })
       );
     });
     check(clicks === 0, "a hold does not also open the message menu on release");
-
-    await touch("touchend", 200, 300);
 
     // ── a hold that drifts is a drag, not a hold ────────────────────────────
     await touch("touchstart", 200, 300);
@@ -10396,16 +10434,16 @@ async function main() {
     await act(async () => {
       await sleep(600);
     });
-    check(
-      holds === 2,
-      "with a selection already open, a hold still adds the next message",
-      `holds=${holds}`
-    );
     await act(async () => {
       const ev = new dom.window.Event("touchend", { bubbles: true, cancelable: true });
       Object.defineProperty(ev, "touches", { value: [], configurable: true });
       selRow.dispatchEvent(ev);
     });
+    check(
+      holds === 2,
+      "with a selection already open, a hold still adds the next message",
+      `holds=${holds}`
+    );
 
     await act(async () => {
       mounted.root.unmount();
@@ -19465,6 +19503,41 @@ async function main() {
     check(src.includes('action: "react"') && src.includes('action: "enqueue"') && src.includes('action: "popNext"'), "reactions, shared queue and host playback reach the party API");
   }
 
+  section("Call push worker expiry and actions");
+  {
+    const { runInNewContext } = await import("node:vm");
+    const handlers: Record<string, (event: { data: { json: () => unknown }; waitUntil: (task: Promise<unknown>) => void }) => void> = {};
+    const shown: Array<{ title: string; options: { actions: unknown[]; tag: string } }> = [];
+    const worker = {
+      addEventListener: (name: string, callback: typeof handlers[string]) => { handlers[name] = callback; },
+      registration: { showNotification: async (title: string, options: { actions: unknown[]; tag: string }) => { shown.push({ title, options }); } },
+    };
+    runInNewContext(readFileSync(join(resolve(__dirname, ".."), "public/sw.js"), "utf8"), { self: worker, Date, URL, URLSearchParams });
+    const push = async (payload: unknown) => {
+      let work: Promise<unknown> | undefined;
+      handlers.push!({ data: { json: () => payload }, waitUntil: (task) => { work = task; } });
+      if (work) await work;
+    };
+    await push({ kind: "call", expiresAt: Date.now() - 1, chatId: "chat" });
+    check(shown.length === 0, "expired call push is not displayed");
+    await push({ kind: "call", expiresAt: Date.now() + 30_000, chatId: "chat", tag: "call:chat" });
+    check(shown.length === 1 && shown[0]?.options.actions.length === 0 && shown[0]?.options.tag === "call:chat", "live call alert has a separate tag and no message actions");
+    await push({ title: "Message", chatId: "chat" });
+    check(shown.length === 2 && shown[1]?.options.actions.length === 2, "normal message notification actions remain intact");
+  }
+
+  section("Voice transcription privacy and compact presentation");
+  {
+    const root = resolve(__dirname, "..");
+    const media = readFileSync(join(root, "components/chat/MessageMedia.tsx"), "utf8");
+    const route = readFileSync(join(root, "app/api/voice-transcription/route.ts"), "utf8");
+    check(!media.includes("SpeechRecognition"), "transcription never activates a microphone to listen to a played message");
+    check(media.includes("<Modal open={captionOpen}") && media.includes("Send to OpenAI and transcribe"), "transcript is on demand in a compact consent dialog");
+    check(media.includes("!secretChatId && !timed && !isEncryptedAttachment(a)"), "secret and timed voice messages do not offer the action");
+    check(route.includes("requireUnlockedUser") && route.includes("chatParticipants.userId, gate.user.id") && route.includes('file.chatType === "secret"') && route.includes("file.timed"), "server independently gates membership and protected media");
+    check(route.includes("uploadIntents.actualSize") && route.includes("TRANSCRIPTION_OPENAI_API_KEY") && route.includes("consent: z.literal(true)"), "server requires measured size, explicit configuration and consent");
+  }
+
   section("63zb. Voice waveform uses actual audio and accessible seeking");
   {
     const fs = await import("node:fs");
@@ -19971,6 +20044,22 @@ async function main() {
       "Escape declines — the one notification in the app you can refuse without aiming"
     );
 
+    // An inbox repair can find a ring without an SSE chat id; duplicates do not
+    // reopen a declined call, and a successful empty inbox clears a cancelled one.
+    const oldFetch = g.fetch;
+    let calls: unknown[] = [{ id: 101, chatId: "c1", senderId: "u-caller", callerName: "Nadia", callerImage: null, withVideo: false, createdAt: new Date().toISOString() }];
+    g.fetch = (async () => new Response(JSON.stringify({ calls }), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch;
+    await act(async () => { await rtc.refreshIncomingCallInbox("u-callee"); });
+    check(!!inc.host.querySelector("[data-incoming-call]"), "inbox fallback opens a call without an SSE frame");
+    await act(async () => { await rtc.declineIncomingCall(); await rtc.refreshIncomingCallInbox("u-callee"); });
+    check(!inc.host.querySelector("[data-incoming-call]"), "a duplicate inbox result does not re-ring a declined call");
+    calls = [{ id: 102, chatId: "c1", senderId: "u-caller", callerName: "Nadia", callerImage: null, withVideo: false, createdAt: new Date().toISOString() }];
+    await act(async () => { await rtc.refreshIncomingCallInbox("u-callee"); });
+    check(!!inc.host.querySelector("[data-incoming-call]"), "a new call from the same person can ring");
+    calls = [];
+    await act(async () => { await rtc.refreshIncomingCallInbox("u-callee"); });
+    check(!inc.host.querySelector("[data-incoming-call]"), "caller cancellation clears the ringing screen");
+    g.fetch = oldFetch;
     await act(async () => {
       inc.root.unmount();
       inc.host.remove();
@@ -20647,6 +20736,91 @@ async function main() {
       problem = (error as Error).message;
     }
     check(problem === null, "the stylesheet parses (an unbalanced brace is a blank app)", problem ?? "");
+  }
+
+  section("73. A poll bubble names its voters — unless the poll promised not to");
+  {
+    /*
+     * The composer offers "Hide who voted", and the server decides what that
+     * means: an anonymous poll answers with an empty votersByOption map. What is
+     * left — and what this section is for — is that the bubble draws both cases:
+     * names under the option they picked, nothing at all when the poll is
+     * anonymous. A toggle whose two states render identically is the bug the
+     * review found; a component test is the only place it can be seen.
+     */
+    const { PollBubble } = await import("../components/chat/PollBubble");
+    const realFetch = g.fetch;
+    const row = (pollId: string) => ({
+      id: "2b7c1f5e-0000-4000-8000-000000000001",
+      type: "poll",
+      content: "Which day?",
+      metadata: { poll: { id: pollId, allowMultiple: false, options: [
+        { index: 0, label: "Monday" }, { index: 1, label: "Tuesday" }] } },
+      senderId: "2b7c1f5e-0000-4000-8000-000000000002",
+      createdAt: new Date().toISOString(),
+    });
+    const answer = (pollId: string, anonymous: boolean) => ({
+      poll: {
+        id: pollId,
+        chatId: "2b7c1f5e-0000-4000-8000-000000000003",
+        messageId: "2b7c1f5e-0000-4000-8000-000000000001",
+        question: "Which day?",
+        options: [
+          { index: 0, label: "Monday", votes: 1 },
+          { index: 1, label: "Tuesday", votes: 1 },
+        ],
+        allowMultiple: false,
+        anonymous,
+        closesAt: null,
+        closedAt: null,
+        totalVoters: 2,
+        myVotes: [],
+        votersByOption: anonymous ? {} : { 0: [{ id: "u-alice", name: "Alice" }], 1: [{ id: "u-bob", name: "Bob" }] },
+        votersTruncated: false,
+        creatorId: "2b7c1f5e-0000-4000-8000-000000000002",
+      },
+    });
+    // Distinct poll ids: usePoll caches per id for 30s, so reusing one would show
+    // the first answer twice and the check would pass for the wrong reason.
+    const signedId = "11111111-1111-4111-8111-111111111111";
+    const anonymousId = "22222222-2222-4222-8222-222222222222";
+    // Only the poll route answers with the tally; everything else the provider
+    // tree asks for (the chat list, presence) answers with an empty list, or the
+    // render dies on a `.filter` over a poll body.
+    const serve = (body: unknown) => {
+      g.fetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const payload = url.includes("/api/polls/") ? body : [];
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+    };
+
+    serve(answer(signedId, false));
+    const signed = await render(withProviders(el(PollBubble, { message: row(signedId), mine: true })));
+    await until(() => (signed.host.textContent ?? "").includes("Alice"));
+    const signedText = signed.host.textContent ?? "";
+    check(signedText.includes("Alice") && signedText.includes("Bob"),
+      "a signed poll lists who picked each option", signedText.slice(0, 120));
+    check(signed.host.querySelectorAll("[data-poll-voters-for]").length === 2,
+      "…under the option they picked, not in one undifferentiated list");
+    await act(async () => { signed.root.unmount(); });
+
+    serve(answer(anonymousId, true));
+    const anonymous = await render(withProviders(el(PollBubble, { message: row(anonymousId), mine: true })));
+    // Wait for the tally, not for the option labels: the labels come from the
+    // message row the bubble already has, so "Monday" is on screen before the
+    // answer is — and asserting then is a race that passes on a fast machine.
+    await until(() => (anonymous.host.textContent ?? "").includes("Anonymous to other members"));
+    const anonymousText = anonymous.host.textContent ?? "";
+    check(!anonymousText.includes("Alice") && !anonymousText.includes("Bob"),
+      "an anonymous poll names nobody, while still showing the counts", anonymousText.slice(0, 120));
+    check(anonymousText.includes("Anonymous to other members") && anonymousText.includes("2 votes"),
+      "…and says so, so a reader does not wonder where the names went");
+    await act(async () => { anonymous.root.unmount(); });
+    g.fetch = realFetch;
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

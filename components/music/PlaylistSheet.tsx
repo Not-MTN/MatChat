@@ -78,6 +78,12 @@ export function PlaylistSheet({
   );
   const shelfPlaying = currentIsFromPlaylist && player.status === "playing";
 
+  const moveSong = (index: number, offset: number) => {
+    const target = index + offset;
+    if (songsOp.isPending || target < 0 || target >= songs.length) return;
+    songsOp.mutate({ id: playlistId, op: "move", songId: songs[index]!.id, neighborId: songs[target]!.id, direction: offset < 0 ? "up" : "down" }, { onError: () => toast.error(localizedUi("Playlist changed or could not be updated. Try again.")) });
+  };
+
   const playAll = (start = 0) => {
     if (tracks.length) void playMusicBatch(tracks, start, "library");
   };
@@ -266,8 +272,11 @@ export function PlaylistSheet({
                 index={i}
                 tracks={tracks}
                 isAdmin={canCollaborate}
+                busy={songsOp.isPending}
+                count={songs.length}
+                onMove={(offset) => moveSong(i, offset)}
                 onRemove={() => {
-                  songsOp.mutate({ id: playlistId, op: "remove", songIds: [s.id] });
+                  songsOp.mutate({ id: playlistId, op: "remove", songIds: [s.id] }, { onError: () => toast.error(localizedUi("Could not remove song")) });
                 }}
               />
             ))}
@@ -294,17 +303,17 @@ export function PlaylistSheet({
                 onAdd={(id) => {
                   songsOp.mutate(
                     { id: playlistId, op: "add", songIds: [id] },
-                    { onSuccess: () => toast("Added") }
+                    { onSuccess: () => toast("Added"), onError: () => toast.error(localizedUi("Could not add song")) }
                   );
                 }}
                 onAddMany={(ids) => {
                   setAdding(true);
                   songsOp.mutate(
                     { id: playlistId, op: "add", songIds: ids },
-                    { onSuccess: () => { toast(`Added ${ids.length} songs`); setAdding(false); } }
+                    { onSuccess: () => toast(`Added ${ids.length} songs`), onError: () => toast.error(localizedUi("Could not add songs")), onSettled: () => setAdding(false) }
                   );
                 }}
-                adding={adding}
+                adding={adding || songsOp.isPending}
               />
             )}
           </div>
@@ -377,12 +386,18 @@ function PlaylistRow({
   tracks,
   isAdmin,
   onRemove,
+  onMove,
+  busy,
+  count,
 }: {
   song: CatalogSong;
   index: number;
   tracks: MusicTrack[];
   isAdmin: boolean;
   onRemove: () => void;
+  onMove: (offset: number) => void;
+  busy: boolean;
+  count: number;
 }) {
   const localizedUi = useUiText();
   const track = songToTrack(song);
@@ -463,8 +478,12 @@ function PlaylistRow({
         <Heart filled={saved} />
       </button>
       {isAdmin ? (
+        <span className="flex items-center">
+        <button type="button" disabled={busy || index === 0} onClick={() => onMove(-1)} aria-label={`Move ${song.title} up in playlist`} className="h-9 w-8 rounded-full text-mist hover:bg-hover disabled:opacity-30">↑</button>
+        <button type="button" disabled={busy || index === count - 1} onClick={() => onMove(1)} aria-label={`Move ${song.title} down in playlist`} className="h-9 w-8 rounded-full text-mist hover:bg-hover disabled:opacity-30">↓</button>
         <button
           type="button"
+          disabled={busy}
           onClick={onRemove}
           aria-label={`Remove ${song.title} from playlist`}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover hover:text-danger"
@@ -473,6 +492,7 @@ function PlaylistRow({
             <path d="M18 6L6 18M6 6l12 12" />
           </svg>
         </button>
+        </span>
       ) : null}
     </div>
   );

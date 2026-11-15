@@ -8,7 +8,8 @@ writes user-visible messages into chats.
 MatChat deletes things on a schedule: expired sign-in sessions, spent reset
 tokens, unread-message events older than their replay window, expired invite
 links, old login events, unfinished uploads and their objects, expired timed
-media, stale rate-limit buckets and expired link previews.
+media, stale rate-limit buckets, expired link previews, reminders that have
+already fired and direct-call history past its window.
 
 Nothing in the app deletes those inline. A write path that also cleans up is a
 write path whose latency depends on how much garbage has accumulated, and on a
@@ -250,8 +251,8 @@ invalid.
 ## Order of sweeps
 
 User-visible expiry first (timed media, tokens, sessions), then the prunes that
-keep request-path queries fast (events, invites, login events, rate buckets), then
-the sweeps that talk to external storage last. Storage is slowest, can fail
+keep request-path queries fast (events, reminders, call history, invites, login
+events, rate buckets), then the sweeps that talk to external storage last. Storage is slowest, can fail
 independently of the database, and is the part worth retrying on its own — so it
 never sits in front of something a user is waiting on.
 
@@ -314,3 +315,20 @@ holds one row per job name, so `cleanup` and `scheduled` are two rows with two
 `total_runs` counters — checking that maintenance is alive tells you nothing about
 whether the send queue is being drained, which is the difference between a job that
 is broken and a job nobody ever scheduled.
+
+## Message reminders
+
+The scheduled job also claims due message reminders and attempts Web Push. Run
+`/api/cron/scheduled` regularly; opportunistic flushes during app traffic are not
+an independent clock. Claim-before-send avoids repeated notifications, but a
+worker crash, disabled push, quiet hours, or provider failure can prevent delivery.
+The reminder remains in the activity sheet. Secret and timed messages are excluded,
+and membership and message visibility are rechecked before an attempt.
+
+Once a reminder has fired, the cleanup job deletes it after 30 days
+(`REMINDER_RETENTION_MS` in lib/constants.ts, applied by `sweepNotifiedReminders`).
+A *pending* reminder is never swept: `notified_at is null` is both the due-scan and
+the retention predicate, so a row cannot be removed before the job that owes the
+notification has claimed it. Direct-call history is pruned the same way after 90
+days (`sweepOldCallHistory`), measured from `started_at` so a call that was never
+closed still expires.

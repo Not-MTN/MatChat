@@ -19,7 +19,8 @@ import {
   canViewPlaylist,
   deletePlaylist,
   playlistDetail,
-  removeSongFromPlaylist,
+  removeSongsFromPlaylist,
+  movePlaylistSong,
   reorderPlaylistSongs,
   updatePlaylist,
 } from "@/lib/music/catalog";
@@ -45,10 +46,10 @@ const patchSchema = z.object({
     .optional(),
 });
 
-const putSchema = z.object({
-  op: z.enum(["add", "remove", "reorder"]),
-  songIds: z.array(z.string().trim().min(1).max(64)).min(1).max(200),
-});
+const putSchema = z.discriminatedUnion("op", [
+  z.object({ op: z.enum(["add", "remove", "reorder"]), songIds: z.array(z.uuid()).min(1).max(200) }),
+  z.object({ op: z.literal("move"), songId: z.uuid(), neighborId: z.uuid(), direction: z.enum(["up", "down"]) }),
+]);
 
 export async function GET(
   req: NextRequest,
@@ -140,11 +141,13 @@ export async function PUT(
   if (parsed.data.op === "add") {
     await addSongsToPlaylist(db, id, parsed.data.songIds, user.id);
   } else if (parsed.data.op === "remove") {
-    for (const songId of parsed.data.songIds) {
-      await removeSongFromPlaylist(db, id, songId);
-    }
+    await removeSongsFromPlaylist(db, id, parsed.data.songIds);
+  } else if (parsed.data.op === "move") {
+    if (!(await movePlaylistSong(db, id, parsed.data.songId, parsed.data.neighborId, parsed.data.direction)))
+      return NextResponse.json({ error: "Playlist changed. Refresh and try again.", code: "conflict" }, { status: 409 });
   } else {
-    await reorderPlaylistSongs(db, id, parsed.data.songIds);
+    if (!(await reorderPlaylistSongs(db, id, parsed.data.songIds)))
+      return NextResponse.json({ error: "Playlist changed. Refresh and try again.", code: "conflict" }, { status: 409 });
   }
   const detail = await playlistDetail(db, id);
   return NextResponse.json({ playlist: detail });

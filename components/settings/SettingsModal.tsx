@@ -14,6 +14,7 @@ import { signOutAndLeave } from "@/lib/auth-client";
 import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "@/components/ui/Modal";
 import { Field as FormField, Select as FormSelect, SettingRow, Slider, Toggle } from "@/components/ui/Field";
+import { SecretKeyBackupSection } from "@/components/settings/SecretKeyBackupSection";
 import { RecoveryBotsSection } from "@/components/settings/RecoveryBotsSection";
 import { usePrefs } from "@/components/providers";
 import {
@@ -1556,6 +1557,8 @@ function PrivacyPage({
           <RecoveryBotsSection embedded />
         </div>
       </section>
+
+      <SecretKeyBackupSection />
 
       <section>
         <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog"><Trans text={"Who can see"} /></h3>

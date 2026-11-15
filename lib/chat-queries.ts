@@ -746,7 +746,7 @@ export function useMessages(chatId: string | null, ordinaryChat = false) {
     setHasMoreOlder(true);
   }
 
-  const loadOlder = useCallback(async (): Promise<number> => {
+  const loadOlder = useCallback(async (beforeMerge?: () => void): Promise<number> => {
     if (!chatId || loadingOlder.current === chatId || !hasMoreOlder) return 0;
 
     const current = queryClient.getQueryData<MessageRow[]>(key) ?? [];
@@ -767,6 +767,7 @@ export function useMessages(chatId: string | null, ordinaryChat = false) {
       if (older.length < DEFAULT_MESSAGES_PER_PAGE) setHasMoreOlder(false);
       if (older.length === 0) return 0;
 
+      beforeMerge?.();
       queryClient.setQueryData<MessageRow[]>(key, (prev) =>
         mergeMessages(older, prev ?? [])
       );
@@ -1790,9 +1791,14 @@ export type PollView = {
   question: string;
   options: { index: number; label: string; votes: number }[];
   allowMultiple: boolean;
+  anonymous: boolean;
+  closesAt: string | null;
   closedAt: string | null;
   totalVoters: number;
   myVotes: number[];
+  /** Named ballots per option; empty for an anonymous poll. Mirrors lib/queries.ts. */
+  votersByOption: Record<number, { id: string; name: string }[]>;
+  votersTruncated: boolean;
   creatorId: string;
 };
 
@@ -1815,6 +1821,8 @@ export function useCreatePoll() {
       question: string;
       options: string[];
       allowMultiple?: boolean;
+      anonymous?: boolean;
+      closesAt?: string | null;
       replyToId?: string | null;
       clientKey?: string;
     }) => postJson<{ ok: boolean; pollId: string; messageId: string }>(`/api/chats/${encodeURIComponent(fields.chatId)}/polls`, fields),

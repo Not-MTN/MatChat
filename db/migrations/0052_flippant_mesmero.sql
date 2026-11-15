@@ -1,0 +1,1 @@
+CREATE INDEX "voice_room_signals_incoming_idx" ON "voice_room_signals" USING btree ("recipient_id","kind","created_at");

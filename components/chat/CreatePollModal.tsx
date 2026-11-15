@@ -54,6 +54,8 @@ function Body({
   const [question, setQuestion] = useState("");
   const [options, setOptions] = useState<string[]>(["", ""]);
   const [allowMultiple, setAllowMultiple] = useState(false);
+  const [anonymous, setAnonymous] = useState(false);
+  const [closesAt, setClosesAt] = useState("");
   const listRef = useRef<HTMLDivElement | null>(null);
   const create = useCreatePoll();
 
@@ -76,7 +78,11 @@ function Body({
 
   const submit = () => {
     if (!canSend) return;
-    const payload = { chatId, question: question.trim(), options: filled, allowMultiple };
+    const instant = closesAt ? new Date(closesAt) : null;
+    if (instant && (!Number.isFinite(instant.getTime()) || instant.getTime() <= Date.now() + 30_000)) {
+      toast.error(translateStaticLabel("Choose a closing time at least 30 seconds from now.")); return;
+    }
+    const payload = { chatId, question: question.trim(), options: filled, allowMultiple, anonymous, closesAt: instant?.toISOString() ?? null };
     create.mutate(payload, {
       onSuccess: (result) => {
         onCreated({ pollId: result.pollId, messageId: result.messageId });
@@ -166,6 +172,13 @@ function Body({
             </span>
           </span>
         </label>
+        <label className="mt-3 flex items-start gap-2.5 rounded-xl border border-line/60 bg-panel-2/70 p-3">
+          <input type="checkbox" checked={anonymous} onChange={(e) => setAnonymous(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[var(--accent)]" />
+          <span><span className="block text-sm font-semibold text-ink"><PersianText text="Hide who voted" /></span>
+            <span className="block text-xs text-mist"><PersianText text="Off: members see which options each person picked. On: only the counts are shown. The server still records ballots to enforce one vote per person, and this can't be changed afterwards." /></span></span>
+        </label>
+        <label htmlFor="poll-closes-at" className="mt-3 block text-xs text-mist"><PersianText text="Closing time (optional)" /></label>
+        <input id="poll-closes-at" type="datetime-local" value={closesAt} onChange={(e) => setClosesAt(e.target.value)} className="mc-input mt-1" />
       </div>
 
       <div className="border-t border-line/60 px-4 py-3">

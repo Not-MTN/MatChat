@@ -4356,13 +4356,13 @@ async function main() {
     const sw = readFileSync(join(process.cwd(), "public/sw.js"), "utf8");
 
     check(
-      /actions: chatId\s*\?/.test(sw) &&
+      /actions: chatId && !payload.kind\s*\?/.test(sw) &&
         sw.includes('{ action: "reply", title: "Reply" }') &&
         sw.includes('{ action: "read", title: "Mark read" }'),
       "a notification for a conversation offers Reply and Mark read — and only when there is one"
     );
     check(
-      sw.includes("actions: chatId") && /actions: chatId\s*\?\s*\[[\s\S]*?\]\s*:\s*\[\]/.test(sw),
+      sw.includes("actions: chatId && !payload.kind") && /actions: chatId && !payload.kind\s*\?\s*\[[\s\S]*?\]\s*:\s*\[\]/.test(sw),
       "…and offers nothing at all when the payload names no chat, rather than acting on an unknown one"
     );
 
@@ -11260,6 +11260,10 @@ async function main() {
       "npm run verify\n",
       "npm run verify:ui",
       "npm run verify:storage",
+      "npm run verify:player",
+      "npm run verify:resumable",
+      "npm run verify:blob-pools",
+      "npm run verify:upload-lock-browser",
       "npm run verify:auth",
       "npm run verify:email-change",
       "npm run audit:routes",
@@ -11542,7 +11546,7 @@ async function main() {
     const src = readFileSync(join(process.cwd(), "lib/push.ts"), "utf8");
     check(src.includes("fitPushPayload(payload)"), "the send path fits the payload (a helper nobody calls is a test fixture, not a fix)");
     check(/classifyPushFailure\(err\)/.test(src) && /classifyPushFailure\(err2\)/.test(src), "both attempts classify before deciding to prune");
-    check(/TTL: 60 \* 60 \* 24/.test(src), "a stale notification is dropped by the service instead of arriving days late");
+    check(/TTL: args.callRecipientId \? 30 : 60 \* 60 \* 24/.test(src), "a stale notification is dropped by the service instead of arriving days late");
     // Code, not prose: the module EXPLAINS why there is no timer (see the comment
     // in the retry path), so matching the bare word would flag the documentation.
     check(
@@ -12505,7 +12509,7 @@ async function main() {
     );
     // The recipient-level decision, sliced out of the file: what matters here is
     // what the *skip* is allowed to consider, and an @mention must not be in it.
-    const loopStart = pushSrc.indexOf("for (const r of recipients)");
+    const loopStart = pushSrc.indexOf("for (const r of eligibleRecipients)");
     const loopBody = pushSrc.slice(loopStart, pushSrc.indexOf("for (const t of r.targets)", loopStart));
     check(loopStart > 0 && loopBody.length > 0, "the recipient loop was found to inspect");
     check(/isQuietNow\(r\.quietHours/.test(loopBody), "the whole user is skipped before any device is touched");
@@ -13465,6 +13469,59 @@ async function main() {
     check(found?.addedBy === "Night Owl", "…and search reads carry the same credit");
     check((await catalog.getSongsByIds(db, [song.id]))[0]?.addedBy === "Night Owl", "…as do id lookups (the share/recommend paths)");
 
+    const edited = await catalog.updateSongMetadata(db, song.id, { title: "Nick Test Song Edited", artist: "Tester", album: "Nick Album", genre: "Rock", year: 2020 });
+    check(edited?.title === "Nick Test Song Edited" && edited.genre === "Rock" && edited.year === 2020, "catalog metadata edits persist");
+    check(edited?.audioUrl === song.audioUrl && edited?.artworkUrl === song.artworkUrl, "metadata edits do not change verified media");
+    let invalidEdit = false;
+    try { await catalog.updateSongMetadata(db, song.id, { title: " ", artist: "Tester", album: "Album", genre: null, year: null }); } catch { invalidEdit = true; }
+    check(invalidEdit, "metadata edits reject blank required fields");
+
+    // Hundreds of rows with identical sort keys and timestamps exercise the
+    // tie-break cursor, including matches well beyond the legacy 200-row cap.
+    const pagedRows = await db.insert(schema.musicSongs).values(Array.from({ length: 235 }, (_, i) => ({
+      title: `Pagination Fixture ${String(i % 4).padStart(2, "0")}`,
+      artist: "Pagination Artist", album: "Pagination Album", genre: i === 234 ? "Rock; Rare Genre" : "Rock",
+      audioUrl: "/demo-audio/test.wav", artworkUrl: "/demo-audio/test.jpg", uploadedBy: nickCurator,
+      createdAt: new Date("2025-01-01T00:00:00.000Z"),
+    }))).returning({ id: schema.musicSongs.id });
+    for (const sort of ["recent", "title", "artist", "album"] as const) {
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = await catalog.searchSongsPage(db, { q: "Pagination Fixture", genre: "rock", sort, limit: 37, cursor: cursor ?? undefined });
+        seen.push(...page.items.map((item) => item.id));
+        cursor = page.nextCursor;
+      } while (cursor && seen.length < 300);
+      check(seen.length === 235 && new Set(seen).size === 235, `catalog ${sort} pages include all rows exactly once across ties`);
+    }
+    const rarePage = await catalog.searchSongsPage(db, { q: "Pagination Fixture", genre: "rare genre", sort: "title" });
+    check(rarePage.items.length === 1 && rarePage.items[0]?.id === pagedRows[234]?.id, "genre filtering covers the complete catalog and split tags");
+    let rejectedCursor = false;
+    try { await catalog.searchSongsPage(db, { q: "", genre: "", sort: "recent", cursor: "bogus" }); } catch { rejectedCursor = true; }
+    check(rejectedCursor, "invalid catalog cursor is rejected");
+    const largePlaylist = await catalog.createPlaylist(db, nickCurator, { title: "Large order fixture", origin: "user", visibility: "private" });
+    await catalog.addSongsToPlaylist(db, largePlaylist.id, pagedRows.slice(0, 200).map((row) => row.id), nickCurator);
+    await catalog.addSongsToPlaylist(db, largePlaylist.id, pagedRows.slice(200).map((row) => row.id), nickCurator);
+    let largeOrder = (await catalog.playlistDetail(db, largePlaylist.id))!.songs.map((item) => item.id);
+    check(largeOrder.length === 235, "playlist appends all 235 songs without a hidden 100-song cap");
+    check(await catalog.movePlaylistSong(db, largePlaylist.id, largeOrder[210]!, largeOrder[209]!, "up"), "adjacent move works beyond 200 songs");
+    const movedOrder = (await catalog.playlistDetail(db, largePlaylist.id))!.songs.map((item) => item.id);
+    check(movedOrder[209] === largeOrder[210] && movedOrder[210] === largeOrder[209], "large playlist move preserves the rest of the order");
+    check(!(await catalog.movePlaylistSong(db, largePlaylist.id, largeOrder[210]!, largeOrder[209]!, "up")), "stale move is rejected instead of overwriting a collaborator");
+    largeOrder = movedOrder;
+    const simultaneous = await Promise.all([
+      catalog.movePlaylistSong(db, largePlaylist.id, largeOrder[0]!, largeOrder[1]!, "down"),
+      catalog.movePlaylistSong(db, largePlaylist.id, largeOrder[220]!, largeOrder[221]!, "down"),
+      catalog.addSongsToPlaylist(db, largePlaylist.id, [song.id], nickCurator),
+    ]);
+    const afterConcurrent = (await catalog.playlistDetail(db, largePlaylist.id))!.songs.map((item) => item.id);
+    check(simultaneous[0] === true && simultaneous[1] === true && simultaneous[2] === 1 && afterConcurrent.length === 236 &&
+      afterConcurrent[0] === largeOrder[1] && afterConcurrent[220] === largeOrder[221] && afterConcurrent[235] === song.id,
+      "serialized concurrent disjoint moves and add preserve all edits");
+    check(!(await catalog.reorderPlaylistSongs(db, largePlaylist.id, largeOrder.slice(0, 200))), "legacy stale or partial replacement is rejected");
+    await catalog.deletePlaylist(db, largePlaylist.id);
+    await db.delete(schema.musicSongs).where(inArray(schema.musicSongs.id, pagedRows.map((row) => row.id)));
+
     const playlist = await catalog.createPlaylist(db, nickCurator, {
       title: "Nick Test Playlist",
       songIds: [song.id],
@@ -13746,6 +13803,32 @@ async function main() {
       "an unknown poll id reads as null rather than as an empty poll"
     );
 
+    // Deadline and member-facing anonymity: the server still stores each ballot.
+    const deadlinePoll = await createPollMessage(db, { chatId: chatAB, creatorId: aliceId,
+      question: "Private choices?", options: ["Yes", "No"], anonymous: true, closesAt: new Date(Date.now() + 60_000) });
+    const anonymousVote = await setPollVotes(db, deadlinePoll.pollId, bob.id, [1]);
+    const anonymousView = await pollViewForUser(db, deadlinePoll.pollId, aliceId);
+    check(anonymousVote.ok && anonymousView?.anonymous === true && anonymousView.totalVoters === 1 && anonymousView.myVotes.length === 0,
+      "anonymous polls expose counts and the viewer's own ballot, not another member's ballot");
+    // The flag has to DO something: an "anonymous" poll that still listed the
+    // voters would be the worst of both — a privacy promise in the composer and a
+    // roster in the bubble.
+    check(anonymousView !== null && Object.keys(anonymousView.votersByOption).length === 0 && anonymousView.votersTruncated === false,
+      "…and names their voters to nobody, while the ballots remain in the table");
+    await db.update(schema.polls).set({ closesAt: new Date(Date.now() - 1000) }).where(eq(schema.polls.id, deadlinePoll.pollId));
+    const lateVote = await setPollVotes(db, deadlinePoll.pollId, bob.id, [0]);
+    check(!lateVote.ok && lateVote.reason === "closed" && !!(await pollViewForUser(db, deadlinePoll.pollId, aliceId))?.closedAt,
+      "expired polls read as closed and reject a late ballot");
+
+    const { createReminder, listReminders, deleteReminder } = await import("../lib/reminders");
+    const reminder = await createReminder(db, aliceId, created.message.id, new Date(Date.now() + 60_000));
+    check(!!reminder && (await listReminders(db, aliceId)).some((r) => r.id === reminder.id) && !(await listReminders(db, bob.id)).some((r) => r.id === reminder.id),
+      "reminders are visible only to their owner");
+    check(await createReminder(db, outsider.id, created.message.id, new Date(Date.now() + 60_000)) === null,
+      "nonmembers cannot create reminders for a message");
+    check(!!reminder && !(await deleteReminder(db, bob.id, reminder.id)) && await deleteReminder(db, aliceId, reminder.id),
+      "only the reminder owner can delete it");
+
     // Voting: whole-ballot replace, tallies per option, distinct voter count.
     const aliceVote = await setPollVotes(db, created.pollId, aliceId, [1]);
     check(aliceVote.ok, "alice can vote");
@@ -13778,6 +13861,14 @@ async function main() {
       "…but only MY ballot is reported as mine",
       JSON.stringify(aliceSees?.myVotes)
     );
+    // A poll that did not opt out of names lists them, per option: it is the only
+    // behaviour that makes the composer's toggle mean anything.
+    const namedZero = aliceSees?.votersByOption[0]?.map((v) => v.id) ?? [];
+    const namedTwo = aliceSees?.votersByOption[2]?.map((v) => v.id) ?? [];
+    check(namedZero.length === 1 && namedZero[0] === bob.id && namedTwo.length === 1 && namedTwo[0] === aliceId,
+      "a signed poll lists who picked each option, and nobody under an option they did not pick",
+      JSON.stringify(aliceSees?.votersByOption));
+    check(aliceSees?.votersTruncated === false, "…and reports that the list is complete");
 
     // Retracting is a ballot of zero, and it also removes the voter from the count.
     const retract = await setPollVotes(db, created.pollId, bob.id, []);
@@ -13864,9 +13955,48 @@ async function main() {
       },
     });
     const neonPathVote = await setPollVotes(batchDb, multi.pollId, bob.id, [1]);
-    check(neonPathVote.ok && JSON.stringify(neonPathVote.poll.myVotes) === "[1]" && prepared.length === 3 &&
-      /pg_advisory_xact_lock/.test(prepared[0]) && /^delete/i.test(prepared[1]) && /^insert/i.test(prepared[2]),
-      "the Neon driver batches lock, delete and insert in order and updates the real test database");
+    check(neonPathVote.ok && JSON.stringify(neonPathVote.poll.myVotes) === "[1]" && prepared.length === 6 &&
+      /pg_advisory_xact_lock/.test(prepared[0]) && /for update/i.test(prepared[1]) && /for key share/i.test(prepared[2]) &&
+      /set_config/i.test(prepared[3]) && /^delete/i.test(prepared[4]) && /^insert/i.test(prepared[5]),
+      "the Neon driver locks the poll and membership, decides, then atomically replaces the ballot");
+
+    // Force the state to change after the preflight read but before the Neon
+    // transaction, the exact former TOCTOU window.
+    const racePoll = await createPollMessage(db, { chatId: chatAB, creatorId: aliceId, question: "Race?", options: ["A", "B"] });
+    const closingDb = new Proxy(batchDb, { get(target, property, receiver) {
+      if (property === "batch") return async (...args: any[]) => {
+        await db.update(schema.polls).set({ closesAt: new Date(Date.now() - 1000) }).where(eq(schema.polls.id, racePoll.pollId));
+        return (neon.batch as any)(...args);
+      };
+      return Reflect.get(target, property, receiver);
+    }});
+    const racedDeadline = await setPollVotes(closingDb, racePoll.pollId, bob.id, [0]);
+    check(!racedDeadline.ok && racedDeadline.reason === "closed" && (await pollViewForUser(db, racePoll.pollId, bob.id))?.totalVoters === 0,
+      "a deadline passing after preflight but before the ballot transaction refuses the vote");
+    const manualRacePoll = await createPollMessage(db, { chatId: chatAB, creatorId: aliceId, question: "Manual close race?", options: ["A", "B"] });
+    const manualClosingDb = new Proxy(batchDb, { get(target, property, receiver) {
+      if (property === "batch") return async (...args: any[]) => {
+        const closed = await closePoll(db, manualRacePoll.pollId, aliceId);
+        if (!closed.ok) throw new Error("Could not close race fixture");
+        return (neon.batch as any)(...args);
+      };
+      return Reflect.get(target, property, receiver);
+    }});
+    const racedClose = await setPollVotes(manualClosingDb, manualRacePoll.pollId, bob.id, [0]);
+    check(!racedClose.ok && racedClose.reason === "closed" && (await pollViewForUser(db, manualRacePoll.pollId, bob.id))?.totalVoters === 0,
+      "a manual close after preflight but before the transaction refuses the vote");
+    await db.insert(schema.chatParticipants).values({ chatId: chatAB, userId: outsider.id });
+    const memberRacePoll = await createPollMessage(db, { chatId: chatAB, creatorId: aliceId, question: "Member race?", options: ["A", "B"] });
+    const removedDb = new Proxy(batchDb, { get(target, property, receiver) {
+      if (property === "batch") return async (...args: any[]) => {
+        await db.delete(schema.chatParticipants).where(and(eq(schema.chatParticipants.chatId, chatAB), eq(schema.chatParticipants.userId, outsider.id)));
+        return (neon.batch as any)(...args);
+      };
+      return Reflect.get(target, property, receiver);
+    }});
+    const racedMember = await setPollVotes(removedDb, memberRacePoll.pollId, outsider.id, [0]);
+    check(!racedMember.ok && racedMember.reason === "not-found" && (await pollViewForUser(db, memberRacePoll.pollId, aliceId))?.totalVoters === 0,
+      "membership removed after preflight but before the transaction cannot cast a ballot");
 
     await client.exec(`CREATE FUNCTION reject_test_neon_ballot() RETURNS trigger AS $$
       BEGIN IF NEW.option_index = 2 THEN RAISE EXCEPTION 'injected neon ballot failure'; END IF; RETURN NEW; END;
@@ -22254,6 +22384,7 @@ async function main() {
       buildVoiceIceServers,
       joinOrHeartbeatVoiceRoom,
       leaveVoiceRoom,
+      listIncomingCalls,
       pollVoiceSignals,
       sendVoiceSignal,
     } = await import("../lib/voice-rooms");
@@ -22384,6 +22515,45 @@ async function main() {
       ice.length >= 1 && JSON.stringify(ice).includes("stun:"),
       "voice rooms publish zero-cost STUN ICE servers out of the box"
     );
+
+    // TURN credentials are short-lived, user-specific and never include the secret.
+    const oldTurnUrls = process.env.TURN_URLS;
+    const oldTurnSecret = process.env.TURN_SHARED_SECRET;
+    process.env.TURN_URLS = "turn:relay.example:3478,turns:relay.example:443?transport=tcp";
+    process.env.TURN_SHARED_SECRET = "test-turn-secret";
+    const relay = buildVoiceIceServers(u1!.id).find((entry) => typeof entry.username === "string");
+    const { createHmac } = await import("node:crypto");
+    check(!!relay?.username && relay.username.endsWith(`:${u1!.id}`) &&
+      relay.credential === createHmac("sha1", "test-turn-secret").update(relay.username).digest("base64") &&
+      !JSON.stringify(relay).includes("test-turn-secret"), "TURN mints user-bound credentials without exposing its secret");
+    if (oldTurnUrls === undefined) delete process.env.TURN_URLS; else process.env.TURN_URLS = oldTurnUrls;
+    if (oldTurnSecret === undefined) delete process.env.TURN_SHARED_SECRET; else process.env.TURN_SHARED_SECRET = oldTurnSecret;
+
+    await joinOrHeartbeatVoiceRoom(db, dmId, u1!.id, { muted: false, deafened: false });
+    const ring = await sendVoiceSignal(db, { chatId: dmId, senderId: u1!.id, recipientId: u2!.id, kind: "ring", payload: { callerName: "Impersonated", withVideo: true } });
+    const calls = await listIncomingCalls(db, u2!.id);
+    check(ring.ok && calls.length === 1 && calls[0].callerName === "DJ Nova" && calls[0].withVideo, "inbox shows a live direct call with the real account identity");
+    check((await listIncomingCalls(db, u3!.id)).length === 0, "a stranger cannot see the call");
+    const { recordDirectRing, recordDirectAnswer, recordDirectLeave, listCallHistory } = await import("../lib/call-history");
+    if (ring.ok) { await recordDirectRing(db, ring.id, u2!.id); await recordDirectRing(db, ring.id, u2!.id); }
+    check((await listCallHistory(db, u2!.id, dmId)).length === 1 && (await listCallHistory(db, u3!.id, dmId)).length === 0,
+      "direct call history deduplicates rings and is private to participants");
+    await blockUser(db, u2!.id, u1!.id);
+    check((await listIncomingCalls(db, u2!.id)).length === 0, "blocked callers do not ring");
+    await unblockUser(db, u2!.id, u1!.id);
+    await joinOrHeartbeatVoiceRoom(db, dmId, u2!.id, { muted: false, deafened: false });
+    check((await listIncomingCalls(db, u2!.id)).length === 0, "answering on another device clears the incoming inbox");
+    await recordDirectAnswer(db, dmId, u2!.id);
+    await recordDirectLeave(db, dmId, u2!.id);
+    const history = await listCallHistory(db, u2!.id, dmId);
+    check(!!history[0]?.answeredAt && !!history[0]?.endedAt,
+      "a recipient joining and leaving records answered and ended timestamps");
+    await leaveVoiceRoom(db, dmId, u2!.id);
+    await sendVoiceSignal(db, { chatId: dmId, senderId: u1!.id, recipientId: u2!.id, kind: "ring", payload: {} });
+    await leaveVoiceRoom(db, grpId, u1!.id);
+    check((await listIncomingCalls(db, u2!.id)).length === 1, "leaving a different room does not delete this call's signals");
+    await leaveVoiceRoom(db, dmId, u1!.id);
+    check((await listIncomingCalls(db, u2!.id)).length === 0, "the caller leaving clears the inbox");
 
     const j1 = await joinOrHeartbeatVoiceRoom(db, grpId, u1!.id, {
       muted: false,
@@ -22881,6 +23051,136 @@ async function main() {
       crossTour === null && crossParty === null,
       "Tournaments and Party Arcade block cross-chat IDOR and non-member actions"
     );
+  }
+
+  /* ══ REVIEW FIXES ═══════════════════════════════════════════════════════════
+   *
+   * Four things that a diff of thirty-eight thousand lines hides, and that no
+   * other section of this file was asking about:
+   *
+   *   1. a LIKE pattern built from user text (a `_` in a username is a wildcard);
+   *   2. a read endpoint with no bucket (the activity feed scans 200 messages);
+   *   3. two new tables with no retention (nothing ever deleted them);
+   *   4. the Blob SDK's API-host override, which a production process must ignore
+   *      because it decides where upload credentials are POSTed.
+   */
+  section("73 · review fixes: escaped patterns, a bounded feed, retention, and the SDK host");
+  {
+    // 1. Patterns. The escaper is the one the activity feed, the file library,
+    //    the music catalog and user search all build their ILIKE from.
+    const { escapeLikePattern, containsPattern } = await import("../lib/like");
+    check(
+      escapeLikePattern("50%_off\\") === "50\\%\\_off\\\\",
+      "LIKE metacharacters (and the escape character itself) are escaped",
+      escapeLikePattern("50%_off\\")
+    );
+    check(containsPattern("a_b") === "%a\\_b%", "…and wrapped exactly once", containsPattern("a_b"));
+
+    // The behaviour, not just the string: a viewer whose username contains an
+    // underscore must not be "mentioned" by a message that only matches the
+    // wildcard.
+    const { recentActivity } = await import("../lib/activity");
+    const [underscoreUser] = await db
+      .insert(schema.users)
+      .values({ email: "review-underscore@example.com", username: "review_user" } as any)
+      .returning({ id: schema.users.id });
+    const activityChat = await createDirectChat(db, bob.id, underscoreUser.id);
+    const exactMessage = await db.insert(schema.messages)
+      .values({ chatId: activityChat, senderId: bob.id, content: "hey @review_user look", type: "text" } as any)
+      .returning({ id: schema.messages.id });
+    const wildcardMessage = await db.insert(schema.messages)
+      .values({ chatId: activityChat, senderId: bob.id, content: "hey @reviewXuser look", type: "text" } as any)
+      .returning({ id: schema.messages.id });
+    const feed = await recentActivity(db, underscoreUser.id, "review_user");
+    const feedIds = feed.messages.map((m) => m.id);
+    check(feedIds.includes(exactMessage[0]!.id), "an exact @mention reaches the activity feed");
+    check(!feedIds.includes(wildcardMessage[0]!.id),
+      "…and a name that only matches the LIKE wildcard does not",
+      "an unescaped `_` would have matched @reviewXuser");
+
+    // 2. The bucket. The route audit only covers mutations, so a read that scans
+    //    200 rows has to be asserted here or it has no ceiling at all.
+    const activitySrc = readFileSync(join(process.cwd(), "app", "api", "activity", "route.ts"), "utf8");
+    check(LIMITS.activityFeed?.max === 30 && LIMITS.activityFeed.windowSeconds === 60,
+      "the activity feed has its own rate-limit bucket");
+    check(/enforceLimit\(db, "activityFeed"/.test(activitySrc),
+      "…and the route enforces it rather than merely declaring it");
+
+    // 3. Retention: the reminders that already fired and the call history past
+    //    its window are deleted by the same job every other expiry runs in. A row
+    //    that is still owed a notification must survive, whatever its age.
+    const jobs = await import("../lib/jobs");
+    const { REMINDER_RETENTION_MS, CALL_HISTORY_RETENTION_MS } = await import("../lib/constants");
+    check(jobs.CLEANUP_SWEEPS.some((sweep) => sweep === jobs.sweepNotifiedReminders) &&
+      jobs.CLEANUP_SWEEPS.some((sweep) => sweep === jobs.sweepOldCallHistory),
+      "both new retention sweeps are registered in CLEANUP_SWEEPS",
+      `${jobs.CLEANUP_SWEEPS.length} sweeps`);
+    const now = new Date();
+    const [keptReminder, spentReminder, pendingReminder] = await db.insert(schema.messageReminders).values([
+      { userId: aliceId, messageId: exactMessage[0]!.id, chatId: activityChat,
+        remindAt: new Date(now.getTime() - 2 * 86400_000), notifiedAt: new Date(now.getTime() - 86400_000) },
+      { userId: aliceId, messageId: wildcardMessage[0]!.id, chatId: activityChat,
+        remindAt: new Date(now.getTime() - REMINDER_RETENTION_MS - 86400_000),
+        notifiedAt: new Date(now.getTime() - REMINDER_RETENTION_MS - 86400_000) },
+      { userId: aliceId, messageId: wildcardMessage[0]!.id, chatId: activityChat,
+        remindAt: new Date(now.getTime() - REMINDER_RETENTION_MS - 86400_000) },
+    ] as any).returning({ id: schema.messageReminders.id, notifiedAt: schema.messageReminders.notifiedAt });
+    const reminderSweep = await jobs.sweepNotifiedReminders(db, now);
+    const survivingReminders = await db.select({ id: schema.messageReminders.id })
+      .from(schema.messageReminders)
+      .where(inArray(schema.messageReminders.id, [keptReminder!.id, pendingReminder!.id]));
+    check(reminderSweep["reminders.pruned"] === 1 && survivingReminders.length === 2,
+      "a spent reminder is pruned, a recent one and an unsent one are kept",
+      JSON.stringify(reminderSweep));
+    check(!(await db.select({ id: schema.messageReminders.id }).from(schema.messageReminders)
+      .where(eq(schema.messageReminders.id, spentReminder!.id))).length,
+      "…and the pruned row is really gone");
+
+    await db.insert(schema.directCallHistory).values([
+      { chatId: activityChat, callerId: bob.id, recipientId: underscoreUser.id, signalId: 9_100_001,
+        startedAt: new Date(now.getTime() - CALL_HISTORY_RETENTION_MS - 86400_000) },
+      { chatId: activityChat, callerId: bob.id, recipientId: underscoreUser.id, signalId: 9_100_002,
+        startedAt: new Date(now.getTime() - 86400_000) },
+      // Never closed: retention is measured from started_at, so a crashed caller
+      // cannot leave a row behind forever.
+      { chatId: activityChat, callerId: bob.id, recipientId: underscoreUser.id, signalId: 9_100_003,
+        startedAt: new Date(now.getTime() - CALL_HISTORY_RETENTION_MS - 86400_000) },
+    ] as any);
+    const callSweep = await jobs.sweepOldCallHistory(db, now);
+    const remainingCalls = await db.select({ signalId: schema.directCallHistory.signalId })
+      .from(schema.directCallHistory)
+      .where(inArray(schema.directCallHistory.signalId, [9_100_001, 9_100_002, 9_100_003]));
+    check(callSweep["call-history.pruned"] === 2 && remainingCalls.length === 1 && remainingCalls[0]!.signalId === 9_100_002,
+      "old call history is pruned — including a call that was never closed — and a recent one stays",
+      JSON.stringify(callSweep));
+
+    // 4. The SDK host override. `@vercel/blob` reads VERCEL_BLOB_API_URL inside
+    //    the SDK, so the only place the app can refuse it is before the call.
+    const { refuseBlobSdkHostOverride } = await import("../lib/blob-sdk-host");
+    const productionEnv = { NODE_ENV: "production", VERCEL_BLOB_API_URL: "https://attacker.example" };
+    const refused = refuseBlobSdkHostOverride(productionEnv as NodeJS.ProcessEnv);
+    check(refused && productionEnv.VERCEL_BLOB_API_URL === undefined,
+      "a production process drops VERCEL_BLOB_API_URL before the Blob SDK can read it",
+      "otherwise client upload tokens are minted against that host");
+    const devEnv = { NODE_ENV: "development", VERCEL_BLOB_API_URL: "http://127.0.0.1:4000" };
+    check(!refuseBlobSdkHostOverride(devEnv as NodeJS.ProcessEnv) && devEnv.VERCEL_BLOB_API_URL === "http://127.0.0.1:4000",
+      "…and the protocol tests keep their local override");
+    check(!refuseBlobSdkHostOverride({ NODE_ENV: "production" } as NodeJS.ProcessEnv),
+      "…with nothing to strip, the guard is a no-op");
+    const storageSrc = readFileSync(join(process.cwd(), "lib", "storage.ts"), "utf8");
+    check(/refuseBlobSdkHostOverride\(\);/.test(storageSrc),
+      "the guard runs at the storage module's import, before any SDK call");
+
+    // The half the server cannot take back: a NEXT_PUBLIC_ value is inlined into
+    // the client bundle at build time, so `check:build` is the only gate left. The
+    // assertions here are on the script's source because the script needs a real
+    // `.next` to run and this harness runs before `next build` — CI runs it after,
+    // so a deleted guard is still a red build.
+    const buildCheckSrc = readFileSync(join(process.cwd(), "scripts", "check-build-output.mjs"), "utf8");
+    check(/NEXT_PUBLIC_VERCEL_BLOB_API_URL/.test(buildCheckSrc) && /unless it is unset|is set at build time/.test(buildCheckSrc),
+      "the build fails when the Blob SDK host override is baked into the client bundle");
+    check(/BLOB_READ_WRITE_TOKEN/.test(buildCheckSrc) && /client chunk/.test(buildCheckSrc),
+      "…and the build scans its own output for build-time secrets, as the CI step's name claims");
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

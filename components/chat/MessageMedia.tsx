@@ -18,13 +18,14 @@ import {
 } from "@/lib/player";
 import { formatBytes, formatDuration } from "./uploads";
 import { MediaViewer } from "./MediaViewer";
+import { Modal } from "@/components/ui/Modal";
 import {
   audioPeaks,
   mayStreamFallback,
   progressBytesLabel,
   progressFraction,
 } from "./media-loader";
-import { isEncryptedAttachment, useAttachmentMedia } from "./secret-media";
+import { isEncryptedAttachment, useAttachmentMedia, useSecretChatId } from "./secret-media";
 import { useScreenshotGuard } from "./screenshot-guard";
 
 
@@ -235,7 +236,7 @@ function AttachmentView({
     case "video_message":
       return <VideoMessageCircle a={a} timed={timed} onOpen={onOpen} />;
     case "voice":
-      return <VoicePlayer a={a} mine={mine} />;
+      return <VoicePlayer a={a} mine={mine} timed={timed} />;
     case "audio":
       return <AudioCard a={a} mine={mine} />;
     default:
@@ -877,7 +878,9 @@ function VideoMessageCircle({
  * playing we hold an exclusive lock so music pauses per the pauseMusicMedia pref;
  * releasing it on end/pause lets music resume.
  */
-function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
+function VoicePlayer({ a, mine, timed }: { a: MessageAttachment; mine: boolean; timed: boolean }) {
+  const secretChatId = useSecretChatId();
+  const t = usePersianText();
   const { blobUrl, progress, error, load } = useAttachmentMedia(a);
   const wantPlay = useRef(false);
   const duration = a.duration ?? 0;
@@ -958,6 +961,8 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
   const [speed, setSpeed] = useState<1 | 1.5 | 2>(1);
   const [captionText, setCaptionText] = useState<string | null>(null);
   const [transcribing, setTranscribing] = useState(false);
+  const [captionOpen, setCaptionOpen] = useState(false);
+  const [captionError, setCaptionError] = useState<string | null>(null);
 
   const cycleSpeed = () => {
     const nextSpeed: 1 | 1.5 | 2 = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
@@ -971,41 +976,21 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
     }
   };
 
-  const toggleCaption = () => {
-    if (captionText) {
-      setCaptionText(null);
-      return;
-    }
-    if (typeof window === "undefined") return;
-    const SpeechRec =
-      (window as unknown as { SpeechRecognition?: new () => { lang: string; interimResults: boolean; onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void } }).SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: new () => { lang: string; interimResults: boolean; onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start: () => void } }).webkitSpeechRecognition;
-    if (!SpeechRec) {
-      setCaptionText("Browser live speech recognition is unavailable on this device.");
-      return;
-    }
+  const transcribe = async () => {
+    setCaptionError(null);
+    setTranscribing(true);
     try {
-      setTranscribing(true);
-      const rec = new SpeechRec();
-      rec.lang = navigator.language || "en-US";
-      rec.interimResults = true;
-      rec.onresult = (ev) => {
-        let out = "";
-        for (let i = 0; i < ev.results.length; i++) {
-          out += (ev.results[i]?.[0]?.transcript ?? "") + " ";
-        }
-        if (out.trim()) setCaptionText(out.trim());
-      };
-      rec.onerror = () => {
-        setTranscribing(false);
-        setCaptionText((prev) => prev || "Play the voice note aloud to capture live captions.");
-      };
-      rec.onend = () => setTranscribing(false);
-      rec.start();
-      if (!playing) void toggle();
-    } catch {
+      const response = await fetch("/api/voice-transcription", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ attachmentId: a.id, consent: true }),
+      });
+      const data = await response.json();
+      if (!response.ok || typeof data.text !== "string") throw new Error(data.error || "Transcription failed.");
+      setCaptionText(data.text || "No speech was detected.");
+    } catch (err) {
+      setCaptionError(err instanceof Error ? err.message : "Transcription failed.");
+    } finally {
       setTranscribing(false);
-      setCaptionText("Live speech captioning could not start.");
     }
   };
 
@@ -1088,26 +1073,29 @@ function VoicePlayer({ a, mine }: { a: MessageAttachment; mine: boolean }) {
         >
           {speed}x
         </button>
-        <button
-          type="button"
-          onClick={toggleCaption}
-          className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
-            captionText || transcribing
-              ? "bg-accent text-white"
-              : mine
-                ? "bg-white/15 text-white/90"
-                : "bg-hover-2 text-mist"
-          }`}
-          title="Voice captions (Speech-to-Text)"
-        >
-          CC
-        </button>
+        {!secretChatId && !timed && !isEncryptedAttachment(a) && (
+          <button type="button" onClick={() => setCaptionOpen(true)}
+            className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${mine ? "bg-white/15 text-white/90" : "bg-hover-2 text-mist"}`}
+            aria-label={t("Open voice transcript")} title={t("Voice transcript")}>CC</button>
+        )}
       </div>
-      {(transcribing || captionText) && (
-        <p className={`mt-1 max-w-[min(272px,76vw)] rounded-lg px-2 py-1 text-[11px] italic ${mine ? "bg-black/20 text-white/90" : "bg-hover text-mist"}`}>
-          {transcribing && !captionText ? "Listening…" : captionText}
-        </p>
-      )}
+      <Modal open={captionOpen} onClose={() => setCaptionOpen(false)} size="sm" label={t("Voice transcript")}>
+        <div className="p-4 text-ink">
+          <h2 className="text-base font-semibold"><PersianText text="Voice transcript" /></h2>
+          {captionText ? (
+            <p className="mt-3 max-h-48 overflow-y-auto whitespace-pre-wrap text-sm" dir="auto">{captionText}</p>
+          ) : (
+            <>
+              <p className="mt-2 text-sm text-mist"><PersianText text="With your permission, this voice message will be sent to OpenAI for transcription. OpenAI's data handling policies apply. Secret and timed messages are not supported." /></p>
+              {captionError && <p role="alert" className="mt-2 text-sm text-danger">{captionError}</p>}
+              <button type="button" disabled={transcribing} onClick={() => void transcribe()} className="mt-3 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                <PersianText text={transcribing ? "Transcribing…" : "Send to OpenAI and transcribe"} />
+              </button>
+            </>
+          )}
+          <button type="button" onClick={() => setCaptionOpen(false)} className="mt-3 block rounded-lg px-2 py-1 text-sm text-mist hover:text-ink"><PersianText text="Close" /></button>
+        </div>
+      </Modal>
     </div>
   );
 }

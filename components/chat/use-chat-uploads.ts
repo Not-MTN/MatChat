@@ -148,9 +148,13 @@ export function useChatUploads({
    * lib/secret-attachment.ts says so out loud.
    */
   const uploadSecretFile = async (file: File, opts: UploadOptions): Promise<UploadMeta> => {
-    await establishSecretSession(chatId);
-    const payload = await sealSecretFileForUpload(chatId, file);
-    const meta = await uploadFile(payload.file, opts);
+    // Use the captured destination, not the currently displayed chat. A
+    // recording can finish after navigation, but its encryption and intent must
+    // always name the same conversation.
+    if (!opts.chatId) throw new Error("A secret upload needs its destination chat.");
+    await establishSecretSession(opts.chatId);
+    const payload = await sealSecretFileForUpload(opts.chatId, file);
+    const meta = await uploadFile(payload.file, { ...opts, resumable: false });
     return { ...meta, mimeType: payload.mimeType, size: payload.size, enc: payload.enc };
   };
 

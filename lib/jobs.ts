@@ -1,15 +1,17 @@
-import { and, eq, getTableName, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, getTableName, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type { Db } from "./db";
 import {
   chatEvents,
   chatInvites,
   chatParticipants,
+  directCallHistory,
   fileObjects,
   jobRuns,
   linkPreviews,
   listeningSessions,
   loginEvents,
+  messageReminders,
   rateLimits,
   sessions,
   uploadIntents,
@@ -23,9 +25,11 @@ import { anyBlobStoreConfigured, deleteObject, reconcileBlobStores } from "./sto
 import { notifyChat } from "./realtime";
 import { increment, logger } from "./log";
 import {
+  CALL_HISTORY_RETENTION_MS,
   LINK_PREVIEW_RETENTION_MS,
   LOGIN_EVENT_RETENTION_MS,
   RATE_LIMIT_RETENTION_MS,
+  REMINDER_RETENTION_MS,
   UPLOAD_INTENT_TTL_MS,
 } from "./constants";
 
@@ -311,6 +315,51 @@ export async function sweepChatEvents(db: Db): Promise<Record<string, number>> {
 }
 
 /**
+ * Message reminders that have already been delivered.
+ *
+ * The row is deleted only once it has *fired* — a pending reminder is a promise
+ * to the person who set it, and no retention window may eat it before the job
+ * that sends it has claimed it. `notified_at` is set by that claim
+ * (lib/reminders.ts), so "notified and older than the window" is exactly "spent".
+ *
+ * Without this sweep the table only grows: the due-scan runs with
+ * `notified_at is null`, so spent rows are never read again, and the index they
+ * sit in is the one the scan walks.
+ */
+export async function sweepNotifiedReminders(db: Db, now: Date): Promise<Record<string, number>> {
+  const removed = await deleteInBatches(
+    db,
+    messageReminders,
+    "id",
+    and(
+      isNotNull(messageReminders.notifiedAt),
+      lt(messageReminders.notifiedAt, new Date(now.getTime() - REMINDER_RETENTION_MS))
+    )!,
+    { batchSize: 1000, maxBatches: 20 }
+  );
+  return { "reminders.pruned": removed };
+}
+
+/**
+ * Direct-call history past its retention window.
+ *
+ * Retention is measured from `started_at`, not from the end of the call, so a row
+ * whose caller crashed before it could be closed still leaves — otherwise the
+ * un-ended rows are exactly the ones that never expire. The API returns the last
+ * 100 rows, so nothing a user can still scroll to is removed first.
+ */
+export async function sweepOldCallHistory(db: Db, now: Date): Promise<Record<string, number>> {
+  const removed = await deleteInBatches(
+    db,
+    directCallHistory,
+    "id",
+    lt(directCallHistory.startedAt, new Date(now.getTime() - CALL_HISTORY_RETENTION_MS)),
+    { batchSize: 1000, maxBatches: 20 }
+  );
+  return { "call-history.pruned": removed };
+}
+
+/**
  * Game sessions nobody will open again: invites past their 7-day deadline and
  * active games gone stale (30 days without a move) or orphaned by an account
  * deletion.
@@ -570,6 +619,8 @@ export const CLEANUP_SWEEPS = [
   sweepExpiredSessions,
   sweepStaleRateBuckets,
   sweepChatEvents,
+  sweepNotifiedReminders,
+  sweepOldCallHistory,
   sweepExpiredInvites,
   sweepGames,
   sweepLoginEvents,

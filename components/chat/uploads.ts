@@ -1,3 +1,5 @@
+import { withUploadLock } from "./upload-lock";
+import { clearResumable, pruneExpiredResumables, readResumable, RESUMABLE_THRESHOLD, resumableFileMatches, resumableStorageKey, transferResumable, type MultipartGrant } from "./resumable-upload";
 /**
  * Client-side helpers for uploading attachments and profile photos.
  *
@@ -48,6 +50,8 @@ export interface UploadOptions {
    * report, it is a decision that was carried out.
    */
   signal?: AbortSignal;
+  /** Secret attachments are freshly encrypted on each attempt and cannot be reselected for resume. */
+  resumable?: boolean;
 }
 
 type InitResponse = {
@@ -59,6 +63,7 @@ type InitResponse = {
   url?: string;
   method?: "PUT";
   headers?: Record<string, string>;
+  backend?: string;
 };
 
 const FETCH_TIMEOUT_MS = 60_000;
@@ -110,8 +115,9 @@ async function fetchBounded(input: string, init: RequestInit, ms = FETCH_TIMEOUT
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
-    return await fetch(input, { ...init, signal: controller.signal });
+    return await fetch(input, { ...init, signal: init.signal ? anySignal([controller.signal, init.signal]) : controller.signal });
   } catch (err) {
+    if (init.signal?.aborted) throw abortError();
     if (err instanceof DOMException && err.name === "TimeoutError") {
       throw new Error("The server stopped responding. Check your connection and try again.");
     }
@@ -120,8 +126,50 @@ async function fetchBounded(input: string, init: RequestInit, ms = FETCH_TIMEOUT
 }
 
 export async function uploadFile(file: File, opts: UploadOptions = {}): Promise<UploadMeta> {
-  const init = await startUpload(file, opts).catch(() => null);
+  if (opts.signal?.aborted) throw abortError();
+  const canResume = opts.resumable !== false && file.size >= RESUMABLE_THRESHOLD && typeof window !== "undefined" && !!globalThis.crypto?.subtle;
+  let storage: Storage | null = null;
+  try { if (canResume) storage = window.localStorage; } catch { /* use in-memory multipart only */ }
+  if (canResume) pruneExpiredResumables(storage);
+  const storageKey = canResume ? await resumableStorageKey(file, opts) : null;
+  if (storageKey) return withUploadLock(storageKey, opts.signal, () => uploadFileUnlocked(file, opts, canResume, storageKey, storage));
+  return uploadFileUnlocked(file, opts, canResume, storageKey, storage);
+}
+
+async function uploadFileUnlocked(file: File, opts: UploadOptions, canResume: boolean, storageKey: string | null, storage: Storage | null): Promise<UploadMeta> {
+  // Read after acquiring the cross-tab lock: a previous attempt may have saved
+  // a part or completed while this attempt was starting.
+  const previous = storageKey ? readResumable(storage, storageKey) : null;
+  if (previous && storageKey) {
+    // Verify the full file before accepting a completed object after a lost
+    // response; the small fingerprint alone cannot distinguish changed middles.
+    const sameFinalizedFile = !previous.finalizing || await resumableFileMatches(file, previous);
+    if (previous.finalizing && sameFinalizedFile) {
+      const confirmed = await completeUpload({ intentId: previous.intentId, objectKey: previous.objectKey, mode: "presigned", maxBytes: file.size }, file, opts).catch(() => null);
+      if (confirmed) { clearResumable(storage, storageKey); return confirmed; }
+    }
+    if (sameFinalizedFile) {
+      const grant = await multipartGrant(previous.intentId, file, opts);
+      if (grant) {
+        const sdk = await multipartSdk(grant);
+        await attemptMultipart({ file, grant, storageKey, opts, sdk, storage, refresh: () => refreshMultipartGrant(grant, file, opts) });
+        const result = await completeUpload({ intentId: grant.intentId, objectKey: grant.objectKey, mode: "presigned", maxBytes: file.size }, file, opts);
+        clearResumable(storage, storageKey); return result;
+      }
+    }
+    clearResumable(storage, storageKey);
+  }
+  const init = await startUpload(file, opts).catch(() => { if (opts.signal?.aborted) throw abortError(); return null; });
   if (init && init.mode === "presigned" && init.url) {
+    if (canResume && storageKey && init.backend === "blob") {
+      const grant = await multipartGrant(init.intentId, file, opts);
+      if (grant) {
+        const sdk = await multipartSdk(grant);
+        await attemptMultipart({ file, grant, storageKey, opts, sdk, storage, refresh: () => refreshMultipartGrant(grant, file, opts) });
+        const result = await completeUpload(init, file, opts);
+        clearResumable(storage, storageKey); return result;
+      }
+    }
     try {
       await putToPresignedUrl(init.url, init.headers, file, opts.onProgress, opts.signal);
     } catch (err) {
@@ -143,6 +191,48 @@ export async function uploadFile(file: File, opts: UploadOptions = {}): Promise<
   return uploadViaProxy(file, { ...opts, intentId: init?.intentId ?? null });
 }
 
+async function multipartSdk(grant: MultipartGrant) {
+  if (grant.protocol === "presigned") {
+    const { presignedBlobMultipart } = await import("./blob-presigned-multipart");
+    if (!grant.storeId) throw new Error("Missing Blob store identity");
+    return presignedBlobMultipart(grant.storeId);
+  }
+  return import("@vercel/blob/client");
+}
+
+async function refreshMultipartGrant(initial: MultipartGrant, file: File, opts: UploadOptions): Promise<MultipartGrant> {
+  const next = await requiredMultipartGrant(initial.intentId, file, opts);
+  if (next.intentId !== initial.intentId || next.objectKey !== initial.objectKey || next.protocol !== initial.protocol ||
+      next.access !== initial.access || next.storeId !== initial.storeId) throw new Error("Upload destination changed. Start again.");
+  return next;
+}
+
+async function attemptMultipart(params: Parameters<typeof transferResumable>[0]): Promise<void> {
+  try { await transferResumable(params); }
+  catch (error) {
+    if (isUploadCancel(error)) throw error;
+    throw new Error(params.storage
+      ? "Upload interrupted. Select the same file again in this conversation to resume before the upload expires."
+      : "Upload interrupted. Browser storage is unavailable, so select the file again to restart.");
+  }
+}
+
+/** Only a 409/expired/missing intent falls back to a fresh non-multipart path. */
+async function multipartGrant(intentId: string, file: File, opts: UploadOptions): Promise<MultipartGrant | null> {
+  if (opts.signal?.aborted) throw abortError();
+  const response = await fetchBounded("/api/uploads/multipart", { method: "POST", credentials: "same-origin",
+    headers: { "Content-Type": "application/json" }, signal: opts.signal,
+    body: JSON.stringify({ intentId, chatId: opts.chatId ?? null, kind: opts.kind ?? "document", size: file.size, type: file.type || null }) });
+  if (response.status === 404 || response.status === 409 || response.status === 410) return null;
+  if (!response.ok) throw new Error("Could not resume the upload. Check your connection and try again.");
+  return response.json() as Promise<MultipartGrant>;
+}
+async function requiredMultipartGrant(intentId: string, file: File, opts: UploadOptions): Promise<MultipartGrant> {
+  const grant = await multipartGrant(intentId, file, opts);
+  if (!grant) throw new Error("This upload expired. Select the file again to start over.");
+  return grant;
+}
+
 /** The store a key is addressed to: its first path segment ("photos", "photos2", "attachments"). */
 function storeOf(objectKey: string | undefined): string {
   return (objectKey ?? "").split("/")[0] ?? "";
@@ -159,6 +249,7 @@ async function startUpload(file: File, opts: UploadOptions & { retryOf?: string 
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
+    signal: opts.signal,
     body: JSON.stringify({
       kind: opts.kind ?? "document",
       size: file.size,
@@ -227,6 +318,7 @@ async function putToPresignedUrl(
       }
       // 5xx -> fallback to XHR retry
     } catch (err) {
+      if (signal?.aborted) throw abortError();
       const message = (err as Error).message;
       if (message.includes("Storage refused")) throw err;
       if (message.includes("stalled")) throw err;
@@ -237,6 +329,7 @@ async function putToPresignedUrl(
     }
   }
 
+  if (signal?.aborted) throw abortError();
   return new Promise((resolve, reject) => {
     let settled = false;
     const xhr = new XMLHttpRequest();
@@ -247,6 +340,7 @@ async function putToPresignedUrl(
       if (settled) return;
       settled = true;
       disarm();
+      signal?.removeEventListener("abort", onAbort);
       reject(new Error("The upload stalled (no progress for a minute). Check your connection."));
     });
     // A cancel mid-transfer aborts the request; the stall guard is disarmed so
@@ -262,6 +356,7 @@ async function putToPresignedUrl(
       reject(abortError());
     };
     signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) { onAbort(); return; }
     xhr.upload.onprogress = (event) => {
       if (onProgress && event.lengthComputable && event.total > 0) {
         onProgress(Math.min(1, event.loaded / event.total));
@@ -271,27 +366,33 @@ async function putToPresignedUrl(
       if (settled) return;
       settled = true;
       disarm();
+      signal?.removeEventListener("abort", onAbort);
       reject(new Error("The storage service refused the upload. Check CORS for PUT."));
     };
     xhr.onload = () => {
       if (settled) return;
       settled = true;
       disarm();
+      signal?.removeEventListener("abort", onAbort);
       if (xhr.status >= 200 && xhr.status < 300) return resolve();
       reject(new Error(`Storage refused the upload (${xhr.status})`));
     };
-    xhr.send(file);
+    try { xhr.send(file); } catch (error) { settled = true; disarm(); signal?.removeEventListener("abort", onAbort); reject(error); }
   });
 }
 
 async function completeUpload(init: InitResponse, file: File, opts: UploadOptions): Promise<UploadMeta> {
+  if (opts.signal?.aborted) throw abortError();
   const res = await fetchBounded("/api/uploads/complete", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ intentId: init.intentId }),
+    signal: opts.signal,
   });
+  if (opts.signal?.aborted) throw abortError();
   const json = (await res.json().catch(() => null)) as (Partial<UploadMeta> & { error?: string; code?: string }) | null;
+  if (opts.signal?.aborted) throw abortError();
   if (!res.ok || !json || !json.key || !json.url) {
     throw new Error(json?.error || `Upload could not be verified (${res.status})`);
   }
@@ -311,6 +412,7 @@ async function completeUpload(init: InitResponse, file: File, opts: UploadOption
 
 function uploadViaProxy(file: File, opts: UploadOptions & { intentId?: string | null }): Promise<UploadMeta> {
   return new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) { reject(abortError()); return; }
     const body = new FormData();
     body.append("file", file);
     if (opts.kind) body.append("kind", opts.kind);
@@ -324,12 +426,22 @@ function uploadViaProxy(file: File, opts: UploadOptions & { intentId?: string | 
     xhr.open("POST", "/api/uploads");
     xhr.responseType = "json";
     let settled = false;
+    const cleanup = () => { disarm(); opts.signal?.removeEventListener("abort", onAbort); };
     const disarm = armStallGuard(xhr, () => {
       if (settled) return;
       settled = true;
-      disarm();
+      cleanup();
       reject(new Error("Upload timed out — transfer stalled."));
     });
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try { xhr.abort(); } catch { /* already closed */ }
+      reject(abortError());
+    };
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    if (opts.signal?.aborted) { onAbort(); return; }
     xhr.upload.onprogress = (event) => {
       if (opts.onProgress && event.lengthComputable && event.total > 0) {
         onProgressFraction(opts.onProgress, event);
@@ -338,19 +450,19 @@ function uploadViaProxy(file: File, opts: UploadOptions & { intentId?: string | 
     xhr.onerror = () => {
       if (settled) return;
       settled = true;
-      disarm();
+      cleanup();
       reject(new Error("Network error — check your connection"));
     };
     xhr.onload = () => {
       if (settled) return;
       settled = true;
-      disarm();
+      cleanup();
       const json = (xhr.response ?? null) as (UploadMeta & { error?: string; detail?: string }) | null;
       if (xhr.status >= 200 && xhr.status < 300 && json) { resolve(json); return; }
       const base = json?.error || `Upload failed (${xhr.status})`;
       reject(new Error(json?.detail ? `${base} (${json.detail})` : base));
     };
-    xhr.send(body);
+    try { xhr.send(body); } catch (error) { settled = true; cleanup(); reject(error); }
   });
 }
 

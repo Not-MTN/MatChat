@@ -72,6 +72,9 @@ function useOpsReport(enabled: boolean) {
       const res = await fetch("/api/staff/ops");
       const body = await res.json().catch(() => null);
       if (!res.ok) throw new Error(body?.error ?? `Request failed (${res.status})`);
+      if (!body || typeof body !== "object" || !body.instance || !Array.isArray(body.storage) || typeof body.since !== "string" || typeof body.generatedAt !== "string") {
+        throw new Error("The health report was incomplete. Try refreshing it.");
+      }
       return body as OpsReport;
     },
   });

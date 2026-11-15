@@ -31,6 +31,40 @@ Status in each row describes the current implementation; historical descriptions
 
 ---
 
+## Additional call and conversation upgrades (2026-11-14)
+
+The implementation in this branch is **not yet production-validated**. Migrations
+0052–0055 have not been applied to production. The following remain open:
+
+- Byte-resumable uploads: Blob stores with a read-write token and explicitly configured access mode now have an
+  8 MiB multipart path with short-lived scoped credentials and per-part integrity
+  checks; interruption, file changes and cancellation pass in simulation. A
+  local protocol stub exercises the actual Blob SDK and token refresh, and the
+  demo checks owner/chat/file authorization. Real Blob CORS, expiry, refresh and
+  cleanup remain unverified. Incomplete provider
+  sessions depend on provider lifecycle cleanup. An opt-in experimental OIDC
+  presigned multipart adapter is covered by a stub but not live-provider tests.
+  S3, default OIDC-only or mode-unspecified Blob, proxy and secret uploads still restart; secret files are freshly sealed on each attempt.
+- Long lists: more than 150 loaded messages use measured row windowing, with
+  focused/playing/active rows retained and a full-list accessibility fallback.
+  Headless Chromium verifies bounded DOM, jumping, keyboard-focus retention and
+  anchor position across a prepended page. Dynamic media, assistive technology
+  and actual phone performance still need broader real-device testing.
+- Poll votes lock poll and participant and evaluate deadline and membership inside
+  the ballot transaction; simulated deadline, manual-close and membership races
+  are covered, but a live Neon concurrency test remains. Member views omit other
+  ballots; the server stores voter identities.
+- Call history is best-effort signaling history, not proof of audible media. New
+  preflight, speaker selection, call-history callbacks and closed-app push need
+  physical-device and cross-network verification. Local Chromium has checked
+  synthetic decoded remote audio and cancellation while device permission is
+  pending; this is not proof of speaker output. TURN and Web Push services
+  must actually be configured. Reminders require a running scheduled job and
+  notification delivery is best effort.
+- Media library, activity inbox, reminders and discovery hint have partial
+  integration coverage, including a phone-sized Chromium reminder and library
+  flow. Accessibility, RTL/Persian copy and physical-mobile behavior still need review. Activity is a bounded recent list, not unread tracking.
+
 ## 0. The governing rules (D)
 
 Set by the owner and applied to every item below:

@@ -247,16 +247,17 @@ test.describe("secret chat", () => {
     const original = await devicePublicKey(page, chatId);
 
     await openSecurityScreen(page);
+    const security = page.getByRole("dialog", { name: "Security" });
     const passphrase = "correct horse battery";
 
     // Too short a passphrase is refused before anything is encrypted.
-    await page.getByLabel("Backup passphrase", { exact: true }).fill("short");
-    await page.getByRole("button", { name: "Create backup" }).click();
+    await security.getByLabel("Backup passphrase", { exact: true }).fill("short");
+    await security.getByRole("button", { name: "Create backup" }).click();
     await expect(page.getByText("Use at least 8 characters")).toBeVisible();
     await expect(page.locator("[data-key-backup]")).toHaveCount(0);
 
-    await page.getByLabel("Backup passphrase", { exact: true }).fill(passphrase);
-    await page.getByRole("button", { name: "Create backup" }).click();
+    await security.getByLabel("Backup passphrase", { exact: true }).fill(passphrase);
+    await security.getByRole("button", { name: "Create backup" }).click();
     const code = page.locator("[data-key-backup]");
     await expect(code).toBeVisible();
     const blob = await code.inputValue();
@@ -278,10 +279,11 @@ test.describe("secret chat", () => {
       expect(before).not.toBe(original);
 
       await openSecurityScreen(fresh.page);
-      await fresh.page.getByText("Restore from a backup", { exact: true }).click();
-      const restoreCode = fresh.page.getByLabel("Backup code to restore");
-      const restorePass = fresh.page.getByLabel("Backup passphrase for restore");
-      const restore = fresh.page.getByRole("button", { name: "Restore", exact: true });
+      const freshSecurity = fresh.page.getByRole("dialog", { name: "Security" });
+      await freshSecurity.getByText("Restore from a backup", { exact: true }).click();
+      const restoreCode = freshSecurity.getByLabel("Backup code to restore");
+      const restorePass = freshSecurity.getByLabel("Backup passphrase for restore");
+      const restore = freshSecurity.getByRole("button", { name: "Restore", exact: true });
 
       // A wrong passphrase must be refused in the UI too, not only in the
       // module — and must leave the keys that were there alone.

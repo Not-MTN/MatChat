@@ -25,6 +25,8 @@ self.addEventListener("push", (event) => {
     return; // Not ours, or corrupted in transit.
   }
 
+  // An offline push service can deliver a ring after the caller has gone.
+  if (payload.kind === "call" && (typeof payload.expiresAt !== "number" || payload.expiresAt <= Date.now())) return;
   const title = payload.title || "MatChat";
   const chatId = payload.chatId || null;
   const options = {
@@ -34,7 +36,7 @@ self.addEventListener("push", (event) => {
     tag: payload.tag || "matchat",
     renotify: true,
     // The payload is the whole story; the click handler needs the chat id.
-    data: { chatId },
+    data: { chatId, messageId: payload.kind === "reminder" ? payload.messageId : null },
     icon: "/icon-192.png",
     badge: "/icon-192.png",
     /*
@@ -51,7 +53,7 @@ self.addEventListener("push", (event) => {
      * thread with the composer already focused, which is one keystroke from
      * typing.
      */
-    actions: chatId
+    actions: chatId && !payload.kind
       ? [
           { action: "reply", title: "Reply" },
           { action: "read", title: "Mark read" },
@@ -90,6 +92,7 @@ self.addEventListener("notificationclick", (event) => {
   // composer to take focus.
   const params = new URLSearchParams();
   if (chatId) params.set("chat", chatId);
+  if (chatId && event.notification.data.messageId) params.set("m", event.notification.data.messageId);
   if (event.action === "reply" && chatId) params.set("focus", "1");
   const query = params.toString();
   const url = query ? `/?${query}` : "/";

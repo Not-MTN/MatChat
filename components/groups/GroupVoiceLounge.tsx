@@ -3,7 +3,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useT } from "@/lib/i18n";
+import { toast } from "sonner";
 import { Avatar } from "@/components/ui/Avatar";
+import { CallPreflight } from "./CallPreflight";
 import { subscribeRealtime } from "@/lib/realtime-client";
 import type { VoiceParticipantSummary } from "@/lib/voice-rooms";
 import {
@@ -21,7 +23,6 @@ import {
 import {
   SOUNDBOARD_PADS,
   acceptIncomingCall,
-  checkChatForIncomingCall,
   declineIncomingCall,
   flipVoiceCamera,
   getVoiceCameraStream,
@@ -31,9 +32,14 @@ import {
   dismissCallSummary,
   type CallSummary,
   refreshActiveVoiceRoster,
+  refreshIncomingCallInbox,
+  playIncomingRingtone,
+  playOutgoingRingback,
+  unlockCallAudio,
   sendVoiceFloatingReaction,
   sendVoiceSoundboardEffect,
   setPushToTalkPressed,
+  setVoiceOutputDevice,
   startVoiceCamera,
   startVoiceScreenShare,
   stopVoiceCamera,
@@ -139,35 +145,84 @@ export function IncomingCallBanner({
 
   useEffect(() => {
     if (!currentUserId) return;
-    return subscribeRealtime((ev) => {
-      if (ev.type === "chat" && ev.chatId) {
-        void checkChatForIncomingCall(ev.chatId, currentUserId);
-      }
+    const check = () => void refreshIncomingCallInbox(currentUserId);
+    const unlock = () => {
+      unlockCallAudio();
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
+    check();
+    let eventTimer: number | undefined;
+    const unsubscribe = subscribeRealtime((ev) => {
+      if (ev.type !== "chat" || eventTimer !== undefined) return;
+      eventTimer = window.setTimeout(() => { eventTimer = undefined; check(); }, 250);
     });
+    const timer = window.setInterval(check, 5_000);
+    window.addEventListener("online", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      unsubscribe();
+      if (eventTimer !== undefined) window.clearTimeout(eventTimer);
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+      window.clearInterval(timer);
+      window.removeEventListener("online", check);
+      document.removeEventListener("visibilitychange", check);
+    };
   }, [currentUserId]);
 
   const inc = voice.incomingCall;
+  const [preflight, setPreflight] = useState<{ signalId: number | undefined; chatId: string; video: boolean } | null>(null);
+  const preflightVideo = inc && preflight && preflight.signalId === inc.signalId && preflight.chatId === inc.chatId ? preflight.video : null;
+  const callPanelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!inc) return;
+    const previous = document.activeElement as HTMLElement | null;
+    callPanelRef.current?.focus();
+    playIncomingRingtone();
+    const ring = window.setInterval(playIncomingRingtone, 2_500);
+    const expiry = window.setTimeout(() => void declineIncomingCall(), Math.max(0, inc.receivedAt + 40_000 - Date.now()));
+    return () => {
+      window.clearInterval(ring);
+      window.clearTimeout(expiry);
+      previous?.focus?.();
+    };
+  }, [inc]);
+
+  useEffect(() => {
+    if (!inc || preflightVideo !== null) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") void declineIncomingCall();
+      if (e.key === "Escape") { e.stopPropagation(); void declineIncomingCall(); }
+      if (e.key === "Tab") {
+        const buttons = callPanelRef.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])");
+        if (!buttons?.length) return;
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === callPanelRef.current)) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [inc]);
+  }, [inc, preflightVideo]);
 
   if (!currentUserId || !inc) return null;
 
   const answer = (withVideo: boolean) => {
     void acceptIncomingCall(currentUserId, withVideo).then((cid) => {
       if (cid) onAcceptOpenChat(cid);
+      else toast.error(t("Could not answer. Check microphone permission and try again."));
     });
   };
 
   return (
     <div
       data-incoming-call=""
+      ref={callPanelRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={inc.withVideo ? t("Incoming Video Call…") : t("Incoming Voice Call…")}
@@ -182,7 +237,7 @@ export function IncomingCallBanner({
       <div className="flex flex-col items-center gap-4 text-center">
         <div className="relative">
           {/* Two rings, offset, so the call reads as ongoing without a spinner. */}
-          <span className="absolute -inset-3 animate-ping rounded-full bg-emerald-400/20 [animation-duration:2.4s]" />
+          <span className="absolute -inset-3 motion-safe:animate-ping rounded-full bg-emerald-400/20 [animation-duration:2.4s]" />
           <span className="absolute -inset-1.5 rounded-full border border-emerald-400/40" />
           <Avatar label={inc.callerName} src={inc.callerImage} size={104} />
         </div>
@@ -210,7 +265,7 @@ export function IncomingCallBanner({
         <div className="flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={() => answer(false)}
+            onClick={() => setPreflight({ signalId: inc.signalId, chatId: inc.chatId, video: false })}
             className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500 text-white shadow-lg transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
             aria-label={t("Accept audio")}
           >
@@ -223,7 +278,7 @@ export function IncomingCallBanner({
           <div className="flex flex-col items-center gap-2">
             <button
               type="button"
-              onClick={() => answer(true)}
+              onClick={() => setPreflight({ signalId: inc.signalId, chatId: inc.chatId, video: true })}
               className="flex h-16 w-16 items-center justify-center rounded-full bg-accent text-white shadow-lg transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
               aria-label={t("Accept with video")}
             >
@@ -234,6 +289,7 @@ export function IncomingCallBanner({
         )}
       </div>
 
+      {preflightVideo !== null && <CallPreflight open initialVideo={preflightVideo} allowVideo={inc.withVideo} onClose={() => setPreflight(null)} onConfirm={(video) => { setPreflight(null); answer(video); }} />}
       {/* A visible way out for a call you do not want to answer at all — and
           the hint that Escape does the same thing without a pointer. */}
       <button
@@ -243,6 +299,40 @@ export function IncomingCallBanner({
       >
         {t("Dismiss")} · Esc
       </button>
+    </div>
+  );
+}
+
+/** Outgoing calls deserve the same obvious, cancellable screen as incoming ones. */
+export function OutgoingCallScreen({ name }: { name: string }) {
+  const t = useT();
+  const voice = useVoiceRoomState();
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!voice.outgoingCall) return;
+    const previous = document.activeElement as HTMLElement | null;
+    cancelRef.current?.focus();
+    playOutgoingRingback();
+    const ringback = window.setInterval(playOutgoingRingback, 3_000);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.stopPropagation(); void leaveGroupVoiceRoom(); }
+      if (event.key === "Tab") { event.preventDefault(); cancelRef.current?.focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => { window.clearInterval(ringback); document.removeEventListener("keydown", onKey); previous?.focus?.(); };
+  }, [voice.outgoingCall]);
+  if (!voice.outgoingCall) return null;
+  return (
+    <div data-outgoing-call="" role="dialog" aria-modal="true" aria-label={t("Calling")}
+      className="fixed inset-0 z-[94] flex flex-col items-center justify-center gap-8 bg-canvas px-6 text-center">
+      <Avatar label={name} size={104} />
+      <div><p className="text-[22px] font-extrabold text-ink">{name}</p>
+        <p className="mt-2 text-sm text-mist" role="status">{t("Calling…")}</p></div>
+      <button ref={cancelRef} type="button" onClick={() => void leaveGroupVoiceRoom()} aria-label={t("Cancel call")}
+        className="flex h-16 w-16 items-center justify-center rounded-full bg-danger text-white focus-visible:ring-2 focus-visible:ring-danger">
+        <CloseXIcon size={24} />
+      </button>
+      <span className="text-sm text-mist">{t("Cancel call")}</span>
     </div>
   );
 }
@@ -265,13 +355,14 @@ function formatCallLength(ms: number): string {
  * fair, and anyone whose NAT punched through to nothing is bad — that person
  * cannot hear you, and a green dot while they are silent is a lie.
  */
-function connectionQuality(peerStatuses: Record<string, "connecting" | "connected" | "nat_blocked">): {
+function connectionQuality(peerStatuses: Record<string, "connecting" | "connected" | "nat_blocked">, peerCount: number): {
   tone: "good" | "fair" | "bad";
   label: string;
 } {
   const statuses = Object.values(peerStatuses);
+  if (peerCount === 0) return { tone: "fair", label: "Waiting for others" };
   if (statuses.some((s) => s === "nat_blocked")) return { tone: "bad", label: "Connection problems" };
-  if (statuses.some((s) => s === "connecting")) return { tone: "fair", label: "Connecting to some people" };
+  if (statuses.length < peerCount || statuses.some((s) => s === "connecting")) return { tone: "fair", label: "Connecting to some people" };
   return { tone: "good", label: "Connected to everyone" };
 }
 
@@ -326,6 +417,34 @@ export function CallEndedCard({
       </button>
     </div>
   );
+}
+
+function SpeakerSelector() {
+  const t = useT();
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selected, setSelected] = useState("");
+  const [error, setError] = useState("");
+  const supported = typeof HTMLMediaElement !== "undefined" && "setSinkId" in HTMLMediaElement.prototype;
+  const load = async () => {
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      setDevices(all.filter((device) => device.kind === "audiooutput")); setError("");
+    } catch { setError(t("Could not list speakers.")); }
+  };
+  if (!supported) return null;
+  return <details className="rounded-xl border border-line bg-panel px-2 text-xs text-ink" onToggle={(event) => { if (event.currentTarget.open) void load(); }}>
+    <summary className="flex min-h-11 cursor-pointer items-center">{t("Speaker")}</summary>
+    <label className="block pb-2">{t("Audio output")}
+      <select value={selected} aria-label={t("Audio output")} className="mc-input mt-1" onChange={(event) => {
+        const value = event.target.value;
+        void setVoiceOutputDevice(value).then(() => { setSelected(value); setError(""); }).catch(() => setError(t("Could not use that speaker. Check browser permissions.")));
+      }}>
+        <option value="">{t("System default")}</option>
+        {devices.filter((device) => device.deviceId && device.deviceId !== "default").map((device, i) => <option key={device.deviceId} value={device.deviceId}>{device.label || `${t("Speaker")} ${i + 1}`}</option>)}
+      </select>
+    </label>
+    {error && <p role="alert" className="pb-2 text-danger">{error}</p>}
+  </details>;
 }
 
 export function GroupVoiceLounge({
@@ -383,7 +502,7 @@ export function GroupVoiceLounge({
     const targetId = voice.activeChatId ?? chatId;
     if (!targetId) return;
     return subscribeRealtime((ev) => {
-      if (ev.chatId === targetId && ev.type === "chat") {
+      if ((ev.chatId === targetId || ev.chatId === null) && ev.type === "chat") {
         if (voice.activeChatId === targetId) {
           void refreshActiveVoiceRoster();
         } else {
@@ -510,7 +629,7 @@ export function GroupVoiceLounge({
     typeof navigator !== "undefined" &&
     typeof navigator.mediaDevices?.getDisplayMedia === "function";
 
-  const quality = connectionQuality(voice.peerStatuses);
+  const quality = connectionQuality(voice.peerStatuses, peerCount);
 
   return (
     <div
@@ -580,7 +699,9 @@ export function GroupVoiceLounge({
               <button
                 type="button"
                 onClick={toggleVoiceMute}
-                className={`inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold transition sm:px-2.5 ${
+                aria-label={voice.muted ? t("Unmute microphone") : t("Mute microphone")}
+                aria-pressed={voice.muted}
+                className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold transition sm:px-2.5 ${
                   voice.muted
                     ? "bg-rose-500/20 text-rose-300"
                     : "border border-line bg-panel text-ink hover:bg-hover"
@@ -600,11 +721,13 @@ export function GroupVoiceLounge({
                     ? void stopVoiceCamera()
                     : void startVoiceCamera()
                 }
-                className={`inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold transition sm:px-2.5 ${
+                className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold transition sm:px-2.5 ${
                   voice.cameraEnabled
                     ? "bg-accent/25 text-accent ring-1 ring-accent/50"
                     : "border border-line bg-panel text-ink hover:bg-hover"
                 }`}
+                aria-label={voice.cameraEnabled ? t("Turn off camera") : t("Turn on camera")}
+                aria-pressed={voice.cameraEnabled}
                 title={voice.cameraEnabled ? t("Turn off camera") : t("Turn on camera")}
               >
                 <CameraStoryIcon size={13} />
@@ -627,7 +750,9 @@ export function GroupVoiceLounge({
               <button
                 type="button"
                 onClick={toggleVoiceDeafen}
-                className={`inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold transition sm:px-2.5 ${
+                aria-label={voice.deafened ? t("Turn sound on") : t("Turn sound off")}
+                aria-pressed={voice.deafened}
+                className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold transition sm:px-2.5 ${
                   voice.deafened
                     ? "bg-amber-500/20 text-amber-300"
                     : "border border-line bg-panel text-ink hover:bg-hover"
@@ -639,6 +764,8 @@ export function GroupVoiceLounge({
                 </span>
               </button>
 
+              <SpeakerSelector />
+
               {(canScreenShare || voice.screenSharing) && (
                 <button
                   type="button"
@@ -647,7 +774,7 @@ export function GroupVoiceLounge({
                       ? void stopVoiceScreenShare()
                       : void startVoiceScreenShare()
                   }
-                  className={`inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold transition sm:px-2.5 ${
+                  className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold transition sm:px-2.5 ${
                     voice.screenSharing
                       ? "bg-sky-500/25 text-sky-300 ring-1 ring-sky-400/50"
                       : "border border-line bg-panel text-ink hover:bg-hover"
@@ -677,7 +804,7 @@ export function GroupVoiceLounge({
                   <button
                     type="button"
                     onClick={() => setShowSoundboard((v) => !v)}
-                    className={`inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold transition sm:px-2.5 ${
+                    className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-xs font-bold transition sm:px-2.5 ${
                       showSoundboard
                         ? "bg-brand/20 text-brand"
                         : "border border-line bg-panel text-ink hover:bg-hover"
@@ -724,7 +851,7 @@ export function GroupVoiceLounge({
               <button
                 type="button"
                 onClick={() => void leaveGroupVoiceRoom()}
-                className="rounded-xl bg-danger px-2.5 py-1.5 text-xs font-bold text-white hover:opacity-90 sm:px-3"
+                className="min-h-11 rounded-xl bg-danger px-2.5 py-1.5 text-xs font-bold text-white hover:opacity-90 sm:px-3"
               >
                 {isDirect ? t("End") : t("Disconnect")}
               </button>
@@ -917,7 +1044,7 @@ export function GroupVoiceLounge({
       {natBlockedCount > 0 && (
         <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
           {t(
-            "Strict symmetric NAT/firewall prevented direct P2P media with one or more peers on this network."
+            "Could not connect on this network. Try another network or ask an administrator to configure a TURN relay."
           )}
         </p>
       )}
@@ -935,7 +1062,7 @@ export function GroupVoiceLounge({
             const label = p.displayName || p.name || p.username;
             const speaking = voice.speakingIds.includes(p.userId);
             const peerLink =
-              p.userId === currentUserId ? "connected" : voice.peerStatuses[p.userId];
+              p.userId === currentUserId ? "connected" : voice.peerStatuses[p.userId] ?? "connecting";
             return (
               <div
                 key={p.userId}

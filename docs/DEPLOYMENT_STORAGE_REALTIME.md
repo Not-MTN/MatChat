@@ -52,6 +52,11 @@ normal backend chain can fall back to Postgres, S3 or local storage. Forcing a
 backend also restricts reads to that backend: migrate or preserve access to old
 objects before changing it on an existing installation. Blob pools and existing
 objects have their own routing rules, documented in `docs/FILE_STORAGE_SETUP.md`.
+`NEXT_PUBLIC_VERCEL_BLOB_API_URL` must be unset for the build: Next inlines it
+into the client bundle, which decides where browsers POST upload credentials, and
+no server-side check can undo that afterwards — `npm run check:build` refuses to
+ship a build where it is set. The server-side twin (`VERCEL_BLOB_API_URL`) is
+dropped by a production process at startup (`lib/blob-sdk-host.ts`).
 Prefer private storage for chat attachments;
 public Blob URLs can be read by anyone holding the URL. Verify upload and
 participant-authorized download after deployment. An environment variable or a

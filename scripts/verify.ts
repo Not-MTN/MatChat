@@ -23170,6 +23170,17 @@ async function main() {
     const storageSrc = readFileSync(join(process.cwd(), "lib", "storage.ts"), "utf8");
     check(/refuseBlobSdkHostOverride\(\);/.test(storageSrc),
       "the guard runs at the storage module's import, before any SDK call");
+
+    // The half the server cannot take back: a NEXT_PUBLIC_ value is inlined into
+    // the client bundle at build time, so `check:build` is the only gate left. The
+    // assertions here are on the script's source because the script needs a real
+    // `.next` to run and this harness runs before `next build` — CI runs it after,
+    // so a deleted guard is still a red build.
+    const buildCheckSrc = readFileSync(join(process.cwd(), "scripts", "check-build-output.mjs"), "utf8");
+    check(/NEXT_PUBLIC_VERCEL_BLOB_API_URL/.test(buildCheckSrc) && /unless it is unset|is set at build time/.test(buildCheckSrc),
+      "the build fails when the Blob SDK host override is baked into the client bundle");
+    check(/BLOB_READ_WRITE_TOKEN/.test(buildCheckSrc) && /client chunk/.test(buildCheckSrc),
+      "…and the build scans its own output for build-time secrets, as the CI step's name claims");
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

@@ -5,6 +5,7 @@ import { attachments, chatParticipants, chats, messages } from "@/db/schema";
 import { badRequest, requireUnlockedUser } from "@/lib/api";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
+import { containsPattern } from "@/lib/like";
 
 const paramsSchema = z.object({ kind: z.enum(["photo", "video", "voice", "file", "link"]), q: z.string().trim().max(100).default(""),
   before: z.iso.datetime({ offset: true }).optional(), beforeId: z.uuid().optional() }).refine((v) => !!v.before === !!v.beforeId);
@@ -18,7 +19,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ chatId: str
   const parsed = paramsSchema.safeParse(Object.fromEntries(req.nextUrl.searchParams));
   if (!chatId.success || !parsed.success) return badRequest("Invalid library query");
   const { kind, q, before, beforeId } = parsed.data;
-  const match = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+  const match = containsPattern(q);
   const typeCondition = kind === "link" ? sql`${messages.content} ~* 'https?://'` : exists(db.select({ one: sql`1` }).from(attachments)
     .where(and(eq(attachments.messageId, messages.id), inArray(attachments.type, kinds[kind]))));
   const nameCondition = kind === "link" ? undefined : exists(db.select({ one: sql`1` }).from(attachments)

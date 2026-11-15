@@ -81,6 +81,7 @@
  */
 
 import { increment, logger } from "@/lib/log";
+import { refuseBlobSdkHostOverride } from "@/lib/blob-sdk-host";
 import {
   KEY_PREFIX_PATTERN,
   keyPrefixFor,
@@ -121,6 +122,15 @@ import type {
   PutCommandOptions,
 } from "@vercel/blob";
 import type { Db } from "@/lib/db";
+
+/*
+ * Before anything in this module can call the SDK. Every Blob call in the app
+ * funnels through here (this module, or the multipart credential route that
+ * imports it), so one line at import time is enough to keep a stray
+ * VERCEL_BLOB_API_URL out of a production process — see lib/blob-sdk-host.ts for
+ * why the SDK's own host override is not trusted in production.
+ */
+refuseBlobSdkHostOverride();
 
 export {
   BLOB_POOLS,

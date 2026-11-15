@@ -137,58 +137,71 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
             const selected = myVotes.includes(option.index);
             const percent = totalVoters > 0 ? Math.round((option.votes / totalVoters) * 100) : 0;
             const winning = closed && leader > 0 && option.votes === leader;
+            // Named ballots exist only for a poll that is not anonymous; the
+            // server sends an empty map otherwise, so this is the whole rule.
+            const voters = poll?.votersByOption?.[option.index] ?? [];
             return (
-              <button
-                key={option.index}
-                type="button"
-                disabled={!canVote}
-                onClick={() => pick(option.index)}
-                aria-checked={selected}
-                role={ref.allowMultiple ? "checkbox" : "radio"}
-                className={`media-well relative flex w-full items-center gap-2 overflow-hidden rounded-lg border px-2.5 py-2 text-start transition-colors ${
-                  mine ? "border-white/15" : "border-line"
-                } ${canVote ? "bg-black/10 hover:bg-black/20" : "bg-black/10"} ${
-                  selected ? "ring-1 ring-current" : ""
-                }`}
-              >
-                {/* The bar is decoration: the label and the count beside it are
-                    the accessible content, so a screen reader is not read a
-                    percentage it has no use for. */}
-                <span
-                  aria-hidden
-                  className="media-track absolute inset-0 bg-black/15"
-                  style={{ borderRadius: "inherit" }}
-                />
-                {percent > 0 && (
+              <div key={option.index} className="flex flex-col gap-0.5">
+                <button
+                  type="button"
+                  disabled={!canVote}
+                  onClick={() => pick(option.index)}
+                  aria-checked={selected}
+                  role={ref.allowMultiple ? "checkbox" : "radio"}
+                  className={`media-well relative flex w-full items-center gap-2 overflow-hidden rounded-lg border px-2.5 py-2 text-start transition-colors ${
+                    mine ? "border-white/15" : "border-line"
+                  } ${canVote ? "bg-black/10 hover:bg-black/20" : "bg-black/10"} ${
+                    selected ? "ring-1 ring-current" : ""
+                  }`}
+                >
+                  {/* The bar is decoration: the label and the count beside it are
+                      the accessible content, so a screen reader is not read a
+                      percentage it has no use for. */}
                   <span
                     aria-hidden
-                    className={`media-fill absolute inset-y-0 start-0 ${mine ? "bg-white/20" : "bg-accent/25"}`}
-                    style={{ width: `${percent}%`, borderRadius: "inherit" }}
+                    className="media-track absolute inset-0 bg-black/15"
+                    style={{ borderRadius: "inherit" }}
                   />
+                  {percent > 0 && (
+                    <span
+                      aria-hidden
+                      className={`media-fill absolute inset-y-0 start-0 ${mine ? "bg-white/20" : "bg-accent/25"}`}
+                      style={{ width: `${percent}%`, borderRadius: "inherit" }}
+                    />
+                  )}
+                  <span
+                    aria-hidden
+                    className={`relative flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                      selected ? "border-current bg-current/20" : "border-current/40"
+                    }`}
+                  >
+                    {selected && <CheckMini />}
+                  </span>
+                  <span
+                    className={`relative min-w-0 flex-1 break-words text-[14px] leading-snug text-inherit ${
+                      winning ? "font-bold" : "font-medium"
+                    }`}
+                  >
+                    {option.label}
+                  </span>
+                  <span
+                    className={`relative shrink-0 text-[11px] tabular-nums ${
+                      mine ? "text-out-meta" : "text-mist/80"
+                    }`}
+                  >
+                    {ready ? option.votes : "–"}
+                  </span>
+                </button>
+                {/* Names sit under the option rather than inside the button: the
+                    row is the vote control, and a reader tabbing through a
+                    radiogroup should not be read a guest list for each choice. */}
+                {voters.length > 0 && (
+                  <p className="px-2.5 text-[11px] leading-snug text-mist/90" data-poll-voters-for={option.index}>
+                    {voters.map((voter) => voter.name).join(", ")}
+                    {poll?.votersTruncated ? "…" : ""}
+                  </p>
                 )}
-                <span
-                  aria-hidden
-                  className={`relative flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                    selected ? "border-current bg-current/20" : "border-current/40"
-                  }`}
-                >
-                  {selected && <CheckMini />}
-                </span>
-                <span
-                  className={`relative min-w-0 flex-1 break-words text-[14px] leading-snug text-inherit ${
-                    winning ? "font-bold" : "font-medium"
-                  }`}
-                >
-                  {option.label}
-                </span>
-                <span
-                  className={`relative shrink-0 text-[11px] tabular-nums ${
-                    mine ? "text-out-meta" : "text-mist/80"
-                  }`}
-                >
-                  {ready ? option.votes : "–"}
-                </span>
-              </button>
+              </div>
             );
           })}
         </div>

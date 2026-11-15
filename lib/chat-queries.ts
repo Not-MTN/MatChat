@@ -1796,6 +1796,9 @@ export type PollView = {
   closedAt: string | null;
   totalVoters: number;
   myVotes: number[];
+  /** Named ballots per option; empty for an anonymous poll. Mirrors lib/queries.ts. */
+  votersByOption: Record<number, { id: string; name: string }[]>;
+  votersTruncated: boolean;
   creatorId: string;
 };
 

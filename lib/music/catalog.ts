@@ -26,6 +26,7 @@ import { songToTrack } from "@/lib/music/song-track";
 import type { CatalogSong } from "@/lib/music/song-track";
 import { FORMER_STAFF_LABEL, publicStaffLabel } from "@/lib/permissions";
 import { logger } from "@/lib/log";
+import { containsPattern } from "@/lib/like";
 import { platformRows } from "@/lib/platform-write-lock";
 import { markCatalogUploadsAttached } from "@/lib/uploads";
 
@@ -286,7 +287,7 @@ export async function searchSongsPage(db: Db, options: { q: string; genre: strin
   const sortKey: SQL = sort === "recent" ? sql`date_trunc('milliseconds', ${musicSongs.createdAt})` : sql`lower(${musicSongs[sort]})`;
   const conditions: SQL[] = [];
   if (q) {
-    const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+    const like = containsPattern(q);
     conditions.push(or(ilike(musicSongs.title, like), ilike(musicSongs.artist, like), ilike(musicSongs.album, like), ilike(musicSongs.genre, like))!);
   }
   if (genre) conditions.push(sql`exists (select 1 from regexp_split_to_table(coalesce(${musicSongs.genre}, ''), '[,;/|]') as g(value) where lower(btrim(g.value)) = lower(${genre}))`);

@@ -112,6 +112,12 @@ export const LIMITS = {
   messageSend: { windowSeconds: 60, max: 60 },
   /** User-directory searches by one user — the main enumeration vector. */
   userSearch: { windowSeconds: 60, max: 60 },
+  /**
+   * The activity feed. Exempt from the mutating-route audit (it is a GET), so it
+   * needs its own line here or it has no ceiling at all: one call scans up to 200
+   * messages plus the viewer's games, and the request body is empty.
+   */
+  activityFeed: { windowSeconds: 60, max: 30 },
   /** Private message reminder creation and dismissal. */
   messageReminder: { windowSeconds: 10 * 60, max: 60 },
   /** External voice transcription is a billable operation. */

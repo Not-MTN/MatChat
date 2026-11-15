@@ -174,8 +174,8 @@ function Body({
         </label>
         <label className="mt-3 flex items-start gap-2.5 rounded-xl border border-line/60 bg-panel-2/70 p-3">
           <input type="checkbox" checked={anonymous} onChange={(e) => setAnonymous(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[var(--accent)]" />
-          <span><span className="block text-sm font-semibold text-ink"><PersianText text="Anonymous to other members" /></span>
-            <span className="block text-xs text-mist"><PersianText text="Members cannot see who voted. The server still associates ballots with accounts to enforce voting rules." /></span></span>
+          <span><span className="block text-sm font-semibold text-ink"><PersianText text="Hide who voted" /></span>
+            <span className="block text-xs text-mist"><PersianText text="Off: members see which options each person picked. On: only the counts are shown. The server still records ballots to enforce one vote per person, and this can't be changed afterwards." /></span></span>
         </label>
         <label htmlFor="poll-closes-at" className="mt-3 block text-xs text-mist"><PersianText text="Closing time (optional)" /></label>
         <input id="poll-closes-at" type="datetime-local" value={closesAt} onChange={(e) => setClosesAt(e.target.value)} className="mc-input mt-1" />

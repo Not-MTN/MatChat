@@ -378,3 +378,22 @@ export const LINK_PREVIEW_TTL_MS = 7 * 24 * 60 * 60 * 1000;
  * to change, not the read path.
  */
 export const LINK_PREVIEW_RETENTION_MS = LINK_PREVIEW_TTL_MS;
+
+/**
+ * Message reminders that have already fired.
+ *
+ * The row is what the activity sheet lists, so it outlives the notification it
+ * produced — but not forever: a reminder for a message nobody can scroll back to
+ * is a row that only makes the due-scan slower. Thirty days is long enough to
+ * come back from a holiday and still find what you meant to read.
+ */
+export const REMINDER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Direct-call history.
+ *
+ * This is a "who called me and did I answer" list, not a call archive: the rows
+ * are read as a recent inbox (the API returns the last 100), so the retention
+ * only has to be longer than anyone's memory of a missed call.
+ */
+export const CALL_HISTORY_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;

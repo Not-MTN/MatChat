@@ -105,7 +105,8 @@ glow; wraps to two rows on narrow phones.
 | 1.4 | Progressive disclosure: shuffle / prev / next / volume appear on hover (desktop) or on tap-to-expand (mobile), expanding in place and never covering the composer | **done** |
 | 1.5 | Drop `backdrop-blur-2xl` and the blurred artwork layer; plain `bg-panel` + 2 px progress hairline | **done** |
 | 1.6 | Hide-only dismissal and a restore chip were superseded by the stop-and-close behavior in 1.9 | **superseded** |
-| 1.7 | Hide the bar on scroll-down in a chat, reveal on scroll-up | **done** |
+| 1.7 | ~~Hide the bar on scroll-down in a chat, reveal on scroll-up~~ — reversed at the owner's request: the bar is pinned, as Telegram's is. A control that moves under the pointer cost more than the row it saved | **superseded** |
+| 1.13 | Dock by surface: a pane-wide band **under the chat's bars** in chat and games (never on the composer's edge), a pane-wide **bottom bar in the Music section**, which has no composer. Height is published as `--mc-mini-player-h` (top) or `--mc-mini-player-b` (bottom), never both | **done** |
 | 1.10 | Volume + skip + shuffle + share + queue + save moved into the ⋯ menu (from 11 controls in the strip) | **done** |
 | 1.11 | Standard bar exposes prev/next/shuffle on touch, including narrow screens; the scrubber yields its space on narrow touch screens and remains in the full player. Compact mode keeps transport in ⋯. Real-device layout validation remains | **partial** |
 | 1.12 | `Stop and close player` in ⋯ ends playback and clears the queue | **done** |
@@ -359,7 +360,7 @@ Ranked by likely impact.
 
 | Wave | Shipped |
 |---|---|
-| 1 | Mini player: one 56 px row, visible close, everything else in ⋯, no blur, hides on scroll-down, opt-in 44 px compact mode |
+| 1 | Mini player: one 56 px row, visible close, everything else in ⋯, no blur, pinned (top bar in chat, bottom bar in Music), opt-in 44 px compact mode |
 | 2 | Inter + Vazirmatn self-hosted; radius scale collapsed to sm/md/full; type ramp; four shadow tokens as utilities; one global focus ring; skeleton and sheet animations; themed day-mode scrollbars |
 | 2 | `Button` / `IconButton` / `Field` / `TextInput` / `Textarea` / `Select` / `Toggle` / `SettingRow` / `Segmented` / `Skeleton` / `EmptyState` / `Progress` / `Sheet` / `SheetHeader` |
 | 2 | `app/error.tsx`, `app/not-found.tsx`, `app/global-error.tsx` — the app had none of the three |

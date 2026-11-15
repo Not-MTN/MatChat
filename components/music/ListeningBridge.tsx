@@ -497,7 +497,7 @@ export function ListeningBridge() {
 
   return (
     <div
-      className="fixed bottom-4 end-4 z-[65] flex max-w-[92vw] flex-col items-end gap-2"
+      className="fixed bottom-4 end-4 z-[65] mb-[var(--mc-mini-player-b,0px)] flex max-w-[92vw] flex-col items-end gap-2"
       data-live-listening=""
     >
       {/* Interactive Party Room Drawer */}

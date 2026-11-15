@@ -15,7 +15,7 @@ import {
 import { Avatar, PresenceGlyph } from "@/components/ui/Avatar";
 import { DiscordBadgeRow, DiscordBanner } from "@/components/profile/DiscordProfilePrimitives";
 import { resolveBadgePresence } from "@/components/profile/DiscordProfilePopout";
-import { CustomEmojiInline, EmojiStatusBadge } from "@/components/chat/CustomEmoji";
+import { CustomEmojiInline, EmojiStatusBadge, StatusLine } from "@/components/chat/CustomEmoji";
 import { CheckMarkIcon, CloseXIcon, ThoughtStatusIcon } from "@/components/ui/AppIcons";
 
 const QUICK_STATUS_TOKENS = [
@@ -86,12 +86,12 @@ export function DiscordUserBar({
     ? resolveBadgePresence({ ...me, isSelf: true })
     : "online";
 
-  const customLine =
-    me && (me.statusEmoji || me.status)
-      ? `${me.statusEmoji ? `${me.statusEmoji} ` : ""}${me.status ?? ""}`.trim()
-      : null;
-  const subLabel =
-    customLine || t(PRESENCE_META[currentPresence]?.label ?? "Online");
+  /*
+   * Rendered, not concatenated: the status emoji is a `:shortcode:` token for
+   * custom emoji, and a string built from it showed the token as text.
+   */
+  const hasCustomStatus = !!me && !!(me.statusEmoji || me.status);
+  const presenceLabel = t(PRESENCE_META[currentPresence]?.label ?? "Online");
 
   const openStatusEditor = () => {
     setStatusText(me?.status ?? "");
@@ -270,10 +270,12 @@ export function DiscordUserBar({
                       )}
                     </span>
                     <span className="truncate font-medium">
-                      {customLine || t("Set Custom Status")}
+                      {hasCustomStatus
+                        ? me.status || t("Custom Status")
+                        : t("Set Custom Status")}
                     </span>
                   </button>
-                  {customLine && (
+                  {hasCustomStatus && (
                     <button
                       type="button"
                       onClick={handleClearCustomStatus}
@@ -375,7 +377,13 @@ export function DiscordUserBar({
               {meName}
             </span>
             <span className="block truncate text-[11px] leading-tight text-mist">
-              {me ? subLabel : t("tap to view your profile")}
+              {!me ? (
+                t("tap to view your profile")
+              ) : hasCustomStatus ? (
+                <StatusLine emoji={me.statusEmoji} text={me.status} size={13} />
+              ) : (
+                presenceLabel
+              )}
             </span>
           </span>
         </button>

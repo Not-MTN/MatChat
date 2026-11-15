@@ -12,6 +12,7 @@ import {
   useArtistProfile,
 } from "@/lib/music/client";
 import { Artwork } from "./MiniPlayerBar";
+import { HScroll } from "./HScroll";
 
 export function ArtistSheet({
   artistName,
@@ -225,7 +226,7 @@ export function ArtistSheet({
               <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-mist">
                 {t("Fans Also Like")}
               </h3>
-              <div className="flex gap-2.5 overflow-x-auto pb-1">
+              <HScroll label={t("Fans Also Like")} className="gap-2.5 pb-1">
                 {profile.relatedArtists.map((rel) => (
                   <button
                     key={rel.artist}
@@ -252,7 +253,7 @@ export function ArtistSheet({
                     </span>
                   </button>
                 ))}
-              </div>
+              </HScroll>
             </div>
           )}
         </div>

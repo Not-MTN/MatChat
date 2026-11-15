@@ -12,6 +12,7 @@ import type {
   ResolvedPresence,
 } from "@/lib/discord-profile";
 import type { MusicTrack } from "@/lib/music/track-schema";
+import type { ProfileAchievement } from "@/lib/profile-achievements";
 /**
  * Chat presentation types and pure formatting helpers.
  *
@@ -110,6 +111,8 @@ export interface ProfileSummary {
   groupProfile?: GroupMemberProfileOverride | null;
   /** Public Discord-style profile badges earned or enabled on this account. */
   badges?: ProfileBadgeId[];
+  /** What the account has earned by use; others only receive earned tiers. */
+  achievements?: ProfileAchievement[];
   /** Live Music / Game activities visible to the viewer. */
   activities?: ProfileActivity[];
   /** Private note written by the signed-in viewer about this user (never public). */

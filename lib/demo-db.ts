@@ -15,6 +15,7 @@ import { ticTacToe } from "@/lib/games/tictactoe";
 import { uno, uno2, unoMayPlay, UNO_WILD_COLOR, type UnoState } from "@/lib/games/uno";
 import { backgammon, backgammonLegalMoves, type BackgammonState } from "@/lib/games/backgammon";
 import { GAME_INVITE_TTL_MS, type Seat } from "@/lib/games/types";
+import { STARTER_LOOKS, lookToProfileUpdate } from "@/lib/profile-looks";
 
 /**
  * Demo / local database bootstrap.
@@ -64,7 +65,37 @@ interface SeedUser {
    * the Staff panel to demo the owner's side of the feature.
    */
   staffNickname?: string;
+  /**
+   * A ready-made profile look (an id from `STARTER_LOOKS`) and a tagline, so
+   * the demo shows what styled cards look like on other people. The `demo`
+   * account is left plain on purpose: it is the one a visitor dresses.
+   */
+  look?: { starter: string; tagline?: string };
 }
+
+/**
+ * How long ago each demo account joined. Everyone used to be created "now",
+ * so every profile said it joined today and nobody had earned the "Regular"
+ * achievement; spreading the dates shows its three tiers.
+ */
+const SEED_JOINED_DAYS_AGO: Record<string, number> = {
+  demo: 30,
+  matin: 420,
+  mira: 380,
+  kenji: 95,
+  lina: 40,
+  theo: 12,
+  nora: 3,
+};
+
+const SEED_LOOKS: Record<string, { starter: string; tagline?: string }> = {
+  matin: { starter: "starter-holo", tagline: "Shipping MatChat, one fix at a time" },
+  mira: { starter: "starter-sakura", tagline: "Pixels with feelings" },
+  kenji: { starter: "starter-arcade", tagline: "Insert coin to continue" },
+  lina: { starter: "starter-ocean", tagline: "Headphones on, world off" },
+  theo: { starter: "starter-gold", tagline: "Always shipping" },
+  nora: { starter: "starter-midnight", tagline: "Chasing the blue hour" },
+};
 
 const PEOPLE: SeedUser[] = [
   { email: "demo@matchat.app", username: "demo", name: "demo", displayName: "Demo User", bio: "Your demo account — say hi and try the redesign!", status: "Building MatChat ✨", pronouns: "they/them", location: "Helsinki, Finland", website: "https://matchat.app", online: true, platformRole: "admin", staffNickname: "The Librarian" },
@@ -203,8 +234,27 @@ export async function bootstrapDemo(): Promise<unknown> {
         pronouns: p.pronouns ?? null,
         location: p.location ?? null,
         website: p.website ?? null,
+        ...(SEED_JOINED_DAYS_AGO[p.username]
+          ? { createdAt: new Date(now - SEED_JOINED_DAYS_AGO[p.username]! * 86_400_000) }
+          : {}),
       })
       .where(eq(schema.users.id, id as any));
+
+    const seedLook = p.look ?? SEED_LOOKS[p.username];
+    const starter = seedLook ? STARTER_LOOKS.find((l) => l.id === seedLook.starter) : undefined;
+    if (starter) {
+      const dressed = lookToProfileUpdate(starter, seedLook?.tagline ? { tagline: seedLook.tagline } : {});
+      await raw
+        .update(schema.users)
+        .set({
+          bannerColor: dressed.bannerColor,
+          themePrimary: dressed.themePrimary,
+          themeAccent: dressed.themeAccent,
+          avatarDecoration: dressed.avatarDecoration,
+          profileStyle: dressed.profileStyle,
+        })
+        .where(eq(schema.users.id, id as any));
+    }
   }
 
   // Conversations between the demo user and each contact.

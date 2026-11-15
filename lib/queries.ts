@@ -888,6 +888,8 @@ export async function getUserProfileForViewer(
     pinnedPlaylistId: row.pinnedPlaylistId,
     chatId: chatId ?? null,
     guestbookEnabled: parsedStyle.guestbookEnabled !== false,
+    createdAt: row.createdAt,
+    showListening: canSeeSection(vis.activity),
   });
 
   // Strip savedLooks from other people's wire profile (saved presets are personal)
@@ -927,6 +929,7 @@ export async function getUserProfileForViewer(
     ...(isSelf ? { presenceStatus: mode } : {}),
     presence: effPresence.presence,
     badges: extras.badges,
+    achievements: extras.achievements,
     activities: extras.activities,
     viewerNote: extras.viewerNote,
     mutualGroupsCount: canSeeSection(vis.mutuals) ? extras.mutualGroupsCount : 0,
@@ -1025,6 +1028,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     activeListeningRaw: row.activeListening,
     anthemTrackRaw: row.anthemTrack,
     pinnedPlaylistId: row.pinnedPlaylistId,
+    createdAt: row.createdAt,
   });
 
   return {
@@ -1049,6 +1053,7 @@ export async function getSelfProfile(db: Db, userId: string): Promise<ProfileSum
     presenceStatus: selfMode,
     presence: selfEff.presence,
     badges: extras.badges,
+    achievements: extras.achievements,
     activities: extras.activities,
     anthemTrack: extras.anthemTrack,
     pinnedPlaylistId: row.pinnedPlaylistId,

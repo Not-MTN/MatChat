@@ -6,13 +6,12 @@ import { Modal } from "@/components/ui/Modal";
 import { useT } from "@/lib/i18n";
 import { subscribeRealtime } from "@/lib/realtime-client";
 import { setActiveChatTopic, useActiveChatTopic } from "@/lib/active-topic-store";
+import { useChatToolRequest, useGroupEvents, useGroupTopics } from "@/lib/chat-tools";
 import { toast } from "sonner";
-import type { GroupEventDto, GroupTopicDto } from "@/lib/group-platform";
 import {
   CalendarEventIcon,
   CloseXIcon,
   LockClosedIcon,
-  ShieldModIcon,
 } from "@/components/ui/AppIcons";
 
 export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
@@ -39,37 +38,8 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
   const [slowmodeDraft, setSlowmodeDraft] = useState<number | null>(null);
   const [automodDraft, setAutomodDraft] = useState<string | null>(null);
 
-  const topicsQ = useQuery({
-    queryKey: ["group-topics", chatId],
-    enabled: Boolean(chatId),
-    staleTime: 20_000,
-    queryFn: async () => {
-      const res = await fetch(`/api/groups/${encodeURIComponent(chatId!)}/topics`, {
-        cache: "no-store",
-      });
-      if (!res.ok) return { topics: [] as GroupTopicDto[], canManage: false };
-      return (await res.json()) as {
-        topics: GroupTopicDto[];
-        canManage: boolean;
-      };
-    },
-  });
-
-  const eventsQ = useQuery({
-    queryKey: ["group-events", chatId],
-    enabled: Boolean(chatId),
-    staleTime: 25_000,
-    queryFn: async () => {
-      const res = await fetch(`/api/groups/${encodeURIComponent(chatId!)}/events`, {
-        cache: "no-store",
-      });
-      if (!res.ok) return { events: [] as GroupEventDto[], canManage: false };
-      return (await res.json()) as {
-        events: GroupEventDto[];
-        canManage: boolean;
-      };
-    },
-  });
+  const topicsQ = useGroupTopics(chatId);
+  const eventsQ = useGroupEvents(chatId);
 
   const modQ = useQuery({
     queryKey: ["group-moderation", chatId],
@@ -100,9 +70,30 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
     });
   }, [chatId, qc]);
 
+  /*
+   * Events, moderation and "new topic" are opened from the header's tools menu
+   * now (see lib/chat-tools.ts). Their dialogs still live here.
+   */
+  useChatToolRequest(chatId, (tool) => {
+    if (tool === "events") setEventsOpen(true);
+    else if (tool === "moderation") setModOpen(true);
+    else if (tool === "new-topic") setNewTopicOpen(true);
+  });
+
+  const loadedTopics = topicsQ.data?.topics;
+  /*
+   * The row below only exists while the group has topics. If the selected
+   * topic is gone (deleted by someone else), fall back to #general — otherwise
+   * the thread would stay filtered to a topic with no control left to leave it.
+   */
+  useEffect(() => {
+    if (!chatId || !loadedTopics || activeTopicId === null) return;
+    if (!loadedTopics.some((tp) => tp.id === activeTopicId)) setActiveChatTopic(chatId, null);
+  }, [chatId, loadedTopics, activeTopicId]);
+
   if (!chatId) return null;
 
-  const topics = topicsQ.data?.topics ?? [];
+  const topics = loadedTopics ?? [];
   const canManage = Boolean(topicsQ.data?.canManage);
   const events = eventsQ.data?.events ?? [];
 
@@ -193,13 +184,23 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
 
   return (
     <>
-      <div
-        className="flex items-center justify-between gap-2 border-b border-line/60 bg-panel/75 px-3 py-1.5 backdrop-blur-sm"
-        data-group-topics-bar=""
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {/*
+        The topics row appears only when the group HAS topics. A group with
+        just #general used to spend a full-width bar on a single pill that
+        could not be switched to anything; Events and Mod sat at its far end.
+        Those two, and "New topic", are in the header's tools menu.
+      */}
+      {topics.length > 0 && (
+        <div
+          className="flex items-center gap-1.5 overflow-x-auto border-b border-line/60 bg-panel/75 px-3 py-1.5 backdrop-blur-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          data-group-topics-bar=""
+          role="tablist"
+          aria-label={t("Topics")}
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTopicId === null}
             onClick={() => setActiveChatTopic(chatId, null)}
             className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold transition ${
               activeTopicId === null
@@ -215,6 +216,8 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
               <button
                 key={tp.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => setActiveChatTopic(chatId, tp.id)}
                 className={`flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold transition ${
                   active
@@ -236,38 +239,15 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
             <button
               type="button"
               onClick={() => setNewTopicOpen(true)}
-              className="shrink-0 rounded-full border border-dashed border-line px-2 py-0.5 text-[11px] font-bold text-mist hover:border-accent hover:text-accent"
+              aria-label={t("New topic")}
+              title={t("New topic")}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-dashed border-line text-sm font-bold leading-none text-mist hover:border-accent hover:text-accent"
             >
-              + {t("Topic")}
+              +
             </button>
           )}
         </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setEventsOpen(true)}
-            className="inline-flex items-center gap-1 rounded-full border border-line bg-panel-2 px-2.5 py-1 text-[11px] font-bold text-ink hover:bg-hover"
-          >
-            <CalendarEventIcon size={12} className="text-accent" />
-            <span>
-              {t("Events")}
-              {events.length > 0 ? ` (${events.length})` : ""}
-            </span>
-          </button>
-          {canManage && (
-            <button
-              type="button"
-              onClick={() => setModOpen(true)}
-              className="inline-flex items-center gap-1 rounded-full border border-line bg-panel-2 px-2.5 py-1 text-[11px] font-bold text-ink hover:bg-hover"
-              title={t("Slowmode & AutoMod")}
-            >
-              <ShieldModIcon size={12} className="text-amber-400" />
-              <span>{t("Mod")}</span>
-            </button>
-          )}
-        </div>
-      </div>
+      )}
 
       {/* Create / Manage Topics Modal */}
       {newTopicOpen && (

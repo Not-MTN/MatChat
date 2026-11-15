@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n";
@@ -15,6 +15,7 @@ import {
   DEFAULT_POPOUT_SECTIONS,
   PRESENCE_META,
   computeDiscordThemeStyles,
+  avatarCutoutRadius,
   computeDisplayNameStyle,
   type PopoutSectionId,
   type PresenceMode,
@@ -25,7 +26,7 @@ import { useOfficialCheck } from "@/lib/staff";
 import { EmojiStatusBadge } from "@/components/chat/CustomEmoji";
 import { pause, play } from "@/lib/player";
 import {
-  DiscordActivityCard,
+  DiscordActivityList,
   DiscordBadgeRow,
   DiscordBanner,
   DiscordMusicShowcase,
@@ -227,17 +228,15 @@ export function DiscordProfileCardView({
       case "activity":
         return profile.activities && profile.activities.length > 0 ? (
           <div key="activity" className="space-y-2 border-t border-white/10 pt-2.5">
-            {profile.activities.slice(0, 2).map((act, idx) => (
-              <DiscordActivityCard
-                key={idx}
-                activity={act}
-                hostId={profile.id}
-                hostName={name}
-                isSelf={profile.isSelf}
-                surfaceStyle={theme.hasCustomTheme ? theme.innerPanelStyle : undefined}
-                onOpenGame={preview ? undefined : openGame}
-              />
-            ))}
+            <DiscordActivityList
+              activities={profile.activities}
+              max={3}
+              hostId={profile.id}
+              hostName={name}
+              isSelf={profile.isSelf}
+              surfaceStyle={theme.hasCustomTheme ? theme.innerPanelStyle : undefined}
+              onOpenGame={preview ? undefined : openGame}
+            />
           </div>
         ) : null;
 
@@ -299,12 +298,14 @@ export function DiscordProfileCardView({
       data-discord-popout=""
       onMouseEnter={handleHoverEnter}
       onMouseLeave={handleHoverLeave}
+      data-card-frame={style?.cardFrame && style.cardFrame !== "none" ? style.cardFrame : undefined}
       className={`relative w-full max-w-[340px] shadow-2xl ${
         theme.hasCustomTheme ? "text-[#f2f3f5]" : "border border-line/70 bg-panel text-ink"
-      }`}
+      } ${theme.frame?.className ?? ""}`}
       style={{
         borderRadius: theme.outerFrameStyle.borderRadius,
         ...(theme.hasCustomTheme ? theme.outerFrameStyle : {}),
+        ...(theme.frame?.style ?? {}),
       }}
     >
       <ProfileEntranceEffect effect={style?.profileEffect} />
@@ -327,6 +328,7 @@ export function DiscordProfileCardView({
           themeAccent={profile.themeAccent}
           bannerPattern={style?.bannerPattern}
           bannerGradientPreset={style?.bannerGradientPreset}
+          bannerMotion={style?.bannerMotion}
           cardBlend={Boolean(style?.cardBlend)}
           anthemPreviewActive={anthemPreviewActive}
           anthemMuted={anthemMuted}
@@ -378,26 +380,23 @@ export function DiscordProfileCardView({
                 className="shrink-0 p-[5px]"
                 style={{
                   backgroundColor: cutout,
-                  borderRadius:
-                    style?.avatarShape === "squircle"
-                      ? "26%"
-                      : style?.avatarShape === "hexagon" || style?.avatarShape === "diamond"
-                        ? "18px"
-                        : "9999px",
+                  borderRadius: avatarCutoutRadius(style?.avatarShape),
                 }}
               >
-                <Avatar
-                  label={name}
-                  src={effectiveImage}
-                  size={76}
-                  online={profile.isOnline}
-                  presence={badgePresence}
-                  showOfflinePresence
-                  decoration={profile.avatarDecoration}
-                  shape={style?.avatarShape}
-                  animateDecoration={style?.animateDecoration !== false}
-                  cutoutColor={cutout}
-                />
+                <div className="flex" data-popout-avatar="">
+                  <Avatar
+                    label={name}
+                    src={effectiveImage}
+                    size={76}
+                    online={profile.isOnline}
+                    presence={badgePresence}
+                    showOfflinePresence
+                    decoration={profile.avatarDecoration}
+                    shape={style?.avatarShape}
+                    animateDecoration={style?.animateDecoration !== false}
+                    cutoutColor={cutout}
+                  />
+                </div>
               </div>
               {(profile.status || profile.statusEmoji) && (
                 <div className="mb-1 min-w-0">
@@ -435,7 +434,7 @@ export function DiscordProfileCardView({
             <div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <h3
-                  style={computeDisplayNameStyle(style)}
+                  style={computeDisplayNameStyle(style, undefined, { animated: true })}
                   className="max-w-[215px] truncate text-[16px] font-bold leading-tight"
                 >
                   {name}
@@ -453,6 +452,12 @@ export function DiscordProfileCardView({
                   Group Profile · {baseName}
                 </div>
               )}
+              {/* One short line of their own, directly under the name. */}
+              {style?.tagline ? (
+                <p className="mt-1 break-words text-[13px] leading-snug opacity-90" data-profile-tagline="">
+                  {style.tagline}
+                </p>
+              ) : null}
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] opacity-80">
                 <span className="font-medium">@{profile.username}</span>
                 {profile.pronouns ? (
@@ -525,6 +530,7 @@ export function DiscordProfilePopoutOverlay({
   userId,
   chatId,
   anchorRect,
+  avatarRect,
   onClose,
   onViewFullProfile,
   onEditProfile,
@@ -532,6 +538,8 @@ export function DiscordProfilePopoutOverlay({
   userId: string | null;
   chatId?: string | null;
   anchorRect: DOMRect | null;
+  /** Where the tapped picture is, when the tap was on (or on a row holding) an avatar. */
+  avatarRect?: DOMRect | null;
   onClose: () => void;
   onViewFullProfile: (userId: string) => void;
   onEditProfile: () => void;
@@ -539,6 +547,86 @@ export function DiscordProfilePopoutOverlay({
   const t = useT();
   const { data: profile, isLoading, isError } = useUserProfile(userId, chatId);
   const cardRef = useRef<HTMLDivElement>(null);
+  /*
+   * The card's real height. Placement used to assume every card was 510px
+   * tall; a profile with a bio, an activity and a showcase is nearer 750. The
+   * card was then anchored where the estimate fitted and its lower third ran
+   * off the bottom of the window — over the message box, with the last
+   * sections unreachable. Measuring it lets the card slide up until all of it
+   * is on screen (and it scrolls inside itself when the window is shorter
+   * than the card).
+   */
+  const [cardHeight, setCardHeight] = useState(0);
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!userId || !el) return;
+    // offsetHeight, not getBoundingClientRect: the card scales up as it
+    // appears, and a rect taken mid-animation is a few percent short.
+    const measure = () => setCardHeight(el.offsetHeight);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [userId, profile, isLoading]);
+
+  /*
+   * The tapped picture travels to its place on the card.
+   *
+   * When the card is opened from an avatar, a copy of that avatar starts where
+   * the tap was and grows into the card's own avatar while the card fades in,
+   * so the eye is carried from the row to the profile. The copy lives outside
+   * the card (which clips and scrolls) and is removed the moment it lands. It
+   * is skipped on phone layouts, when the tap was on a bare name with no
+   * picture beside it, and under reduced motion.
+   */
+  const [flight, setFlight] = useState<AvatarFlight | null>(null);
+  const flownFor = useRef<string | null>(null);
+  const openedAt = useRef(0);
+  const ghostRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    openedAt.current = userId ? performance.now() : 0;
+    if (!userId) flownFor.current = null;
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId || !profile || !avatarRect || flownFor.current === userId) return;
+    const raf = requestAnimationFrame(() => {
+      flownFor.current = userId;
+      // The journey only makes sense as part of the tap. If the profile took
+      // a while to arrive, the card is already standing there; an avatar
+      // setting off now would be a second, unexplained movement.
+      if (performance.now() - openedAt.current > AVATAR_FLIGHT_GRACE_MS) return;
+      const next = planAvatarFlight(cardRef.current, avatarRect);
+      if (next) setFlight({ ...next, userId });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [userId, profile, avatarRect]);
+
+  useLayoutEffect(() => {
+    const ghost = ghostRef.current;
+    if (!flight || !ghost) return;
+    const target = cardRef.current?.querySelector<HTMLElement>("[data-popout-avatar]") ?? null;
+    if (target) target.style.visibility = "hidden";
+    const anim = ghost.animate(
+      [
+        { transform: `translate(${flight.dx}px, ${flight.dy}px) scale(${flight.scale})` },
+        { transform: "translate(0px, 0px) scale(1)" },
+      ],
+      { duration: AVATAR_FLIGHT_MS, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+    );
+    const land = () => {
+      if (target) target.style.visibility = "";
+      setFlight(null);
+    };
+    anim.onfinish = land;
+    return () => {
+      anim.onfinish = null;
+      anim.cancel();
+      if (target) target.style.visibility = "";
+    };
+  }, [flight]);
 
   useEffect(() => {
     if (!userId) return;
@@ -563,8 +651,10 @@ export function DiscordProfilePopoutOverlay({
     if (left + CARD_W > vw - 16) {
       left = Math.max(16, anchorRect.left - CARD_W - 12);
     }
-    let top = Math.max(16, Math.min(anchorRect.top - 16, vh - CARD_H - 16));
-    if (top < 16) top = 16;
+    // Until the first measurement the estimate stands in; after it, the card
+    // is never placed lower than where its whole height still fits.
+    const height = Math.min(cardHeight || CARD_H, vh - 32);
+    const top = Math.max(16, Math.min(anchorRect.top - 16, vh - height - 16));
     posStyle = { position: "fixed", left, top, width: CARD_W };
   }
 
@@ -608,8 +698,92 @@ export function DiscordProfilePopoutOverlay({
           />
         )}
       </div>
+      {flight && flight.userId === userId && profile ? (
+        <div
+          ref={ghostRef}
+          aria-hidden="true"
+          data-avatar-flight=""
+          className="pointer-events-none fixed z-[60]"
+          style={{
+            left: flight.left,
+            top: flight.top,
+            width: flight.size,
+            height: flight.size,
+            transformOrigin: "0 0",
+          }}
+        >
+          <Avatar
+            label={profile.groupProfile?.nickname?.trim() || userLabel(profile)}
+            src={profile.groupProfile?.avatarUrl || profile.image}
+            size={flight.size}
+            shape={profile.profileStyle?.avatarShape}
+          />
+        </div>
+      ) : null}
     </div>
   );
+}
+
+/** How long the tapped avatar takes to reach the card: the card's own entrance time. */
+const AVATAR_FLIGHT_MS = 300;
+/** The profile has to be on screen this soon after the tap for the avatar to fly. */
+const AVATAR_FLIGHT_GRACE_MS = 450;
+
+type AvatarFlight = {
+  userId: string;
+  /** Where the card's avatar rests, in viewport pixels. */
+  left: number;
+  top: number;
+  size: number;
+  /** The tapped avatar, as an offset and scale from that resting place. */
+  dx: number;
+  dy: number;
+  scale: number;
+};
+
+/**
+ * Work out the journey from the tapped avatar to the card's avatar, or `null`
+ * when there should not be one.
+ *
+ * The resting place is read from layout offsets, not from a bounding box: the
+ * card is mid-entrance (it scales and slides as it appears), and a box taken
+ * then would aim a few pixels short of where the avatar ends up.
+ */
+export function planAvatarFlight(
+  card: HTMLElement | null,
+  anchor: Pick<DOMRect, "left" | "top" | "width" | "height"> | null
+): Omit<AvatarFlight, "userId"> | null {
+  if (!card || !anchor || typeof window === "undefined") return null;
+  if (window.innerWidth < 640) return null;
+  // Only a picture can turn into the picture: a tapped name is not square.
+  const square =
+    Math.abs(anchor.width - anchor.height) <= 4 && anchor.width >= 20 && anchor.width <= 128;
+  if (!square) return null;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return null;
+
+  const target = card.querySelector<HTMLElement>("[data-popout-avatar]");
+  if (!target) return null;
+  let x = 0;
+  let y = 0;
+  let el: HTMLElement | null = target;
+  while (el && el !== card) {
+    x += el.offsetLeft;
+    y += el.offsetTop;
+    el = el.offsetParent as HTMLElement | null;
+  }
+  if (el !== card) return null;
+  const size = target.offsetWidth;
+  if (size <= 0) return null;
+  const left = card.offsetLeft + x;
+  const top = card.offsetTop + y - card.scrollTop;
+  return {
+    left,
+    top,
+    size,
+    dx: anchor.left - left,
+    dy: anchor.top - top,
+    scale: anchor.width / size,
+  };
 }
 
 function PencilMini() {

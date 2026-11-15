@@ -114,7 +114,7 @@ export function OfflineSendQueue() {
   if (!items.length) return null;
   const failed = items.filter((item) => item.error).length;
   return (
-    <div className="fixed bottom-12 start-3 z-[91] max-w-[min(24rem,90vw)] rounded-xl border border-line bg-pop p-2 text-sm text-ink shadow-pop">
+    <div className="fixed bottom-12 start-3 z-[91] mb-[var(--mc-mini-player-b,0px)] max-w-[min(24rem,90vw)] rounded-xl border border-line bg-pop p-2 text-sm text-ink shadow-pop">
       <button type="button" className="min-h-11 px-2 font-semibold" aria-expanded={open} onClick={() => setOpen(!open)}>
         {plural("queuedMessages", items.length)}{failed ? ` · ${plural("queuedAttention", failed)}` : ""}
       </button>

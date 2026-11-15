@@ -288,7 +288,10 @@ export interface MutualContactSummary {
 
 /* ── Extended 26-Feature Profile Customization Primitives ─────────────────── */
 
-export const BANNER_PATTERN_IDS = ["none", "dots", "grid", "noise", "topography", "diagonal"] as const;
+export const BANNER_PATTERN_IDS = [
+  "none", "dots", "grid", "noise", "topography", "diagonal",
+  "waves", "stars", "checker", "sunburst", "crosshatch", "confetti",
+] as const;
 export type BannerPatternId = (typeof BANNER_PATTERN_IDS)[number];
 
 export const BANNER_PATTERNS: readonly { id: BannerPatternId; label: string }[] = [
@@ -298,6 +301,12 @@ export const BANNER_PATTERNS: readonly { id: BannerPatternId; label: string }[] 
   { id: "noise", label: "Film Grain" },
   { id: "topography", label: "Contours" },
   { id: "diagonal", label: "Slash" },
+  { id: "waves", label: "Waves" },
+  { id: "stars", label: "Night Sky" },
+  { id: "checker", label: "Checker" },
+  { id: "sunburst", label: "Sunburst" },
+  { id: "crosshatch", label: "Crosshatch" },
+  { id: "confetti", label: "Confetti" },
 ] as const;
 
 export const BANNER_GRADIENT_PRESETS = [
@@ -307,9 +316,29 @@ export const BANNER_GRADIENT_PRESETS = [
   { id: "peach-sorbet", label: "Peach Sorbet", css: "linear-gradient(135deg, #fb7185 0%, #fdba74 55%, #fef08a 100%)" },
   { id: "cyber-matrix", label: "Cyber Matrix", css: "linear-gradient(135deg, #052e16 0%, #10b981 50%, #0ea5e9 100%)" },
   { id: "cosmic-berry", label: "Cosmic Berry", css: "linear-gradient(135deg, #5865f2 0%, #a855f7 50%, #eb459e 100%)" },
+  { id: "ocean-deep", label: "Ocean Deep", css: "linear-gradient(160deg, #0ea5e9 0%, #1d4ed8 48%, #0b1026 100%)" },
+  { id: "lava-flow", label: "Lava Flow", css: "linear-gradient(135deg, #7f1d1d 0%, #ea580c 48%, #facc15 100%)" },
+  { id: "rose-gold", label: "Rose Gold", css: "linear-gradient(135deg, #fecdd3 0%, #f59e9e 40%, #d4a373 75%, #fff1e6 100%)" },
+  { id: "mint-lagoon", label: "Mint Lagoon", css: "linear-gradient(135deg, #a7f3d0 0%, #2dd4bf 45%, #0e7490 100%)" },
+  { id: "holo-foil", label: "Holo Foil", css: "linear-gradient(115deg, #fbcfe8 0%, #bae6fd 25%, #bbf7d0 50%, #fef08a 75%, #ddd6fe 100%)" },
+  { id: "graphite", label: "Graphite", css: "linear-gradient(135deg, #111827 0%, #4b5563 50%, #9ca3af 100%)" },
+  // Two soft lights over a dark base, rather than one straight sweep.
+  {
+    id: "aurora-veil",
+    label: "Aurora Veil",
+    css: "radial-gradient(120% 140% at 0% 0%, #22d3ee 0%, transparent 55%), radial-gradient(120% 140% at 100% 0%, #a855f7 0%, transparent 55%), linear-gradient(180deg, #0f172a 0%, #134e4a 100%)",
+  },
+  {
+    id: "midnight-city",
+    label: "Midnight City",
+    css: "radial-gradient(90% 120% at 85% 110%, #f472b6 0%, transparent 60%), radial-gradient(80% 120% at 10% 110%, #38bdf8 0%, transparent 60%), linear-gradient(180deg, #0b1026 0%, #1e1b4b 100%)",
+  },
 ] as const;
 
-export const NAME_FONT_IDS = ["default", "sans", "serif", "mono", "display", "rounded", "script"] as const;
+export const NAME_FONT_IDS = [
+  "default", "sans", "serif", "mono", "display", "rounded", "script",
+  "slab", "elegant", "poster", "marker", "comic", "pixel", "future", "handwritten",
+] as const;
 export type NameFontId = (typeof NAME_FONT_IDS)[number];
 
 export const NAME_FONT_FAMILIES: Record<NameFontId, string> = {
@@ -320,6 +349,38 @@ export const NAME_FONT_FAMILIES: Record<NameFontId, string> = {
   display: "'Trebuchet MS', 'Arial Black', Impact, sans-serif",
   rounded: "ui-rounded, 'SF Pro Rounded', 'Quicksand', system-ui, sans-serif",
   script: "'Brush Script MT', 'Segoe Script', 'Snell Roundhand', cursive",
+  // These eight ship with the app (see the @fontsource imports at the top of
+  // app/globals.css), so they look the same on every device. The names after
+  // the first are only what shows for the instant before the file arrives.
+  slab: "'Roboto Slab', Rockwell, Georgia, serif",
+  elegant: "'Playfair Display', Didot, 'Bodoni MT', Georgia, serif",
+  poster: "'Bebas Neue', Impact, 'Arial Narrow', sans-serif",
+  marker: "'Permanent Marker', 'Marker Felt', 'Segoe Print', cursive",
+  comic: "'Bangers', 'Comic Sans MS', 'Chalkboard SE', cursive",
+  pixel: "'Pixelify Sans', 'Courier New', monospace",
+  future: "'Orbitron', 'Eurostile', 'Trebuchet MS', sans-serif",
+  handwritten: "'Caveat', 'Bradley Hand', 'Segoe Script', cursive",
+};
+
+/**
+ * What a typeface needs besides its name. Bebas, Bangers and Permanent Marker
+ * exist in one weight only: left at the heading's `bold`, the browser would
+ * smear a fake bold over them.
+ */
+export const NAME_FONT_TRAITS: Partial<
+  Record<NameFontId, { fontWeight?: number; letterSpacing?: string; fontSizeAdjust?: number }>
+> = {
+  slab: { fontWeight: 700 },
+  elegant: { fontWeight: 700 },
+  poster: { fontWeight: 400, letterSpacing: "0.045em" },
+  marker: { fontWeight: 400 },
+  comic: { fontWeight: 400, letterSpacing: "0.035em" },
+  pixel: { fontWeight: 700 },
+  future: { fontWeight: 700, letterSpacing: "0.02em" },
+  // Caveat's lowercase is barely two-thirds the height of Inter's at the same
+  // size; this asks the browser to match them, so a handwritten name is not a
+  // smaller name. (Browsers without font-size-adjust just draw it as it is.)
+  handwritten: { fontWeight: 700, fontSizeAdjust: 0.5 },
 };
 
 export const NAME_FONTS: readonly { id: NameFontId; label: string; family: string }[] = [
@@ -329,6 +390,14 @@ export const NAME_FONTS: readonly { id: NameFontId; label: string; family: strin
   { id: "display", label: "Bold Impact", family: NAME_FONT_FAMILIES.display },
   { id: "rounded", label: "Soft Rounded", family: NAME_FONT_FAMILIES.rounded },
   { id: "script", label: "Calligraphy", family: NAME_FONT_FAMILIES.script },
+  { id: "slab", label: "Slab", family: NAME_FONT_FAMILIES.slab },
+  { id: "elegant", label: "Elegant", family: NAME_FONT_FAMILIES.elegant },
+  { id: "poster", label: "Poster", family: NAME_FONT_FAMILIES.poster },
+  { id: "marker", label: "Marker", family: NAME_FONT_FAMILIES.marker },
+  { id: "comic", label: "Comic", family: NAME_FONT_FAMILIES.comic },
+  { id: "pixel", label: "Pixel", family: NAME_FONT_FAMILIES.pixel },
+  { id: "future", label: "Future", family: NAME_FONT_FAMILIES.future },
+  { id: "handwritten", label: "Handwritten", family: NAME_FONT_FAMILIES.handwritten },
 ] as const;
 
 export const NAME_GRADIENT_PRESETS = [
@@ -337,10 +406,64 @@ export const NAME_GRADIENT_PRESETS = [
   { id: "cyber", label: "Cyber Neon", css: "linear-gradient(90deg, #00f0ff 0%, #ff007f 100%)" },
   { id: "emerald", label: "Jade Mint", css: "linear-gradient(90deg, #34d399 0%, #38bdf8 100%)" },
   { id: "sakura", label: "Sakura Rose", css: "linear-gradient(90deg, #fda4af 0%, #f472b6 50%, #c084fc 100%)" },
+  { id: "fire", label: "Wildfire", css: "linear-gradient(90deg, #fde047 0%, #fb923c 45%, #ef4444 100%)" },
+  { id: "ocean", label: "Deep Sea", css: "linear-gradient(90deg, #67e8f9 0%, #3b82f6 60%, #6366f1 100%)" },
+  { id: "candy", label: "Cotton Candy", css: "linear-gradient(90deg, #f9a8d4 0%, #a5b4fc 50%, #7dd3fc 100%)" },
+  { id: "rainbow", label: "Rainbow", css: "linear-gradient(90deg, #f87171 0%, #fbbf24 22%, #4ade80 45%, #38bdf8 68%, #c084fc 100%)" },
+  { id: "chrome", label: "Chrome", css: "linear-gradient(180deg, #ffffff 0%, #cbd5e1 45%, #64748b 55%, #e2e8f0 100%)" },
 ] as const;
 
-export const NAME_EFFECTS = ["none", "gradient", "glow", "shimmer"] as const;
+// "gradient" is the old two-colour fill; it stays valid for profiles that
+// already carry it, but the editor offers fills and effects separately now.
+export const NAME_EFFECTS = ["none", "gradient", "glow", "shimmer", "neon", "pop", "pulse"] as const;
 export type NameEffectId = (typeof NAME_EFFECTS)[number];
+
+/** The effects the editor offers, in the order it shows them. */
+export const NAME_EFFECT_OPTIONS: readonly { id: NameEffectId; label: string; moves?: boolean }[] = [
+  { id: "none", label: "None" },
+  { id: "glow", label: "Soft Glow" },
+  { id: "neon", label: "Neon" },
+  { id: "pop", label: "3D Pop" },
+  { id: "shimmer", label: "Shimmer", moves: true },
+  { id: "pulse", label: "Pulse", moves: true },
+] as const;
+
+/** One effect per name. `nameGlow` is the older on/off switch for "glow". */
+export function resolveNameEffect(style?: ProfileStyleConfig | null): NameEffectId {
+  const effect = style?.nameEffect;
+  if (effect && effect !== "none") return effect;
+  return style?.nameGlow ? "glow" : "none";
+}
+
+/* ── Card frames ──────────────────────────────────────────────────────────── */
+
+export const CARD_FRAME_IDS = [
+  "none", "solid", "double", "duo", "gold", "chrome", "holo", "neon", "stitched",
+] as const;
+export type CardFrameId = (typeof CARD_FRAME_IDS)[number];
+
+export const CARD_FRAMES: readonly { id: CardFrameId; label: string }[] = [
+  { id: "none", label: "None" },
+  { id: "solid", label: "Solid" },
+  { id: "double", label: "Double Line" },
+  { id: "duo", label: "Two-Tone" },
+  { id: "gold", label: "Gold Foil" },
+  { id: "chrome", label: "Chrome" },
+  { id: "holo", label: "Holographic" },
+  { id: "neon", label: "Neon Tube" },
+  { id: "stitched", label: "Stitched" },
+] as const;
+
+export const CARD_FRAME_WIDTH_IDS = ["thin", "regular", "bold"] as const;
+export type CardFrameWidthId = (typeof CARD_FRAME_WIDTH_IDS)[number];
+
+export const CARD_FRAME_WIDTHS: readonly { id: CardFrameWidthId; label: string; px: number }[] = [
+  { id: "thin", label: "Thin", px: 2 },
+  { id: "regular", label: "Regular", px: 4 },
+  { id: "bold", label: "Bold", px: 7 },
+] as const;
+
+export const PROFILE_TAGLINE_MAX = 60;
 
 export const CARD_RADIUS_IDS = ["sharp", "default", "soft"] as const;
 export type CardRadiusPreset = (typeof CARD_RADIUS_IDS)[number];
@@ -358,7 +481,10 @@ export type CardGlowId = (typeof CARD_GLOWS)[number];
 export const BANNER_BLENDS = ["crisp", "smooth", "deep"] as const;
 export type BannerBlendId = (typeof BANNER_BLENDS)[number];
 
-export const PROFILE_EFFECT_IDS = ["none", "sakura", "rain", "starlight", "scanlines", "crt", "aurora"] as const;
+export const PROFILE_EFFECT_IDS = [
+  "none", "sakura", "rain", "starlight", "scanlines", "crt", "aurora",
+  "snow", "fireflies", "confetti", "bubbles",
+] as const;
 export type ProfileEffectId = (typeof PROFILE_EFFECT_IDS)[number];
 
 export const PROFILE_EFFECTS: readonly { id: ProfileEffectId; icon: string; label: string }[] = [
@@ -368,9 +494,29 @@ export const PROFILE_EFFECTS: readonly { id: ProfileEffectId; icon: string; labe
   { id: "starlight", icon: "🌟", label: "Starlight" },
   { id: "crt", icon: "📺", label: "CRT Scanlines" },
   { id: "aurora", icon: "🌌", label: "Northern Lights" },
+  { id: "snow", icon: "❄️", label: "Snowfall" },
+  { id: "fireflies", icon: "🪲", label: "Fireflies" },
+  { id: "confetti", icon: "🎉", label: "Confetti" },
+  { id: "bubbles", icon: "🫧", label: "Bubbles" },
 ] as const;
 
-export const AVATAR_SHAPE_IDS = ["circle", "squircle", "hexagon", "diamond"] as const;
+/**
+ * How the banner moves. `drift` slides the banner's own colours (or pans an
+ * uploaded picture); `sparkle` lays slow twinkling points of light over it.
+ * Both stop under reduced motion, where the banner is simply still.
+ */
+export const BANNER_MOTION_IDS = ["none", "drift", "sparkle"] as const;
+export type BannerMotionId = (typeof BANNER_MOTION_IDS)[number];
+export const BANNER_MOTIONS: readonly { id: BannerMotionId; label: string }[] = [
+  { id: "none", label: "Still" },
+  { id: "drift", label: "Drift" },
+  { id: "sparkle", label: "Sparkle" },
+] as const;
+
+export const AVATAR_SHAPE_IDS = [
+  "circle", "squircle", "hexagon", "diamond",
+  "rounded", "arch", "blob", "octagon", "shield", "flower",
+] as const;
 export type AvatarShapeId = (typeof AVATAR_SHAPE_IDS)[number];
 export type AvatarShape = AvatarShapeId;
 
@@ -379,6 +525,12 @@ export const AVATAR_SHAPES: readonly { id: AvatarShapeId; label: string }[] = [
   { id: "squircle", label: "Squircle" },
   { id: "hexagon", label: "Hexagon" },
   { id: "diamond", label: "Diamond" },
+  { id: "rounded", label: "Soft Square" },
+  { id: "arch", label: "Arch" },
+  { id: "blob", label: "Blob" },
+  { id: "octagon", label: "Octagon" },
+  { id: "shield", label: "Shield" },
+  { id: "flower", label: "Flower" },
 ] as const;
 
 export const STATUS_BUBBLE_IDS = ["classic", "speech", "glass", "pixel", "neon", "minimal"] as const;
@@ -461,6 +613,7 @@ export const savedLookSchema = z.object({
   bannerPattern: z.enum(BANNER_PATTERN_IDS).optional(),
   bannerGradient: z.string().trim().max(200).nullable().optional(),
   bannerGradientPreset: z.string().trim().max(60).nullable().optional(),
+  bannerMotion: z.enum(BANNER_MOTION_IDS).optional(),
   themePrimary: z.string().regex(HEX_COLOR).nullable().optional(),
   themeAccent: z.string().regex(HEX_COLOR).nullable().optional(),
   avatarDecoration: z.union([z.enum(AVATAR_DECORATION_IDS), z.literal(""), z.null()]).optional(),
@@ -468,6 +621,9 @@ export const savedLookSchema = z.object({
   profileEffect: z.enum(PROFILE_EFFECT_IDS).optional(),
   nameFont: z.enum(NAME_FONT_IDS).optional(),
   nameGradient: z.string().trim().max(200).nullable().optional(),
+  nameEffect: z.enum(NAME_EFFECTS).optional(),
+  cardFrame: z.enum(CARD_FRAME_IDS).optional(),
+  cardFrameWidth: z.enum(CARD_FRAME_WIDTH_IDS).optional(),
   nameplateStyle: z.enum(NAMEPLATE_STYLE_IDS).optional(),
   emojiStatus: z.string().trim().max(48).nullable().optional(),
   status: z.string().trim().max(80).nullable().optional(),
@@ -527,6 +683,7 @@ export const profileStyleSchema = z.object({
   bannerPattern: z.enum(BANNER_PATTERN_IDS).optional(),
   bannerGradient: z.string().trim().max(200).nullable().optional(),
   bannerGradientPreset: z.string().trim().max(60).nullable().optional(),
+  bannerMotion: z.enum(BANNER_MOTION_IDS).optional(),
   // 2. Name styling
   nameFont: z.enum(NAME_FONT_IDS).optional(),
   nameEffect: z.enum(NAME_EFFECTS).optional(),
@@ -540,6 +697,11 @@ export const profileStyleSchema = z.object({
   cardGlow: z.union([z.boolean(), z.enum(CARD_GLOWS)]).optional(),
   cardBlend: z.boolean().optional(),
   bannerBlend: z.enum(BANNER_BLENDS).optional(),
+  // 3b. A frame around the whole card, and how heavy it is
+  cardFrame: z.enum(CARD_FRAME_IDS).optional(),
+  cardFrameWidth: z.enum(CARD_FRAME_WIDTH_IDS).optional(),
+  // 2b. One short line under the name
+  tagline: z.string().trim().max(PROFILE_TAGLINE_MAX).nullable().optional(),
   // 5. Animated decoration rings
   animateDecoration: z.boolean().optional(),
   // 6. Reorder or hide popout sections
@@ -737,6 +899,40 @@ export function computeBannerPatternOverlay(pattern?: BannerPatternId | null): {
           "radial-gradient(rgba(255,255,255,0.16) 1px, transparent 0), radial-gradient(rgba(0,0,0,0.18) 1px, transparent 0)",
         backgroundSize: "6px 6px",
       };
+    case "waves":
+      return {
+        backgroundImage:
+          "radial-gradient(circle at 50% 100%, transparent 9px, rgba(255,255,255,0.17) 10px, rgba(255,255,255,0.17) 11.5px, transparent 12.5px)",
+        backgroundSize: "26px 13px",
+      };
+    case "stars":
+      return {
+        backgroundImage:
+          "radial-gradient(circle 1.5px at 12% 22%, rgba(255,255,255,0.95) 0 50%, transparent 100%), radial-gradient(circle 1px at 64% 12%, rgba(255,255,255,0.8) 0 50%, transparent 100%), radial-gradient(circle 2px at 82% 58%, rgba(255,255,255,0.9) 0 45%, transparent 100%), radial-gradient(circle 1px at 36% 74%, rgba(255,255,255,0.75) 0 50%, transparent 100%), radial-gradient(circle 1.5px at 52% 44%, rgba(255,255,255,0.6) 0 50%, transparent 100%)",
+        backgroundSize: "96px 72px",
+      };
+    case "checker":
+      return {
+        backgroundImage:
+          "conic-gradient(rgba(255,255,255,0.11) 25%, transparent 0 50%, rgba(255,255,255,0.11) 0 75%, transparent 0)",
+        backgroundSize: "22px 22px",
+      };
+    case "sunburst":
+      return {
+        backgroundImage:
+          "repeating-conic-gradient(from 0deg at 50% 125%, rgba(255,255,255,0.13) 0deg 6deg, transparent 6deg 12deg)",
+      };
+    case "crosshatch":
+      return {
+        backgroundImage:
+          "repeating-linear-gradient(45deg, rgba(255,255,255,0.1) 0 1px, transparent 1px 9px), repeating-linear-gradient(-45deg, rgba(255,255,255,0.1) 0 1px, transparent 1px 9px)",
+      };
+    case "confetti":
+      return {
+        backgroundImage:
+          "radial-gradient(circle 3px at 14% 24%, #fde047 0 55%, transparent 100%), radial-gradient(circle 3px at 70% 16%, #f472b6 0 55%, transparent 100%), radial-gradient(circle 2.5px at 44% 64%, #5eead4 0 55%, transparent 100%), radial-gradient(circle 3px at 88% 72%, #93c5fd 0 55%, transparent 100%), radial-gradient(circle 2.5px at 26% 86%, rgba(255,255,255,0.85) 0 55%, transparent 100%)",
+        backgroundSize: "76px 62px",
+      };
     default:
       return null;
   }
@@ -747,48 +943,126 @@ export function computeBannerPatternOverlay(pattern?: BannerPatternId | null): {
  */
 export function computeDisplayNameStyle(
   style?: ProfileStyleConfig | null,
-  fallbackAccent?: string | null
+  fallbackAccent?: string | null,
+  /**
+   * `animated` is for the profile card itself. Everywhere a name is one of
+   * many — the chat list, message rows, the member list — a moving effect is
+   * drawn still, so a busy group is not forty names sweeping at once.
+   */
+  opts?: { animated?: boolean }
 ): React.CSSProperties {
   if (!style) return {};
-  const font =
-    style.nameFont && style.nameFont !== "default" && style.nameFont !== "sans"
-      ? NAME_FONT_FAMILIES[style.nameFont]
-      : undefined;
-  const primary = isValidHexColor(style.nameColor)
-    ? style.nameColor
+  const css: React.CSSProperties = {};
+
+  // Typeface
+  if (style.nameFont && style.nameFont !== "default" && style.nameFont !== "sans") {
+    css.fontFamily = NAME_FONT_FAMILIES[style.nameFont];
+    const traits = NAME_FONT_TRAITS[style.nameFont];
+    if (traits?.fontWeight) css.fontWeight = traits.fontWeight;
+    if (traits?.letterSpacing) css.letterSpacing = traits.letterSpacing;
+    if (traits?.fontSizeAdjust) css.fontSizeAdjust = traits.fontSizeAdjust;
+  }
+
+  const effect = resolveNameEffect(style);
+  const hasNameColor = isValidHexColor(style.nameColor);
+
+  // Fill: a gradient the user picked, the legacy two-colour fill, or a colour.
+  const legacyPrimary = hasNameColor
+    ? style.nameColor!
     : isValidHexColor(fallbackAccent)
       ? fallbackAccent
       : "#60a5fa";
-  const secondary = isValidHexColor(style.nameSecondaryColor)
+  const legacySecondary = isValidHexColor(style.nameSecondaryColor)
     ? style.nameSecondaryColor
     : "#f472b6";
+  const gradient =
+    style.nameGradient ||
+    (effect === "gradient"
+      ? `linear-gradient(90deg, ${legacyPrimary} 0%, ${legacySecondary} 55%, ${legacyPrimary} 100%)`
+      : null);
 
-  const css: React.CSSProperties = {};
-  if (font) css.fontFamily = font;
+  // A glow takes its colour from the fill it surrounds: the first and last
+  // colours of the gradient when there is one. (It used to be the same blue
+  // and pink under every gradient, gold names included.)
+  const stops = gradient && !hasNameColor ? gradient.match(/#[0-9a-fA-F]{6}\b/g) : null;
+  const primary = stops?.[0] ?? legacyPrimary;
+  const secondary = stops?.[stops.length - 1] ?? legacySecondary;
 
-  if (style.nameGradient) {
-    css.backgroundImage = style.nameGradient;
+  if (gradient) {
+    css.backgroundImage = gradient;
     css.WebkitBackgroundClip = "text";
     css.backgroundClip = "text";
     css.color = "transparent";
-  } else if (style.nameEffect === "gradient" || style.nameEffect === "shimmer") {
-    css.backgroundImage = `linear-gradient(90deg, ${primary} 0%, ${secondary} 55%, ${primary} 100%)`;
-    css.WebkitBackgroundClip = "text";
-    css.backgroundClip = "text";
-    css.color = "transparent";
-  } else if (style.nameEffect === "glow" || style.nameGlow) {
-    css.color = isValidHexColor(style.nameColor) ? style.nameColor : undefined;
-    css.textShadow = `0 0 12px ${primary}88, 0 0 4px ${secondary}66`;
-  } else if (isValidHexColor(style.nameColor)) {
-    css.color = style.nameColor;
+  } else if (hasNameColor) {
+    css.color = style.nameColor!;
   }
 
-  if (style.nameGlow && style.nameGradient) {
-    css.filter = `drop-shadow(0 0 8px ${primary}66)`;
+  // On gradient text the letters themselves are transparent, so a text-shadow
+  // would show through them; those cases use a drop-shadow filter instead.
+  switch (effect) {
+    case "glow":
+      if (gradient) css.filter = `drop-shadow(0 0 8px ${primary}66)`;
+      else css.textShadow = `0 0 12px ${primary}88, 0 0 4px ${secondary}66`;
+      break;
+    case "neon":
+      if (gradient) {
+        css.filter = `drop-shadow(0 0 2px ${primary}) drop-shadow(0 0 9px ${primary}b3)`;
+      } else {
+        css.textShadow = `0 0 2px #ffffff, 0 0 7px ${primary}, 0 0 16px ${primary}, 0 0 30px ${primary}99`;
+      }
+      break;
+    case "pop":
+      if (gradient) {
+        css.filter = `drop-shadow(1.5px 1.5px 0 rgba(0,0,0,0.6)) drop-shadow(1.5px 1.5px 0 ${secondary}80)`;
+      } else {
+        css.textShadow = `1px 1px 0 ${primary}, 2px 2px 0 ${primary}cc, 3px 3px 0 rgba(0,0,0,0.45)`;
+      }
+      break;
+    case "pulse":
+      if (opts?.animated) {
+        (css as Record<string, string>)["--mc-name-glow"] = primary;
+        css.animation = "mcNamePulse 2.6s ease-in-out infinite";
+      } else if (gradient) {
+        css.filter = `drop-shadow(0 0 8px ${primary}66)`;
+      } else {
+        css.textShadow = `0 0 12px ${primary}88, 0 0 4px ${secondary}66`;
+      }
+      break;
+    case "shimmer":
+      // A band of light that crosses the name, then rests. Still, it is
+      // parked off the edge, so the name is simply its own fill.
+      if (opts?.animated) {
+        css.backgroundImage = gradient
+          ? `linear-gradient(100deg, transparent 38%, rgba(255,255,255,0.95) 50%, transparent 62%), ${gradient}`
+          : "linear-gradient(100deg, transparent 38%, currentColor 50%, transparent 62%), linear-gradient(color-mix(in srgb, currentColor 58%, transparent), color-mix(in srgb, currentColor 58%, transparent))";
+        css.backgroundSize = "220% 100%, 100% 100%";
+        css.backgroundRepeat = "no-repeat";
+        css.backgroundPosition = "100% 0, 0 0";
+        css.WebkitBackgroundClip = "text";
+        css.backgroundClip = "text";
+        if (!gradient) css.WebkitTextFillColor = "transparent";
+        css.animation = "mcNameShimmer 3.6s ease-in-out infinite";
+      }
+      break;
+    default:
+      break;
   }
 
   return css;
 }
+
+/** Eight scallops: the outline of the "flower" avatar, as a clip-path polygon. */
+const FLOWER_CLIP = (() => {
+  const points: string[] = [];
+  for (let i = 0; i < 64; i++) {
+    const angle = (i / 64) * Math.PI * 2;
+    const radius = 44 + 5.5 * Math.cos(8 * angle);
+    const x = 50 + radius * Math.cos(angle);
+    const y = 50 + radius * Math.sin(angle);
+    points.push(`${x.toFixed(1)}% ${y.toFixed(1)}%`);
+  }
+  return `polygon(${points.join(", ")})`;
+})();
 
 export function computeAvatarShapeStyle(shape?: AvatarShapeId | null): {
   borderRadius: string;
@@ -807,9 +1081,40 @@ export function computeAvatarShapeStyle(shape?: AvatarShapeId | null): {
         borderRadius: "8px",
         clipPath: "polygon(50% 2%, 98% 50%, 50% 98%, 2% 50%)",
       };
+    case "rounded":
+      return { borderRadius: "14%" };
+    case "arch":
+      return { borderRadius: "50% 50% 14% 14% / 44% 44% 14% 14%" };
+    case "blob":
+      return { borderRadius: "58% 42% 47% 53% / 46% 55% 45% 54%" };
+    case "octagon":
+      return {
+        borderRadius: "8px",
+        clipPath: "polygon(30% 2%, 70% 2%, 98% 30%, 98% 70%, 70% 98%, 30% 98%, 2% 70%, 2% 30%)",
+      };
+    case "shield":
+      return {
+        borderRadius: "8px",
+        clipPath: "polygon(50% 1%, 96% 13%, 96% 52%, 83% 80%, 50% 99%, 17% 80%, 4% 52%, 4% 13%)",
+      };
+    case "flower":
+      return { borderRadius: "8px", clipPath: FLOWER_CLIP };
     default:
       return { borderRadius: "9999px" };
   }
+}
+
+/**
+ * The radius of the patch a profile card cuts out behind the avatar. A shape
+ * drawn with border-radius gets a patch of its own shape; a clipped one
+ * (hexagon, shield…) sits on a rounded square, because clipping the patch too
+ * would slice the presence dot that overhangs the corner.
+ */
+export function avatarCutoutRadius(shape?: AvatarShapeId | null): string {
+  if (!shape || shape === "circle") return "9999px";
+  if (shape === "squircle") return "26%";
+  const spec = computeAvatarShapeStyle(shape);
+  return spec.clipPath ? "18px" : spec.borderRadius;
 }
 
 export function computeNameplateStyle(
@@ -896,7 +1201,26 @@ export function computeDiscordThemeStyles(input: {
         ? `0 12px 32px -6px ${accent}45`
         : undefined;
 
+  const frame = computeCardFrame({
+    frame: s.cardFrame,
+    width: s.cardFrameWidth,
+    accent,
+    // Without a theme of their own, "two-tone" pairs the accent with a paler
+    // version of itself rather than with the near-black default.
+    second: isValidHexColor(input.themePrimary)
+      ? input.themePrimary
+      : `color-mix(in srgb, ${accent} 42%, #ffffff)`,
+    glow: boxShadow,
+  });
+  // The card inside a frame is rounder by exactly the frame's thickness less,
+  // so the two curves stay parallel instead of pinching at the corners.
+  const innerRadiusFramed = frame
+    ? `${Math.max(2, parseInt(outerRadius, 10) - frame.inset)}px`
+    : innerRadius;
+
   return {
+    /** A frame around the whole card: spread `style` after the outer styles. */
+    frame,
     hasCustomTheme,
     primary,
     accent,
@@ -920,11 +1244,11 @@ export function computeDiscordThemeStyles(input: {
     cardSurfaceStyle: hasCustomTheme
       ? {
           background: `linear-gradient(180deg, color-mix(in srgb, ${primary} 34%, #111214) 0%, color-mix(in srgb, ${accent} 26%, #111214) 100%)`,
-          borderRadius: innerRadius,
+          borderRadius: innerRadiusFramed,
         }
       : {
           background: "#111214",
-          borderRadius: innerRadius,
+          borderRadius: innerRadiusFramed,
         },
     innerPanelStyle: hasCustomTheme
       ? {
@@ -941,6 +1265,100 @@ export function computeDiscordThemeStyles(input: {
         }
       : undefined,
   };
+}
+
+/**
+ * The frame around a profile card. The card sits inside a wrapper; the frame
+ * is that wrapper's padding, painted. Returns what to spread onto the wrapper
+ * (after any theme styles), a class for the one frame that moves, and how far
+ * the card is inset — which is what its corner radius has to shrink by.
+ */
+export function computeCardFrame(input: {
+  frame?: CardFrameId | null;
+  width?: CardFrameWidthId | null;
+  accent: string;
+  second: string;
+  /** The card's own glow, kept alongside frames that do not bring one. */
+  glow?: string;
+}): { style: React.CSSProperties; className: string; inset: number } | null {
+  const { frame, accent, second, glow } = input;
+  if (!frame || frame === "none") return null;
+  const w = CARD_FRAME_WIDTHS.find((x) => x.id === (input.width ?? "regular"))?.px ?? 4;
+  const withGlow = (own?: string) => [own, glow].filter(Boolean).join(", ") || undefined;
+  const plain = (background: string, extra: React.CSSProperties = {}) => ({
+    style: {
+      background,
+      padding: `${w}px`,
+      border: "0",
+      boxShadow: withGlow(),
+      ...extra,
+    } as React.CSSProperties,
+    className: "",
+    inset: w,
+  });
+
+  switch (frame) {
+    case "solid":
+      return plain(accent);
+    case "duo":
+      return plain(`linear-gradient(135deg, ${accent} 0%, ${second} 50%, ${accent} 100%)`);
+    case "gold":
+      return plain(
+        "linear-gradient(135deg, #fef3c7 0%, #f59e0b 22%, #fde68a 45%, #b45309 68%, #fcd34d 100%)"
+      );
+    case "chrome":
+      return plain(
+        "linear-gradient(135deg, #f8fafc 0%, #94a3b8 25%, #e2e8f0 50%, #64748b 75%, #f1f5f9 100%)"
+      );
+    case "holo":
+      return {
+        ...plain(
+          "linear-gradient(120deg, #ff5fa2, #ffd166, #5eead4, #60a5fa, #c084fc, #ff5fa2, #ffd166)",
+          { backgroundSize: "300% 300%" }
+        ),
+        className: "mc-card-frame-holo",
+      };
+    case "neon":
+      return plain(accent, {
+        boxShadow: `0 0 0 1px ${accent}, 0 0 16px ${accent}cc, 0 0 44px ${accent}66`,
+      });
+    case "double": {
+      // Two lines with a dark channel between them, drawn as inset rings so
+      // they follow the corner radius exactly.
+      const line = Math.max(1, Math.round(w / 2));
+      const gap = 3;
+      const inset = line * 2 + gap;
+      return {
+        style: {
+          background: "#0b0c10",
+          padding: `${inset}px`,
+          border: "0",
+          boxShadow: withGlow(
+            `inset 0 0 0 ${line}px ${accent}, inset 0 0 0 ${line + gap}px #0b0c10, inset 0 0 0 ${inset}px ${accent}`
+          ),
+        },
+        className: "",
+        inset,
+      };
+    }
+    case "stitched": {
+      const inset = w + 4;
+      return {
+        style: {
+          background: `color-mix(in srgb, ${accent} 24%, #0b0c10)`,
+          padding: `${inset}px`,
+          border: "0",
+          outline: `${Math.max(1.5, w / 2)}px dashed ${accent}`,
+          outlineOffset: `-${Math.round(inset / 2 + w / 4)}px`,
+          boxShadow: withGlow(),
+        },
+        className: "",
+        inset,
+      };
+    }
+    default:
+      return null;
+  }
 }
 
 export async function extractPaletteFromImage(

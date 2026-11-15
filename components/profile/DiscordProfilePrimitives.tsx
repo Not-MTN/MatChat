@@ -83,6 +83,7 @@ import {
   computeBannerPatternOverlay,
   formatProfileLocalTime,
   formatStatusUntilLabel,
+  type BannerMotionId,
   type BannerPatternId,
   type ProfileActivity,
   type ProfileBadgeId,
@@ -132,6 +133,10 @@ export function ProfileEntranceEffect({ effect }: { effect?: ProfileEffectId | n
     );
   }
 
+  if (effect === "snow" || effect === "confetti" || effect === "bubbles" || effect === "fireflies") {
+    return <ParticleEntrance kind={effect} />;
+  }
+
   const variant: "petal" | "droplet" | "star" | "bolt" | "diamond" =
     effect === "sakura"
       ? "petal"
@@ -162,6 +167,98 @@ export function ProfileEntranceEffect({ effect }: { effect?: ProfileEffectId | n
   );
 }
 
+/** Two offset fields of small lights; they fade in turn, so the banner twinkles. */
+const SPARKLE_LAYER_A: React.CSSProperties = {
+  backgroundImage: [
+    "radial-gradient(circle at 8% 26%, rgba(255,255,255,0.95) 0 1.4px, transparent 2.4px)",
+    "radial-gradient(circle at 24% 58%, rgba(255,255,255,0.85) 0 1.1px, transparent 2px)",
+    "radial-gradient(circle at 41% 18%, rgba(255,255,255,0.9) 0 1.6px, transparent 2.6px)",
+    "radial-gradient(circle at 57% 66%, rgba(255,255,255,0.8) 0 1.2px, transparent 2.2px)",
+    "radial-gradient(circle at 72% 30%, rgba(255,255,255,0.95) 0 1.5px, transparent 2.5px)",
+    "radial-gradient(circle at 90% 52%, rgba(255,255,255,0.85) 0 1.2px, transparent 2.2px)",
+  ].join(", "),
+};
+const SPARKLE_LAYER_B: React.CSSProperties = {
+  backgroundImage: [
+    "radial-gradient(circle at 15% 72%, rgba(255,255,255,0.9) 0 1.3px, transparent 2.3px)",
+    "radial-gradient(circle at 33% 34%, rgba(255,255,255,0.95) 0 1.7px, transparent 2.7px)",
+    "radial-gradient(circle at 49% 78%, rgba(255,255,255,0.8) 0 1.1px, transparent 2px)",
+    "radial-gradient(circle at 65% 14%, rgba(255,255,255,0.9) 0 1.4px, transparent 2.4px)",
+    "radial-gradient(circle at 81% 70%, rgba(255,255,255,0.85) 0 1.3px, transparent 2.3px)",
+    "radial-gradient(circle at 95% 20%, rgba(255,255,255,0.9) 0 1.5px, transparent 2.5px)",
+  ].join(", "),
+};
+
+const CONFETTI_COLORS = ["#f87171", "#fbbf24", "#4ade80", "#38bdf8", "#c084fc", "#f472b6"] as const;
+
+/**
+ * The plain-shape entrance effects: snow and confetti fall, bubbles rise,
+ * fireflies blink in place. Like the others they play once as the card opens
+ * and then leave it alone. Positions come from the index, never from
+ * `Math.random()`, so the server and the browser draw the same thing.
+ */
+function ParticleEntrance({ kind }: { kind: "snow" | "confetti" | "bubbles" | "fireflies" }) {
+  const count = kind === "confetti" ? 12 : kind === "snow" ? 10 : 8;
+  return (
+    <div
+      aria-hidden
+      data-profile-effect={kind}
+      className="pointer-events-none absolute inset-x-0 top-0 z-20 h-44 overflow-hidden rounded-t-[inherit]"
+    >
+      {Array.from({ length: count }, (_, idx) => {
+        const size =
+          kind === "snow" ? 4 + (idx % 3) * 2 : kind === "bubbles" ? 8 + (idx % 4) * 4 : kind === "fireflies" ? 5 : 6;
+        const shape: React.CSSProperties =
+          kind === "snow"
+            ? { width: size, height: size, borderRadius: 999, backgroundColor: "rgba(255,255,255,0.92)" }
+            : kind === "confetti"
+              ? {
+                  width: size,
+                  height: size + 4,
+                  borderRadius: 2,
+                  backgroundColor: CONFETTI_COLORS[idx % CONFETTI_COLORS.length],
+                }
+              : kind === "bubbles"
+                ? {
+                    width: size,
+                    height: size,
+                    borderRadius: 999,
+                    border: "1.5px solid rgba(255,255,255,0.75)",
+                    backgroundColor: "rgba(255,255,255,0.12)",
+                  }
+                : {
+                    width: size,
+                    height: size,
+                    borderRadius: 999,
+                    backgroundColor: "#fef08a",
+                    boxShadow: "0 0 10px 3px rgba(190,242,100,0.75)",
+                  };
+        const cls =
+          kind === "bubbles" ? "mc-fx-rise absolute" : kind === "fireflies" ? "mc-fx-twinkle absolute" : "mc-fx-fall absolute";
+        return (
+          <span
+            key={idx}
+            className={cls}
+            style={
+              {
+                insetInlineStart: `${4 + ((idx * 37) % 92)}%`,
+                top: kind === "fireflies" ? `${18 + ((idx * 53) % 120)}px` : kind === "bubbles" ? "150px" : "-12px",
+                animationDelay: `${idx * 140}ms`,
+                "--fx-dur": `${(kind === "fireflies" ? 1.8 : 2.6) + (idx % 4) * 0.45}s`,
+                "--fx-drift": `${idx % 2 === 0 ? 20 : -16}px`,
+                // Unseen until its turn and again once it has played; with
+                // motion reduced the animation never runs, so nothing shows.
+                opacity: 0,
+                ...shape,
+              } as React.CSSProperties
+            }
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * #1 Gradient & pattern banners + #3 Banner-to-card blend + #9 Anthem hover preview control.
  */
@@ -172,6 +269,7 @@ export function DiscordBanner({
   themeAccent,
   bannerPattern,
   bannerGradientPreset,
+  bannerMotion,
   cardBlend,
   anthemPreviewActive,
   anthemMuted,
@@ -185,6 +283,7 @@ export function DiscordBanner({
   themeAccent?: string | null;
   bannerPattern?: BannerPatternId | null;
   bannerGradientPreset?: string | null;
+  bannerMotion?: BannerMotionId | null;
   cardBlend?: boolean;
   anthemPreviewActive?: boolean;
   anthemMuted?: boolean;
@@ -208,11 +307,33 @@ export function DiscordBanner({
 
   const patternStyle = computeBannerPatternOverlay(bannerPattern);
 
+  // Drift slides the banner's own colours. A flat colour has nothing to slide,
+  // so it is drawn as a soft sweep of itself; an uploaded picture pans instead.
+  const drift = bannerMotion === "drift";
+  const sparkle = bannerMotion === "sparkle";
+  const showsImage = Boolean(bannerImage && !broken);
+  const driftBg =
+    drift && !preset && bannerColor
+      ? `linear-gradient(120deg, ${bannerColor} 0%, color-mix(in srgb, ${bannerColor} 62%, #ffffff) 50%, ${bannerColor} 100%)`
+      : fallbackBg;
+
+  const paint = drift ? driftBg : fallbackBg;
+  const paintIsFlat = !paint.includes("gradient(");
+
   return (
     <div
-      className={`relative w-full overflow-hidden ${heightClass}`}
-      style={{ background: fallbackBg }}
+      className={`relative w-full overflow-hidden ${heightClass} ${drift && !showsImage ? "mc-banner-drift" : ""}`}
+      style={{
+        // Longhands only, and always the same three: React warns (and can
+        // leave stale styles) when a shorthand and its longhand trade places
+        // between renders, which is exactly what toggling the motion does.
+        backgroundColor: paintIsFlat ? paint : "transparent",
+        backgroundImage: paintIsFlat ? "none" : paint,
+        // Oversized when drifting, so the colours have somewhere to slide to.
+        backgroundSize: drift && !showsImage ? "220% 220%" : "auto",
+      }}
       data-discord-banner=""
+      data-banner-motion={drift ? "drift" : sparkle ? "sparkle" : undefined}
     >
       {bannerImage && !broken && (
         // eslint-disable-next-line @next/next/no-img-element -- dynamic user banner URLs
@@ -223,10 +344,19 @@ export function DiscordBanner({
           loading="lazy"
           draggable={false}
           onError={() => setBroken(true)}
-          className="absolute inset-0 h-full w-full object-cover"
+          className={`absolute inset-0 h-full w-full object-cover ${drift ? "mc-banner-pan" : ""}`}
         />
       )}
       {patternStyle && <div className="pointer-events-none absolute inset-0" style={patternStyle} />}
+      {sparkle && (
+        <>
+          <div className="mc-banner-sparkle pointer-events-none absolute inset-0" style={SPARKLE_LAYER_A} />
+          <div
+            className="mc-banner-sparkle pointer-events-none absolute inset-0"
+            style={{ ...SPARKLE_LAYER_B, animationDelay: "-2.1s" }}
+          />
+        </>
+      )}
       <div
         className="pointer-events-none absolute inset-0"
         style={{
@@ -1188,6 +1318,97 @@ export function DiscordActivityCard({
         ) : null}
       </div>
     </div>
+  );
+}
+
+/**
+ * Every live activity on a profile, without saying the same thing twice.
+ *
+ * Each activity used to be its own card, so someone in two matches got two
+ * identical boxes stacked up — "PLAYING A GAME · In Match", then "PLAYING A
+ * GAME · In Match" again — and the header, the pill and the controller icon
+ * were repeated for every extra game. Games now share one card: one header
+ * that counts them, one row per match. A single game, and music, look exactly
+ * as they did.
+ */
+export function DiscordActivityList({
+  activities,
+  max,
+  surfaceStyle,
+  onOpenGame,
+  hostId,
+  hostName,
+  isSelf,
+}: {
+  activities: ProfileActivity[];
+  /** Cap on rows shown (the compact card passes one; the full profile does not). */
+  max?: number;
+  surfaceStyle?: React.CSSProperties;
+  onOpenGame?: (gameId: string) => void;
+  hostId?: string;
+  hostName?: string;
+  isSelf?: boolean;
+}) {
+  const t = useT();
+  const shown = typeof max === "number" ? activities.slice(0, max) : activities;
+  const games = shown.filter((a) => a.type !== "listening");
+  const others = shown.filter((a) => a.type === "listening");
+  const common = { surfaceStyle, onOpenGame, hostId, hostName, isSelf };
+
+  return (
+    <>
+      {others.map((act, idx) => (
+        <DiscordActivityCard key={`listening-${idx}`} activity={act} {...common} />
+      ))}
+      {games.length === 1 ? (
+        <DiscordActivityCard activity={games[0]} {...common} />
+      ) : games.length > 1 ? (
+        <div
+          className="rounded-xl border p-3"
+          style={{
+            backgroundColor:
+              (surfaceStyle?.background as string | undefined) ??
+              surfaceStyle?.backgroundColor ??
+              "var(--color-panel-2)",
+            borderColor: surfaceStyle?.borderColor ?? "var(--color-line)",
+          }}
+          data-discord-activity="games"
+        >
+          <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-indigo-400">
+            <span>{t("Playing")}</span>
+            <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold normal-case text-indigo-300">
+              {games.length} {t("matches")}
+            </span>
+          </div>
+          <ul className="divide-y divide-white/[0.06]">
+            {games.map((activity, idx) => (
+              <li key={activity.gameId ?? idx} className="flex items-center gap-3 py-2 last:pb-0" data-discord-game-row="">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-400" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M17.5 7H6.5A4.5 4.5 0 0 0 2 11.5c0 2.9 2 5.5 4.3 5.5 1.3 0 2.3-.8 3.2-2h5c.9 1.2 1.9 2 3.2 2 2.3 0 4.3-2.6 4.3-5.5A4.5 4.5 0 0 0 17.5 7z" />
+                  </svg>
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-semibold text-ink">{activity.title}</span>
+                  <span className="block truncate text-[12px] text-mist">
+                    {activity.subtitle || t("Live multiplayer match")}
+                  </span>
+                </span>
+                {onOpenGame && activity.gameId ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenGame(activity.gameId!)}
+                    className="shrink-0 rounded-lg bg-indigo-500/20 px-2.5 py-1.5 text-xs font-semibold text-indigo-300 transition-colors hover:bg-indigo-500/30"
+                  >
+                    {t("View")}
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </>
   );
 }
 

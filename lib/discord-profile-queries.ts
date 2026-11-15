@@ -8,6 +8,7 @@ import {
   games,
   groupMemberProfiles,
   listeningSessions,
+  musicPlayHistory,
   musicPlaylistSongs,
   musicPlaylists,
   musicSongs,
@@ -33,6 +34,11 @@ import {
   type ProfilePinnedPlaylist,
   type ResolvedPresence,
 } from "@/lib/discord-profile";
+import {
+  computeAchievements,
+  daysBetween,
+  type ProfileAchievement,
+} from "@/lib/profile-achievements";
 import {
   blockedUserIds,
   fieldVisible,
@@ -141,9 +147,14 @@ export async function loadDiscordProfileExtras(
     pinnedPlaylistId?: string | null;
     chatId?: string | null;
     guestbookEnabled?: boolean;
+    /** When the account was created; the "Regular" achievement counts from it. */
+    createdAt?: Date | null;
+    /** Whether this viewer may see the person's listening (their activity scope). */
+    showListening?: boolean;
   }
 ): Promise<{
   badges: ProfileBadgeId[];
+  achievements: ProfileAchievement[];
   activities: ProfileActivity[];
   viewerNote: string | null;
   mutualGroupsCount: number;
@@ -157,7 +168,7 @@ export async function loadDiscordProfileExtras(
 }> {
   const nowMs = Date.now();
 
-  const [listeningRows, gameRows, noteRows, mutualCounts, pinnedPlaylist, guestbookEntries, targetSettings, groupProfile] = await Promise.all([
+  const [listeningRows, gameRows, noteRows, mutualCounts, pinnedPlaylist, guestbookEntries, targetSettings, groupProfile, playCountRows, playlistCountRows] = await Promise.all([
     db
       .select({
         track: listeningSessions.track,
@@ -212,6 +223,27 @@ export async function loadDiscordProfileExtras(
       : Promise.resolve([] as { quietHours: unknown }[]),
     !options.blockedBy && options.chatId
       ? getGroupMemberProfile(db, options.chatId, targetUserId)
+      : Promise.resolve(null),
+    // Achievement counts. The play history is the owner's own; another viewer
+    // only gets a tier from it when the owner's activity is visible to them.
+    !options.blockedBy && (options.isSelf || options.showListening)
+      ? db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(musicPlayHistory)
+          .where(eq(musicPlayHistory.userId, targetUserId))
+      : Promise.resolve(null),
+    !options.blockedBy
+      ? db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(musicPlaylists)
+          .where(
+            options.isSelf
+              ? eq(musicPlaylists.createdBy, targetUserId)
+              : and(
+                  eq(musicPlaylists.createdBy, targetUserId),
+                  eq(musicPlaylists.visibility, "public")
+                )
+          )
       : Promise.resolve(null),
   ]);
 
@@ -286,6 +318,20 @@ export async function loadDiscordProfileExtras(
     tier: computeEloTier(finishedGames, elo),
     byGame: [...perGame.values()].sort((a, b) => b.wins - a.wins || b.played - a.played),
   };
+
+  const achievements: ProfileAchievement[] = options.blockedBy
+    ? []
+    : computeAchievements(
+        {
+          gamesPlayed: finishedGames,
+          gamesWon: wonGames,
+          gameKinds: perGame.size,
+          songsPlayed: playCountRows ? Number(playCountRows[0]?.count ?? 0) : null,
+          playlistsMade: Number(playlistCountRows?.[0]?.count ?? 0),
+          daysOnMatChat: options.createdAt ? daysBetween(options.createdAt.getTime(), nowMs) : 0,
+        },
+        { forOwner: options.isSelf }
+      );
 
   const activities: ProfileActivity[] = [];
   if (options.includeActivities) {
@@ -378,6 +424,7 @@ export async function loadDiscordProfileExtras(
 
   return {
     badges,
+    achievements,
     activities,
     viewerNote: noteRows[0]?.note ?? null,
     mutualGroupsCount: mutualCounts.mutualGroupsCount,

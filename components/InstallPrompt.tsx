@@ -108,7 +108,7 @@ export function InstallPrompt({ afterMs = 90_000 }: { afterMs?: number }) {
     <div
       role="status"
       data-install-prompt=""
-      className="fixed inset-x-2 bottom-2 z-[85] mx-auto flex max-w-md items-center gap-3 rounded-[var(--radius-md)] border border-line bg-pop px-3 py-2 shadow-pop sm:inset-x-auto sm:end-3"
+      className="fixed inset-x-2 bottom-2 z-[85] mx-auto mb-[var(--mc-mini-player-b,0px)] flex max-w-md items-center gap-3 rounded-[var(--radius-md)] border border-line bg-pop px-3 py-2 shadow-pop sm:inset-x-auto sm:end-3"
     >
       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-accent text-white">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

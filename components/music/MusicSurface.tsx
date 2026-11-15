@@ -5,7 +5,7 @@ import { Trans } from "@/lib/i18n";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import { useOverlayBack } from "@/components/use-back-navigation";
-import { BlendNodesIcon, DaypartIcon, VinylDiscIcon } from "@/components/ui/AppIcons";
+import { DaypartIcon } from "@/components/ui/AppIcons";
 import {
   playMusicBatch,
   playMusicTrack,
@@ -39,6 +39,9 @@ import { AdminMusicSheet } from "./AdminMusicSheet";
 import { StaffPanel } from "@/components/admin/StaffPanel";
 import { NewPlaylistDialog, PlaylistSheet } from "./PlaylistSheet";
 import { MusicBlendModal } from "./MusicBlendModal";
+import { MusicActionsMenu } from "./MusicActionsMenu";
+import { HScroll, SHELF_TILE_W as TILE_W, SHELF_TILE_W_LG as TILE_W_LG } from "./HScroll";
+import { oneFromEachAlbum } from "@/lib/music/shelf";
 import {
   CrateDiggingModal,
   GroupMixtapesShelf,
@@ -47,7 +50,7 @@ import {
 } from "./MusicDiscoveryExtras";
 import { AlbumSheet, type AlbumView } from "./AlbumSheet";
 import { useCurrentUserId } from "@/lib/current-user";
-import { useMusicSectionClaim } from "./music-section";
+import { MUSIC_PAGE_PAD_BOTTOM, useMusicSectionClaim } from "./music-section";
 import { useOfflineTracks, removeTrackOffline, clearAllOfflineTracks, requestOfflinePersistence } from "@/lib/music/offline-cache";
 
 /**
@@ -187,65 +190,19 @@ export function MusicSurface({ onBack }: { onBack: () => void }) {
             <TabRow tab={tab} onChange={setTab} />
           </nav>
           <div className="ms-auto flex items-center gap-2 sm:ms-0 sm:justify-self-end">
-            <button
-              type="button"
-              onClick={() => {
+            {/* Hooks, Blend, Insights, EQ and the two staff panels: one menu
+                instead of six pills competing with the tabs. */}
+            <MusicActionsMenu
+              onHooks={() => {
                 unlockAudio();
                 setCrateOpen(true);
               }}
-              data-crate-dig-button=""
-              className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 text-[12px] font-bold text-amber-300 transition-colors hover:bg-amber-500/25 active:scale-95"
-            >
-              <VinylDiscIcon size={14} /> <Trans text={"Hooks"} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setBlendOpen(true)}
-              data-music-blend-button=""
-              className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 text-[12px] font-bold text-emerald-300 transition-colors hover:bg-emerald-500/25 active:scale-95"
-            >
-              <BlendNodesIcon size={14} /> <Trans text={"Blend"} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                window.dispatchEvent(new CustomEvent("matchat:open-music-stats"));
-              }}
-              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-colors hover:text-ink active:scale-95"
-            >
-              <Trans text={"Insights"} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                window.dispatchEvent(new CustomEvent("matchat:open-audio-studio"));
-              }}
-              className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-colors hover:text-ink active:scale-95"
-            >
-              <Trans text={"EQ"} />
-            </button>
-            {maySeeStaff ? (
-              <button
-                type="button"
-                onClick={() => setStaffOpen(true)}
-                data-music-staff-button=""
-                className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line/60 bg-inset/50 px-3 text-[12px] font-bold text-mist transition-colors hover:text-ink active:scale-95"
-              >
-                <ShieldGlyph />
-                <Trans text={"Team"} />
-              </button>
-            ) : null}
-            {isAdmin ? (
-              <button
-                type="button"
-                onClick={() => setAdminOpen(true)}
-                data-admin-music-button=""
-                className="flex h-8 shrink-0 items-center gap-1 rounded-full bg-accent px-3.5 text-[12px] font-bold text-white shadow-md transition-colors hover:scale-105 active:scale-95"
-              >
-                <PlusGlyph />
-                <Trans text={"Manage"} />
-              </button>
-            ) : null}
+              onBlend={() => setBlendOpen(true)}
+              onInsights={() => window.dispatchEvent(new CustomEvent("matchat:open-music-stats"))}
+              onEq={() => window.dispatchEvent(new CustomEvent("matchat:open-audio-studio"))}
+              onTeam={maySeeStaff ? () => setStaffOpen(true) : undefined}
+              onManage={isAdmin ? () => setAdminOpen(true) : undefined}
+            />
           </div>
         </div>
         <nav className="flex justify-center pb-2 pt-1.5 sm:hidden" role="tablist" aria-label={translateStaticLabel("Music sections")}>
@@ -404,6 +361,13 @@ function useFeatured(
   }, [recItems, recent]);
 }
 
+/**
+ * How wide a Music page may get. Past this, a wider window adds margin, not
+ * bigger cards: the home hero stops stretching into a banner and the library
+ * keeps a readable line length for its song lists.
+ */
+const PAGE_W = "mx-auto w-full max-w-[1320px]";
+
 function HomeTab({
   isAdmin,
   onSearch,
@@ -459,8 +423,9 @@ function HomeTab({
   return (
     <div
       className="min-h-0 flex-1 overflow-y-auto"
-      style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
+      style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: MUSIC_PAGE_PAD_BOTTOM }}
     >
+      <div className={PAGE_W}>
       {/* Hero — greeting over the artwork, featured pick with its own play */}
       <section className="px-4 pt-4" data-music-hero="">
         <div className="relative overflow-hidden rounded-2xl border border-line/50 bg-panel">
@@ -516,7 +481,7 @@ function HomeTab({
       </section>
 
       {/* Quick cards — Liked Songs + Recently played */}
-      <div className="mt-3 grid grid-cols-1 gap-3 px-4 sm:grid-cols-2">
+      <div className="mt-3 grid grid-cols-1 gap-2.5 px-4 sm:grid-cols-2">
         <LikedCard liked={liked} loading={saved.isLoading} />
         <RecentCard recent={recent} loading={history.isLoading} onSearch={onSearch} />
       </div>
@@ -539,8 +504,14 @@ function HomeTab({
           />
         }
       >
-        {recent.map((t, i) => (
-          <CardTile key={`${t.provider}:${t.trackId}`} track={t} queue={recent} index={i} source="library" />
+        {oneFromEachAlbum(recent, (t) => t).map((t) => (
+          <CardTile
+            key={`${t.provider}:${t.trackId}`}
+            track={t}
+            queue={recent}
+            index={recent.indexOf(t)}
+            source="library"
+          />
         ))}
       </Shelf>
 
@@ -556,12 +527,12 @@ function HomeTab({
           <EmptyHint icon={<SparkGlyph />} text="Play or like a few songs and your mix appears here." />
         }
       >
-        {recItems.map((r, i) => (
+        {oneFromEachAlbum(recItems, (r) => r.track).map((r) => (
           <MixCard
             key={`${r.track.provider}:${r.track.trackId}`}
             track={r.track}
             caption={r.reason}
-            index={i}
+            index={recItems.indexOf(r)}
             queue={recItems.map((x) => x.track)}
             source="search"
           />
@@ -585,58 +556,115 @@ function HomeTab({
           <PlaylistTile key={p.id} playlist={p} onOpen={() => onOpenPlaylist(p.id)} />
         ))}
       </Shelf>
+      </div>
     </div>
   );
 }
 
-function LikedCard({ liked, loading }: { liked: MusicTrack[]; loading: boolean }) {
-  const play = () => {
-    if (liked.length) void playMusicBatch(liked, 0, "library");
-  };
-  const covers = liked
-    .slice(0, 8)
-    .map((t) => t.artworkUrl)
-    .filter((u): u is string => !!u);
+/**
+ * The two shortcuts under the hero. They were 130px-tall panels with a second
+ * row that held nothing but a play button; on a wide screen that was two
+ * near-empty slabs pushing the first shelf below the fold. One row each now —
+ * icon, title, a peek at the covers, the action — the height of a list row.
+ */
+function QuickCard({
+  icon,
+  title,
+  sub,
+  covers,
+  action,
+  onClick,
+  disabled,
+  dataAttr,
+}: {
+  icon: React.ReactNode;
+  title: React.ReactNode;
+  sub: string;
+  covers: string[];
+  action: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  dataAttr?: Record<string, string>;
+}) {
   return (
     <button
       type="button"
-      onClick={play}
+      onClick={onClick}
       onPointerDown={() => unlockAudio()}
-      disabled={liked.length === 0}
-      data-liked-hero=""
-      className="group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-line/50 bg-panel p-4 text-start transition-colors hover:border-line-strong hover:bg-panel-2 active:scale-[0.99] disabled:opacity-60 disabled:hover:scale-100 touch-manipulation"
+      disabled={disabled}
+      data-quick-card=""
+      {...dataAttr}
+      className="group flex min-w-0 items-center gap-3 rounded-2xl border border-line/50 bg-panel px-3 py-2.5 text-start transition-colors hover:border-line-strong hover:bg-panel-2 active:scale-[0.99] disabled:opacity-70 touch-manipulation"
     >
-      <span className="flex min-w-0 items-center gap-3">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md">
+      {icon}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[14px] font-bold text-ink">{title}</span>
+        <span className="block truncate text-[12px] text-mist">{sub}</span>
+      </span>
+      {covers.length > 0 ? (
+        <span className="hidden shrink-0 items-center min-[420px]:flex" aria-hidden="true">
+          {covers.map((u, i) => (
+            <span
+              key={`${u}-${i}`}
+              className="h-9 w-9 overflow-hidden rounded-md border-2 border-panel bg-panel-2 group-hover:border-panel-2"
+              style={{ marginInlineStart: i === 0 ? 0 : "-10px" }}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={u} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
+            </span>
+          ))}
+        </span>
+      ) : null}
+      {action}
+    </button>
+  );
+}
+
+/** Up to `max` covers, each album art shown once. */
+function distinctCovers(tracks: MusicTrack[], max: number): string[] {
+  const out: string[] = [];
+  for (const t of tracks) {
+    if (!t.artworkUrl || out.includes(t.artworkUrl)) continue;
+    out.push(t.artworkUrl);
+    if (out.length === max) break;
+  }
+  return out;
+}
+
+const QUICK_PLAY =
+  "flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md transition-transform group-hover:scale-105 group-active:scale-95";
+
+function LikedCard({ liked, loading }: { liked: MusicTrack[]; loading: boolean }) {
+  const localizedUi = useUiText();
+  return (
+    <QuickCard
+      dataAttr={{ "data-liked-hero": "" }}
+      disabled={liked.length === 0}
+      onClick={() => {
+        if (liked.length) void playMusicBatch(liked, 0, "library");
+      }}
+      icon={
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent text-white shadow-md">
           <Heart size={15} filled />
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[15px] font-bold text-ink"><Trans text={"Liked Songs"} /></span>
-          <span className="block truncate text-[12px] text-mist">
-            {loading ? "Loading…" : `${liked.length} song${liked.length === 1 ? "" : "s"}`}
-          </span>
-        </span>
-        {liked.length > 0 ? (
-          <span className="grid shrink-0 grid-cols-4 gap-1" aria-hidden="true">
-            {covers.map((u, i) => (
-              <span key={`${u}-${i}`} className="h-8 w-8 overflow-hidden rounded-md bg-panel-2">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={u} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
-              </span>
-            ))}
-          </span>
-        ) : null}
-      </span>
-      <span className="flex items-center justify-end">
-        {liked.length === 0 ? (
-          <span className="text-[11px] text-fog"><Trans text={"Tap a heart to fill this"} /></span>
-        ) : (
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-colors group-hover:scale-105 group-active:scale-95">
+      }
+      title={<Trans text={"Liked Songs"} />}
+      sub={
+        loading
+          ? "Loading…"
+          : liked.length === 0
+            ? localizedUi("Tap a heart to fill this")
+            : `${liked.length} song${liked.length === 1 ? "" : "s"}`
+      }
+      covers={distinctCovers(liked, 4)}
+      action={
+        liked.length > 0 ? (
+          <span className={QUICK_PLAY}>
             <PlayMini />
           </span>
-        )}
-      </span>
-    </button>
+        ) : null
+      }
+    />
   );
 }
 
@@ -650,51 +678,38 @@ function RecentCard({
   onSearch: () => void;
 }) {
   const localizedUi = useUiText();
-  const play = () => {
-    if (recent.length) void playMusicBatch(recent, 0, "library");
-  };
-  const covers = recent
-    .slice(0, 3)
-    .map((t) => t.artworkUrl)
-    .filter((u): u is string => !!u);
   return (
-    <button
-      type="button"
-      onClick={recent.length ? play : onSearch}
-      onPointerDown={() => unlockAudio()}
-      className="group relative flex flex-col gap-3 overflow-hidden rounded-2xl border border-line/50 bg-panel p-4 text-start transition-colors hover:border-line-strong hover:bg-panel-2 active:scale-[0.99] touch-manipulation"
-    >
-      <span className="flex min-w-0 items-center gap-3">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line/60 bg-inset text-mist">
+    <QuickCard
+      onClick={() => {
+        if (recent.length) void playMusicBatch(recent, 0, "library");
+        else onSearch();
+      }}
+      icon={
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line/60 bg-inset text-mist">
           <ClockGlyph />
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[15px] font-bold text-ink"><Trans text={"Recently played"} /></span>
-          <span className="block truncate text-[12px] text-mist">
-            {loading ? "Loading…" : recent.length === 0 ? localizedUi("Start listening") : localizedUi("Continue listening")}
+      }
+      title={<Trans text={"Recently played"} />}
+      sub={
+        loading
+          ? "Loading…"
+          : recent.length === 0
+            ? localizedUi("Start listening")
+            : localizedUi("Continue listening")
+      }
+      covers={distinctCovers(recent, 4)}
+      action={
+        recent.length > 0 ? (
+          <span className={QUICK_PLAY}>
+            <PlayMini />
           </span>
-        </span>
-        {covers.length > 0 ? (
-          <span className="flex shrink-0 items-center" aria-hidden="true">
-            {covers.map((u, i) => (
-              <span
-                key={`${u}-${i}`}
-                className="relative h-14 w-14 overflow-hidden rounded-lg border border-white/10 shadow-lg"
-                style={{ transform: `rotate(${(i - 1) * 9}deg)`, marginInlineStart: i === 0 ? 0 : "-18px", zIndex: i + 1 }}
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={u} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
-              </span>
-            ))}
+        ) : (
+          <span className="shrink-0 rounded-full bg-accent px-3 py-1.5 text-[12px] font-bold text-white shadow-md">
+            {localizedUi("Find music")}
           </span>
-        ) : null}
-      </span>
-      <span className="flex items-center justify-end">
-        <span className="rounded-full bg-accent px-4 py-1.5 text-[12px] font-bold text-white shadow-md transition-colors group-hover:scale-105 group-active:scale-95">
-          {recent.length ? "Resume" : localizedUi("Start listening")}
-        </span>
-      </span>
-    </button>
+        )
+      }
+    />
   );
 }
 
@@ -720,16 +735,9 @@ function Shelf({
   children: React.ReactNode;
 }) {
   const kids = React.Children.toArray(children);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const scrollMore = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const dir = window.getComputedStyle(el).direction === "rtl" ? -1 : 1;
-    el.scrollBy({ left: dir * el.clientWidth * 0.8, behavior: "smooth" });
-  };
   return (
     <section className="mt-6" data-shelf={title}>
-      <div className="flex items-center gap-2 ps-5 pe-4">
+      <div className="flex items-center gap-2 px-4">
         <h3 className="text-[16px] font-bold text-ink">{title}</h3>
         {badge ? (
           <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-accent">
@@ -759,34 +767,11 @@ function Shelf({
             {action.label}
           </button>
         ) : null}
-        {kids.length > 0 ? (
-          <button
-            type="button"
-            onClick={scrollMore}
-            aria-label={`See more ${title}`}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover hover:text-ink"
-          >
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="rtl-mirror"
-              aria-hidden="true"
-            >
-              <path d="M9 18l6-6-6-6" />
-            </svg>
-          </button>
-        ) : null}
       </div>
       {loading ? (
         <div className="mt-2 flex gap-3 overflow-hidden px-4">
           {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="w-32 shrink-0 sm:w-36">
+            <div key={i} className={`${TILE_W} shrink-0`}>
               <div className="aspect-square w-full animate-pulse rounded-xl bg-white/[0.06]" />
               <div className="mt-2 h-3 w-4/5 animate-pulse rounded bg-white/[0.06]" />
               <div className="mt-1.5 h-2.5 w-3/5 animate-pulse rounded bg-white/[0.06]" />
@@ -796,123 +781,44 @@ function Shelf({
       ) : count === 0 && empty ? (
         <div className="mx-4 mt-2">{empty}</div>
       ) : (
-        <div
-          ref={scrollRef}
-          className="mt-2 flex gap-3 overflow-x-auto px-4 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {kids}
+        // The strip pads itself top and bottom: a scroller clips on both
+        // axes, and without the room a card's hover lift and the now-playing
+        // ring were cut off along the top edge.
+        <div>
+          <HScroll label={title} className="gap-3 px-4 pb-3 pt-2">
+            {kids}
+          </HScroll>
         </div>
       )}
     </section>
   );
 }
 
-/** Square artwork card — cover with a bottom overlay: play + title + artist. */
+/**
+ * Square artwork card: the cover, then title and artist underneath it.
+ *
+ * The text used to be laid over the bottom of the cover, sharing one line with
+ * the play button — which left a 144px card about 85px for its title, so most
+ * of them read "Borderline …". Under the cover the title gets the full width,
+ * the artwork is not hidden behind a gradient, and the card has the same
+ * anatomy as the playlist and vibe tiles beside it. The play button sits on the
+ * cover and appears on hover (and stays while the song is the current one).
+ */
 function CardTile({
   track,
   queue,
   index = 0,
   source,
   caption,
+  size = "md",
 }: {
   track: MusicTrack;
   queue: MusicTrack[];
   index?: number;
   source: "search" | "library";
   caption?: string;
-}) {
-  const player = usePlayerState();
-  const isCurrent =
-    player.current?.provider === track.provider && player.current?.trackId === track.trackId;
-  const playing = isCurrent && (player.status === "playing" || player.status === "loading");
-
-  const onPlay = async () => {
-    if (playing) {
-      pause();
-      return;
-    }
-    if (isCurrent && player.status === "paused") {
-      await resume();
-      return;
-    }
-    await playMusicBatch(queue, index, source);
-  };
-
-  return (
-    <div className="w-32 shrink-0 sm:w-36">
-      <button
-        type="button"
-        onClick={() => void onPlay()}
-        onPointerDown={() => unlockAudio()}
-        aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
-        className={`music-tile-hover group relative block aspect-square w-full overflow-hidden rounded-xl border bg-panel-2 touch-manipulation ${
-          isCurrent ? "now-playing-ring border-accent/60" : "border-line/40 hover:border-line-strong"
-        }`}
-      >
-        {track.artworkUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={track.artworkUrl}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            draggable={false}
-            className="h-full w-full object-cover"
-          />
-        ) : (
-          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/25 to-[#a855f7]/20 text-accent/70">
-            <MusicGlyph size={34} />
-          </span>
-        )}
-        <span
-          className="absolute inset-0 flex items-end bg-gradient-to-t from-black/80 via-black/25 to-transparent p-2.5"
-          aria-hidden="true"
-        >
-          <span className="flex w-full items-center gap-2">
-            <span
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full shadow-lg transition-colors ${
-                playing
-                  ? "bg-accent text-white"
-                  : "bg-white/90 text-neutral-900 group-hover:bg-accent group-hover:text-white"
-              }`}
-            >
-              {playing ? <PauseMini /> : <PlayMini />}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13px] font-semibold text-white">
-                {track.title}
-                {playing ? " ·" : ""}
-              </span>
-              <span className="block truncate text-[11px] text-white/65">{caption || track.artist}</span>
-            </span>
-            {playing ? <Waveform5 /> : null}
-          </span>
-        </span>
-      </button>
-    </div>
-  );
-}
-
-/** Wide mix card — artwork (or a deterministic gradient) under a text overlay. */
-const MIX_GRADIENTS = [
-  "linear-gradient(135deg, #312e81 0%, #6d28d9 55%, #db2777 100%)",
-  "linear-gradient(135deg, #7c2d12 0%, #c2410c 50%, #f59e0b 100%)",
-  "linear-gradient(135deg, #0f172a 0%, #334155 60%, #64748b 100%)",
-  "linear-gradient(135deg, #164e63 0%, #0e7490 55%, #22d3ee 100%)"
-];
-
-function MixCard({
-  track,
-  caption,
-  index = 0,
-  queue,
-  source,
-}: {
-  track: MusicTrack;
-  caption?: string;
-  index?: number;
-  queue: MusicTrack[];
-  source: "search" | "library";
+  /** "lg" is the same card, one step wider — for the shelf that leads. */
+  size?: "md" | "lg";
 }) {
   const player = usePlayerState();
   const isCurrent =
@@ -937,35 +843,65 @@ function MixCard({
       onClick={() => void onPlay()}
       onPointerDown={() => unlockAudio()}
       aria-label={playing ? `Pause ${track.title}` : `Play ${track.title}`}
-      className="group relative aspect-[16/10] w-40 shrink-0 overflow-hidden rounded-xl border border-line/40 text-start transition-colors hover:border-line-strong active:scale-[0.99] touch-manipulation sm:w-48"
-      style={track.artworkUrl ? undefined : { background: MIX_GRADIENTS[index % MIX_GRADIENTS.length] }}
+      data-card-tile={size}
+      className={`music-tile-hover group ${size === "lg" ? TILE_W_LG : TILE_W} shrink-0 rounded-xl text-start touch-manipulation`}
     >
-      {track.artworkUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={track.artworkUrl}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          draggable={false}
-          className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-        />
-      ) : null}
-      <span className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/10" aria-hidden="true" />
-      <span className="absolute inset-x-0 bottom-0 p-3">
-        <span className="block truncate text-[14px] font-bold text-white">{track.title}</span>
-        <span className="block truncate text-[11px] text-white/65">{caption || track.artist}</span>
-      </span>
       <span
-        className={`absolute end-2.5 bottom-2.5 flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-colors ${
-          playing ? "opacity-100" : "translate-y-1 opacity-0 group-hover:translate-y-0 group-hover:opacity-100"
+        className={`relative block aspect-square w-full overflow-hidden rounded-xl border bg-panel-2 ${
+          isCurrent ? "now-playing-ring border-accent/60" : "border-line/40 group-hover:border-line-strong"
         }`}
-        aria-hidden="true"
       >
-        {playing ? <PauseMini /> : <PlayMini />}
+        {track.artworkUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={track.artworkUrl}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/25 to-[#a855f7]/20 text-accent/70">
+            <MusicGlyph size={34} />
+          </span>
+        )}
+        <span
+          className={`absolute bottom-2 end-2 flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white shadow-lg transition-[opacity,transform] duration-150 ${
+            isCurrent
+              ? "opacity-100"
+              : "translate-y-1 opacity-0 group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100 [@media(hover:none)]:translate-y-0 [@media(hover:none)]:opacity-100"
+          }`}
+          aria-hidden="true"
+        >
+          {playing ? <PauseMini /> : <PlayMini />}
+        </span>
       </span>
+      <span className="mt-1.5 flex min-w-0 items-center gap-1.5">
+        <span className={`min-w-0 flex-1 truncate text-[13px] font-semibold ${isCurrent ? "text-accent" : "text-ink"}`}>
+          {track.title}
+        </span>
+        {playing ? <Waveform5 /> : null}
+      </span>
+      <span className="block truncate text-[11px] text-mist">{caption || track.artist}</span>
     </button>
   );
+}
+
+/**
+ * A recommendation. It used to be its own design — a 16:10 letterbox with the
+ * text laid over the art — next to square cards with text over the art, next to
+ * square cards with text under it: three looks on one page. It is now the same
+ * card as everything else, in the larger size, with the reason as its caption.
+ */
+function MixCard(props: {
+  track: MusicTrack;
+  caption?: string;
+  index?: number;
+  queue: MusicTrack[];
+  source: "search" | "library";
+}) {
+  return <CardTile {...props} size="lg" />;
 }
 
 /** Playlist card — cover mosaic (up to 1 artwork) + count. */
@@ -974,7 +910,7 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
     <button
       type="button"
       onClick={onOpen}
-      className="music-tile-hover w-32 shrink-0 text-start sm:w-36"
+      className={`music-tile-hover ${TILE_W} shrink-0 rounded-xl text-start`}
       data-playlist-tile=""
     >
       <span className="relative block aspect-square w-full overflow-hidden rounded-xl border border-line/40 bg-panel-2">
@@ -1034,7 +970,7 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
   return (
     <div
       className="min-h-0 flex-1 overflow-y-auto"
-      style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: "6rem" }}
+      style={{ paddingTop: "var(--mc-mini-player-h, 0px)", paddingBottom: MUSIC_PAGE_PAD_BOTTOM }}
     >
       <div className="sticky top-0 z-10 border-b border-line/60 bg-canvas px-4 py-3">
         <div className="rounded-xl">
@@ -1179,7 +1115,7 @@ function LibraryTab({
   }, [allSongs]);
 
   const SONGS_CAP = 20;
-  const ALBUMS_CAP = 5;
+  const ALBUMS_CAP = 8;
   const RECENT_CAP = 10;
   const PLAYLISTS_CAP = 5;
   const LIKED_CAP = 20;
@@ -1195,9 +1131,10 @@ function LibraryTab({
 
   return (
     <div
-      className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
-      style={{ paddingTop: 'var(--mc-mini-player-h, 0px)', paddingBottom: '6rem' } as React.CSSProperties}
+      className="min-h-0 flex-1 overflow-y-auto"
+      style={{ paddingTop: 'var(--mc-mini-player-h, 0px)', paddingBottom: MUSIC_PAGE_PAD_BOTTOM } as React.CSSProperties}
     >
+      <div className={`${PAGE_W} px-4 pt-4`} data-library-page="">
       {/* Personal & Collaborative Playlists */}
       <div className="mb-2 flex items-center justify-between px-1">
         <h3 className="text-[15px] font-bold text-ink">
@@ -1392,7 +1329,11 @@ function LibraryTab({
       ) : albums.length === 0 ? (
         <EmptyHint icon={<MusicGlyph size={22} />} text="No albums yet — albums are grouped from song metadata." />
       ) : (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        // Columns come from the room available, not from a breakpoint: a tile
+        // is never narrower than 150px and the row takes as many as fit. It
+        // was a fixed three columns, which on a desktop made every cover half
+        // a screen tall.
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))]" data-album-grid="">
           {visibleAlbums.map((al) => (
             <button
               key={`${al.name.toLowerCase()}\0${al.artist.toLowerCase()}`}
@@ -1572,6 +1513,7 @@ function LibraryTab({
           )}
         </>
       )}
+      </div>
     </div>
   );
 }
@@ -1853,22 +1795,7 @@ function ShareMini() {
     </svg>
   );
 }
-function ShieldGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-      <path d="M12 3.2l7 2.6v5.4c0 4.3-2.9 7.7-7 9.6-4.1-1.9-7-5.3-7-9.6V5.8l7-2.6z" strokeLinejoin="round" />
-      <path d="M9 12.2l2.1 2.1L15.2 10" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
 
-function PlusGlyph() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
-      <path d="M12 5v14M5 12h14" />
-    </svg>
-  );
-}
 function ChevronGlyph() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-fog rtl-mirror" aria-hidden="true">

@@ -20,6 +20,7 @@ import {
   OutgoingCallScreen,
 } from "@/components/groups/GroupVoiceLounge";
 import { GroupTopicsBar } from "@/components/groups/GroupTopicsBar";
+import { useTopbarHeight } from "@/components/use-topbar-height";
 import { ChatCollabBar } from "@/components/chat/ChatCollabBar";
 import { ChatThemeSheet } from "@/components/chat/ChatThemeSheet";
 import { ChannelInfoModal } from "@/components/groups/ChannelInfoModal";
@@ -597,7 +598,6 @@ export default function ChatApp() {
                             <ChatCollabBar
                               chatId={activeChat.id}
                               currentUserId={currentUserId}
-                              isDirect={activeChat.type === "direct"}
                             />
                           )}
                       </>
@@ -1000,8 +1000,14 @@ function RecoveryForm({ onRecovered }: { onRecovered: () => void }) {
 
 /** The friendly branded state shown before any chat is opened (desktop). */
 function EmptyState({ hasError }: { hasError?: boolean }) {
+  // With no chat open this pane is where the mini player docks (top edge, pane
+  // width) — otherwise it would span the sidebar too.
+  const paneRef = useTopbarHeight("top");
   return (
-    <div className="chat-backdrop mesh-bg relative flex h-full flex-1 flex-col items-center justify-center overflow-hidden px-8 text-center">
+    <div
+      ref={paneRef}
+      className="chat-backdrop mesh-bg relative flex h-full flex-1 flex-col items-center justify-center overflow-hidden px-8 text-center"
+    >
       {/* Decorative floating orbs */}
       <div
         className="pointer-events-none absolute -top-24 -end-16 h-72 w-72 rounded-full opacity-30 blur-3xl float-slow"

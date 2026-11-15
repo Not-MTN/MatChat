@@ -10,11 +10,14 @@ import { NewChatModal } from "@/components/chat/NewChatModal";
 import { NewGroupModal } from "@/components/chat/NewGroupModal";
 import { NewChannelModal } from "@/components/chat/NewChannelModal";
 import { MenuDrawer } from "@/components/chat/MenuDrawer";
+import { CallPreflight } from "@/components/groups/CallPreflight";
+import { RemindersInbox } from "@/components/chat/RemindersInbox";
 import { GroupInfoModal } from "@/components/groups/GroupInfoModal";
 import { GroupMemberSidebar } from "@/components/groups/GroupMemberSidebar";
 import {
   GroupVoiceLounge,
   IncomingCallBanner,
+  OutgoingCallScreen,
 } from "@/components/groups/GroupVoiceLounge";
 import { GroupTopicsBar } from "@/components/groups/GroupTopicsBar";
 import { ChatCollabBar } from "@/components/chat/ChatCollabBar";
@@ -136,6 +139,9 @@ export default function ChatApp() {
   const [groupInfoChatId, setGroupInfoChatId] = useState<string | null>(null);
   const [channelInfoChatId, setChannelInfoChatId] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
+  const [activityChat, setActivityChat] = useState<string | null>(null);
+  const [pendingCall, setPendingCall] = useState<{ chatId: string; peerId: string; withVideo: boolean } | null>(null);
   const [contactsOpen, setContactsOpen] = useState(false);
   const [discoverOpen, setDiscoverOpen] = useState(false);
   /** Music is a mode of the main pane, not a route — same pattern as opening a chat. */
@@ -219,21 +225,7 @@ export default function ChatApp() {
         }>
       ).detail;
       if (!detail?.chatId || !currentUserId || !detail.peerId) return;
-      setMusicOpen(false);
-      setGamesOpen(false);
-      setActiveChatId(detail.chatId);
-      setVoiceLoungeExpanded(true);
-      const self = meRef.current;
-      void startDirectCall({
-        chatId: detail.chatId,
-        currentUserId,
-        peerUserId: detail.peerId,
-        callerName: self ? userLabel(self) : "Caller",
-        callerImage: self?.image ?? null,
-        withVideo: Boolean(detail.withVideo),
-      }).catch((err) => {
-        toast.error(err instanceof Error ? err.message : "Could not start call");
-      });
+      setPendingCall({ chatId: detail.chatId, peerId: detail.peerId, withVideo: Boolean(detail.withVideo) });
     };
     const onOpenChatTheme = (e: Event) => {
       const cid =
@@ -241,6 +233,11 @@ export default function ChatApp() {
         activeChatIdRef.current;
       if (cid) setThemeSheetChatId(cid);
     };
+    const onOpenActivity = (e: Event) => {
+      const chatId = (e as CustomEvent<{ chatId?: string }>).detail?.chatId;
+      setActivityChat(chatId ?? null); setRemindersOpen(true);
+    };
+    window.addEventListener("matchat:open-activity", onOpenActivity as EventListener);
     window.addEventListener("matchat:open-chat", onOpen as EventListener);
     window.addEventListener("matchat:open-game", onOpenGame as EventListener);
     window.addEventListener("matchat:start-call", onStartCall as EventListener);
@@ -286,6 +283,7 @@ export default function ChatApp() {
     window.addEventListener("matchat:toggle-group-sidebar", onToggleSidebar);
     window.addEventListener("matchat:toggle-voice-lounge", onToggleVoice);
     return () => {
+      window.removeEventListener("matchat:open-activity", onOpenActivity as EventListener);
       window.removeEventListener("matchat:open-chat", onOpen as EventListener);
       window.removeEventListener("matchat:open-game", onOpenGame as EventListener);
       window.removeEventListener("matchat:start-call", onStartCall as EventListener);
@@ -648,7 +646,9 @@ export default function ChatApp() {
         )}
       </div>
 
-      {/* Incoming 1:1 Voice / Video Call Ringing Toast */}
+      <OutgoingCallScreen name={activeChat ? chatTitle(activeChat) : "Call"} />
+
+      {/* Incoming 1:1 voice / video call screen */}
       <IncomingCallBanner
         currentUserId={currentUserId}
         onAcceptOpenChat={(cid: string) => {
@@ -715,8 +715,23 @@ export default function ChatApp() {
           setGamesOpen(true);
         }}
         onOpenStaff={() => setStaffOpen(true)}
+        onOpenReminders={() => { setActivityChat(null); setRemindersOpen(true); }}
       />
 
+      {pendingCall && <CallPreflight open initialVideo={pendingCall.withVideo} onClose={() => setPendingCall(null)} onConfirm={(withVideo) => {
+        const call = pendingCall; setPendingCall(null);
+        if (!currentUserId) return;
+        setMusicOpen(false); setGamesOpen(false); setActiveChatId(call.chatId); setVoiceLoungeExpanded(true);
+        const self = meRef.current;
+        void startDirectCall({ chatId: call.chatId, currentUserId, peerUserId: call.peerId,
+          callerName: self ? userLabel(self) : "Caller", callerImage: self?.image ?? null, withVideo,
+        }).then((ok) => { if (!ok) toast.error("Could not start call. Check your microphone and connection, then try again."); })
+          .catch((err) => toast.error(err instanceof Error ? err.message : "Could not start call"));
+      }} />}
+      {remindersOpen && <RemindersInbox open userId={currentUserId} chats={chats} initialTab={activityChat ? "calls" : "activity"} chatFilter={activityChat} onClose={() => setRemindersOpen(false)} onOpenMessage={(chatId, messageId) => {
+        setMusicOpen(false); setGamesOpen(false); setActiveChatId(chatId);
+        setJumpRequest({ chatId, messageId, token: Date.now() });
+      }} />}
       <StaffPanel open={staffOpen} onClose={() => setStaffOpen(false)} />
 
       <NewGroupModal

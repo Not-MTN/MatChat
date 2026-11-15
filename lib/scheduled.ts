@@ -6,6 +6,7 @@ import { createMessage, isSecretChat, mayPostInChat } from "@/lib/queries";
 import { announceMessage } from "@/lib/send";
 import { logger } from "@/lib/log";
 import { runJob, type JobResult } from "@/lib/jobs";
+import { hasDueReminders, sendDueReminders } from "@/lib/reminders";
 
 /**
  * The scheduled-send queue: writing to it, reading it, cancelling from it, and
@@ -367,7 +368,7 @@ export async function flushDueScheduled(
   flushInFlight = (async () => {
     lastFlushAt = Date.now();
     try {
-      if (!(await hasDueScheduled(db))) return { attempted: false, sent: 0 };
+      if (!(await hasDueScheduled(db)) && !(await hasDueReminders(db))) return { attempted: false, sent: 0 };
       const result = await runScheduledSends(db);
       if (result.outcome === "failed") {
         logger.warn("scheduled send flush failed", {
@@ -417,7 +418,8 @@ export async function runScheduledSends(
     [
     async (handle) => {
         const result = await sendDueScheduledMessages(handle);
-        return { sent: result.sent, failed: result.failed, chats: result.chatIds.length };
+        const reminders = await sendDueReminders(handle);
+        return { sent: result.sent, failed: result.failed, chats: result.chatIds.length, ...reminders };
       },
     ],
     opts

@@ -5,6 +5,7 @@ import type { MessageSearchHit } from "@/lib/chat-queries";
 import { useSearchMessages, useSecretSearchHits } from "@/lib/chat-queries";
 import { MIN_SEARCH_QUERY } from "@/lib/constants";
 import { MessageHitRow } from "./MessageHitRow";
+import { MediaLibrary } from "./MediaLibrary";
 import { IconButton } from "@/components/ui/IconButton";
 
 /**
@@ -62,17 +63,20 @@ export function useChatSearchPanel() {
 export function ChatSearchPanel({
   chatId,
   secret,
+  direct = false,
   onJump,
   onClose,
 }: {
   chatId: string;
   /** A secret chat's text is on this device only, so its search is too. */
   secret: boolean;
+  direct?: boolean;
   onJump: (messageId: string) => void;
   onClose: () => void;
 }) {
   const translateStaticLabel = usePersianText();
   const [term, setTerm] = useState("");
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   // The box is the point of the panel; it takes focus on open so typing is the
@@ -159,6 +163,11 @@ export function ChatSearchPanel({
         </label>
       </div>
 
+      {!secret && <div className="flex gap-2 px-3 pb-2">
+        <button type="button" className="min-h-11 text-sm text-accent" onClick={() => setLibraryOpen((v) => !v)}>{translateStaticLabel(libraryOpen ? "Search messages" : "Media & links")}</button>
+        {direct && <button type="button" className="min-h-11 text-sm text-accent" onClick={() => { onClose(); window.dispatchEvent(new CustomEvent("matchat:open-activity", { detail: { chatId } })); }}>{translateStaticLabel("Call history")}</button>}
+      </div>}
+      {libraryOpen && !secret ? <MediaLibrary chatId={chatId} onJump={(id) => { onJump(id); onClose(); }} /> : (
       <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {!q ? (
           <p className="px-3 py-3 text-[12px] text-fog">
@@ -190,6 +199,7 @@ export function ChatSearchPanel({
           </ul>
         )}
       </div>
+      )}
     </div>
   );
 }

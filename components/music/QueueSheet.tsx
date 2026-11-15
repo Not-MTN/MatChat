@@ -43,9 +43,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
   const tracks = open ? getQueue() : [];
   const idx = state.queueIndex;
   const currentTrack = idx >= 0 && idx < tracks.length ? tracks[idx] : state.current;
-  const upcomingTracks = tracks
-    .map((t, i) => ({ track: t, index: i }))
-    .filter((entry) => entry.index !== idx);
+  const upcomingCount = idx < 0 ? tracks.length : Math.max(0, tracks.length - idx - 1);
 
   useEffect(() => {
     if (!open) return;
@@ -64,6 +62,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
       .filter((t) => t.provider === "matchat")
       .map((t) => t.trackId)
       .slice(0, 100);
+    if (!songIds.length) { toast.error(localizedUi("There are no catalog songs to save")); return; }
     setSaving(true);
     try {
       const res = await fetch("/api/music/playlists", {
@@ -86,6 +85,8 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
       setPlaylistTitle("");
       setSaveOpen(false);
       void qc.invalidateQueries({ queryKey: ["music", "playlists"] });
+    } catch {
+      toast.error(localizedUi("Could not save playlist"));
     } finally {
       setSaving(false);
     }
@@ -127,6 +128,8 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
                   : "border border-line bg-panel-2 text-mist hover:text-ink"
               }`}
               title={localizedUi("Auto-queue similar vibe songs when queue finishes")}
+              aria-label={localizedUi("Autoplay radio")}
+              aria-pressed={dsp.autoplayRadio}
             >
               <RadioWaveIcon size={12} />
               <span>∞</span>
@@ -144,7 +147,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
             {tracks.length > 0 ? (
               <button
                 type="button"
-                onClick={() => clearQueue()}
+                onClick={() => { if (window.confirm(localizedUi("Clear the queue? Playback will continue."))) clearQueue(); }}
                 className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-mist hover:bg-hover hover:text-ink"
               >
                 Clear
@@ -165,6 +168,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
         {saveOpen && tracks.length > 0 && (
           <div className="flex items-center gap-2 border-b border-line/60 bg-inset/40 px-4 py-2.5">
             <input
+              aria-label={localizedUi("Playlist name")}
               value={playlistTitle}
               onChange={(e) => setPlaylistTitle(e.target.value.slice(0, 80))}
               placeholder={localizedUi("Playlist name (e.g. Late Night Queue)…")}
@@ -181,6 +185,8 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
           </div>
         )}
 
+        {saveOpen && tracks.length > 0 ? <p className="px-4 py-1 text-[11px] text-fog">{localizedUi("Only the first 100 catalog songs can be saved to a playlist.")}</p> : null}
+
         {/* Now Playing Hero Banner */}
         {currentTrack && (
           <div className="mx-3 mt-3 flex items-center gap-3 rounded-2xl border border-accent/30 bg-gradient-to-r from-accent/15 via-panel-2 to-fuchsia-500/10 p-2.5">
@@ -191,7 +197,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
                   size={12}
                   className={state.status === "playing" ? "animate-spin" : ""}
                 />
-                <span>{localizedUi("Now Playing")}</span>
+                <span>{state.status === "playing" ? localizedUi("Now Playing") : state.status === "loading" ? localizedUi("Loading") : state.status === "error" ? localizedUi("Playback failed") : localizedUi("Paused")}</span>
               </div>
               <div className="truncate text-[13px] font-bold text-ink">
                 {currentTrack.title}
@@ -216,14 +222,13 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
             </li>
           ) : (
             <>
-              {upcomingTracks.length > 0 && (
-                <li className="px-2 pb-1 pt-1.5 text-[10px] font-extrabold uppercase tracking-wider text-fog">
-                  {localizedUi("Up Next")} ({upcomingTracks.length})
-                </li>
-              )}
+              {state.shuffle ? <li className="px-2 py-1 text-[11px] text-fog">{localizedUi("Shuffle is on; playback order may differ from this list.")}</li> : null}
               {tracks.map((t, i) => (
+                <React.Fragment key={`${t.provider}:${t.trackId}:${i}`}>
+                {i === 0 && idx > 0 ? <li className="px-2 pt-2 text-[10px] font-bold uppercase text-fog">{localizedUi("Earlier in queue")}</li> : null}
+                {i === idx ? <li className="px-2 pt-2 text-[10px] font-bold uppercase text-fog">{localizedUi("Current track")}</li> : null}
+                {(i === idx + 1 || (idx < 0 && i === 0)) && upcomingCount > 0 ? <li className="px-2 pt-2 text-[10px] font-bold uppercase text-fog">{localizedUi("Up next")} ({upcomingCount})</li> : null}
                 <QueueRow
-                  key={`${t.provider}:${t.trackId}:${i}`}
                   track={t}
                   index={i}
                   count={tracks.length}
@@ -243,6 +248,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
                       : false
                   }
                 />
+                </React.Fragment>
               ))}
             </>
           )}

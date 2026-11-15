@@ -91,7 +91,7 @@ setting.
 - **Home** — greeting, **Liked Songs** hero, **Jump back in**, **Made for you**
   (badged `AI` or `Smart`), and the **Playlists** shelf (AI playlists badged).
 - **Search** — the local catalog only: title / artist / album / genre, with
-  suggestion chips and skeleton loading.
+  server-side sorting, exact genre filtering, paging and skeleton loading.
 - **Library** — Playlists (with + New for admins), **All songs** (browse
   newest, play-all), **Liked Songs**, **Recently played**.
 - **Playlist sheet** (`PlaylistSheet.tsx`) — cover, description, ordered songs;
@@ -113,6 +113,36 @@ stops the music.
 demo mode they are seeded as catalog rows with full metadata — the demo account
 is the admin — so search, playlists, likes, history and the smart engine are
 all exercisable offline. `/demo-audio/*` is allowlisted in `proxy.ts`.
+
+## Playback and library controls
+
+Playback starts the browser's audio request directly from the play gesture when
+no offline copy needs resolving. A late audio-unlock probe cannot pause a newer
+track, and an adaptive switch during a real buffering wait resumes playback.
+The mini player reports failures and offers retry in the full player. Playback
+still depends on network latency, browser autoplay policy and the audio format;
+instant sound is not guaranteed on every device or connection.
+
+The queue separates earlier entries, the current entry and later entries. When
+shuffle is on, the displayed list is not a promise of playback order. Playlist
+editors can move adjacent songs up or down in playlists of any size. Playlist
+membership changes serialize on a per-playlist database lock; stale moves are
+rejected and refreshed. Older full-list reorder requests remain limited to 200
+and are rejected if membership changed. Search and Library use server-side
+sorting and load-more pagination across the catalog. Playback queues and album
+groups contain the songs loaded so far. Catalog edits while paging can change
+subsequent results.
+
+Offline downloads show progress when the server supplies a usable content
+length, otherwise an indeterminate state. Library shows the cached audio size
+and allows removing one or all downloads. Users can ask the browser for persistent
+storage, but support and approval vary. Browser storage can be evicted and
+is not a guarantee of offline cold launch. When playback encounters an evicted
+file, its stale download entry is removed and playback can fall back to the
+network; entries are not proactively checked until playback. Curators can edit song title, artist,
+album, genre and year without changing verified audio or artwork. Bulk uploads
+reuse successfully uploaded files after known item failures; when a batch result
+is unknown, check the catalog before adding those items again to avoid duplicates.
 
 ## What works where
 
@@ -151,7 +181,11 @@ all exercisable offline. `/demo-audio/*` is allowlisted in `proxy.ts`.
 
 ## Engine guarantees
 
-- Exactly **one** `HTMLAudioElement` for the tab (`lib/player.ts`).
+- One active playback engine per tab (`lib/player.ts`), with temporary additional audio elements for next-track prefetch and crossfade.
 - Music chrome hides for voice notes (`isMusicChromeTrack`).
 - Chat/voice plays do **not** wipe the music queue.
 - Auto-advance only when the ended track is the current queue slot.
+
+Listening-party writes use bounded optimistic retries so simultaneous actions do
+not silently overwrite one another; a busy party may return a conflict to retry.
+This is tested locally, not yet against production Neon or across real networks.

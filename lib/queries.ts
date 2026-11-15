@@ -5889,6 +5889,8 @@ export type PollView = {
   question: string;
   options: PollOptionTally[];
   allowMultiple: boolean;
+  anonymous: boolean;
+  closesAt: string | null;
   closedAt: string | null;
   totalVoters: number;
   /** The option indexes THIS viewer voted for. Empty when they have not voted. */
@@ -5933,6 +5935,8 @@ export async function createPollMessage(
     question: string;
     options: string[];
     allowMultiple?: boolean;
+    anonymous?: boolean;
+    closesAt?: Date | null;
     replyToId?: string | null;
     clientKey?: string;
   }
@@ -5955,6 +5959,8 @@ export async function createPollMessage(
       question: args.question,
       options: labels,
       allowMultiple,
+      anonymous: args.anonymous === true,
+      closesAt: args.closesAt ?? null,
     });
   } catch (err) {
     await db.update(messages).set({ deletedAt: new Date() }).where(eq(messages.id, message.id));
@@ -6003,6 +6009,8 @@ export async function pollViewForUser(
       messageId: polls.messageId,
       options: polls.options,
       allowMultiple: polls.allowMultiple,
+      anonymous: polls.anonymous,
+      closesAt: polls.closesAt,
       closedAt: polls.closedAt,
       chatId: messages.chatId,
       creatorId: messages.senderId,
@@ -6055,7 +6063,9 @@ export async function pollViewForUser(
       votes: tally.get(option.index)?.votes ?? 0,
     })),
     allowMultiple: row.allowMultiple,
-    closedAt: row.closedAt?.toISOString() ?? null,
+    anonymous: row.anonymous,
+    closesAt: row.closesAt?.toISOString() ?? null,
+    closedAt: row.closedAt?.toISOString() ?? (row.closesAt && row.closesAt.getTime() <= Date.now() ? row.closesAt.toISOString() : null),
     totalVoters: Number(totals?.voters ?? 0),
     myVotes: options.filter((o) => tally.get(o.index)?.mine).map((o) => o.index),
     creatorId: row.creatorId,
@@ -6077,8 +6087,9 @@ export type PollVoteOutcome =
  * The delete and insert run atomically: Neon HTTP uses a predeclared batch,
  * PGlite uses its transaction callback. A transaction-scoped advisory lock
  * serializes replacements for the same voter and poll, including retractions.
- * Authorization and poll-closed checks still precede the transaction, so a
- * concurrent close or membership change can race this operation.
+ * The transaction also locks the poll and membership before deciding whether
+ * the ballot is eligible. The deadline is evaluated by the database after
+ * those locks; the decision is held constant for the entire replacement.
  */
 export async function setPollVotes(
   db: Db,
@@ -6092,6 +6103,7 @@ export async function setPollVotes(
       options: polls.options,
       allowMultiple: polls.allowMultiple,
       closedAt: polls.closedAt,
+      closesAt: polls.closesAt,
       chatId: messages.chatId,
     })
     .from(polls)
@@ -6100,7 +6112,7 @@ export async function setPollVotes(
     .limit(1);
   if (!row) return { ok: false, reason: "not-found" };
   if (!(await isParticipant(db, row.chatId, viewerId))) return { ok: false, reason: "not-found" };
-  if (row.closedAt) return { ok: false, reason: "closed" };
+  if (row.closedAt || (row.closesAt && row.closesAt.getTime() <= Date.now())) return { ok: false, reason: "closed" };
 
   const stored = parseStoredOptions(row.options);
   const ballot = Array.from(new Set(options));
@@ -6113,25 +6125,45 @@ export async function setPollVotes(
   if (!row.allowMultiple && ballot.length > 1) return { ok: false, reason: "invalid" };
 
   const lockName = `matchat:poll-ballot:${pollId}:${viewerId}`;
-  const voterPredicate = and(eq(pollVotes.pollId, pollId), eq(pollVotes.userId, viewerId));
-  const values = ballot.map((optionIndex) => ({ pollId, userId: viewerId, optionIndex }));
+  // The row locks serialize a close and participant removal with this ballot.
+  // `set_config(..., true)` is transaction-local: both write statements use
+  // exactly one post-lock decision even if the deadline arrives between them.
+  // This also works in Neon's predeclared HTTP batch (no interactive callback).
+  const lock = sql`select pg_advisory_xact_lock(hashtextextended(${lockName}, 0))`;
+  const lockPoll = sql`select ${polls.id} from ${polls} where ${polls.id} = ${pollId} for update`;
+  const lockMember = sql`select ${chatParticipants.id} from ${chatParticipants}
+    where ${chatParticipants.chatId} = ${row.chatId} and ${chatParticipants.userId} = ${viewerId} for key share`;
+  const decide = sql`select set_config('matchat.poll_vote_state', case
+    when not exists (select 1 from ${polls} inner join ${messages} on ${messages.id} = ${polls.messageId}
+      inner join ${chatParticipants} on ${chatParticipants.chatId} = ${messages.chatId}
+      where ${polls.id} = ${pollId} and ${chatParticipants.userId} = ${viewerId}) then 'not-found'
+    when exists (select 1 from ${polls} where ${polls.id} = ${pollId} and
+      (${polls.closedAt} is not null or (${polls.closesAt} is not null and ${polls.closesAt} <= clock_timestamp()))) then 'closed'
+    else 'ok' end, true) as state`;
+  const remove = sql`delete from ${pollVotes} where ${pollVotes.pollId} = ${pollId}
+    and ${pollVotes.userId} = ${viewerId} and current_setting('matchat.poll_vote_state', true) = 'ok'`;
+  const add = ballot.length ? sql`insert into ${pollVotes} (poll_id, user_id, option_index)
+    select ${pollId}::uuid, ${viewerId}::uuid, x.option_index from (values
+      ${sql.join(ballot.map((optionIndex) => sql`(${optionIndex}::integer)`), sql`, `)}) as x(option_index)
+    where current_setting('matchat.poll_vote_state', true) = 'ok' on conflict do nothing` : sql`select 1`;
+  let state: string | undefined;
   if (typeof db.batch === "function") {
-    // Neon HTTP sends the pre-built statements in one database transaction.
-    const lock = db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockName}, 0))`);
-    const remove = db.delete(pollVotes).where(voterPredicate);
-    if (values.length) {
-      await db.batch([lock, remove, db.insert(pollVotes).values(values).onConflictDoNothing()]);
-    } else {
-      await db.batch([lock, remove]);
-    }
+    const result = await db.batch([db.execute(lock), db.execute(lockPoll), db.execute(lockMember),
+      db.execute<{ state: string }>(decide), db.execute(remove), db.execute(add)]);
+    state = result[3].rows[0]?.state;
   } else {
-    // PGlite's real transaction is used in the demo and verification harness.
-    await db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockName}, 0))`);
-      await tx.delete(pollVotes).where(voterPredicate);
-      if (values.length) await tx.insert(pollVotes).values(values).onConflictDoNothing();
+    state = await db.transaction(async (tx) => {
+      await tx.execute(lock);
+      await tx.execute(lockPoll);
+      await tx.execute(lockMember);
+      const decision = await tx.execute<{ state: string }>(decide);
+      await tx.execute(remove);
+      await tx.execute(add);
+      return decision.rows[0]?.state;
     });
   }
+  if (state === "closed" || state === "not-found") return { ok: false, reason: state };
+  if (state !== "ok") throw new Error("Poll ballot decision unavailable");
 
   const poll = await pollViewForUser(db, pollId, viewerId);
   if (!poll) return { ok: false, reason: "not-found" };

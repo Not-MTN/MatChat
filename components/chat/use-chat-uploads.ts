@@ -150,7 +150,7 @@ export function useChatUploads({
   const uploadSecretFile = async (file: File, opts: UploadOptions): Promise<UploadMeta> => {
     await establishSecretSession(chatId);
     const payload = await sealSecretFileForUpload(chatId, file);
-    const meta = await uploadFile(payload.file, opts);
+    const meta = await uploadFile(payload.file, { ...opts, resumable: false });
     return { ...meta, mimeType: payload.mimeType, size: payload.size, enc: payload.enc };
   };
 

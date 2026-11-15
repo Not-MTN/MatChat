@@ -6,6 +6,7 @@ import {
   useCatalogBrowse,
   useCreateSong,
   useDeleteSong,
+  useUpdateSongMetadata,
   useMusicAccess,
   type CatalogSong,
 } from "@/lib/music/client";
@@ -338,6 +339,8 @@ function ManageSongs() {
   const browse = useCatalogBrowse(true);
   const deleteSong = useDeleteSong();
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; title: string; artist: string; album: string; genre: string; year: string } | null>(null);
+  const updateSong = useUpdateSongMetadata();
   const [query, setQuery] = useState("");
   // Stable reference while the browse query loads, so the filter below does
   // not recompute on every render.
@@ -378,7 +381,7 @@ function ManageSongs() {
       {filtered.length !== items.length && (
         <p className="px-1 text-[11px] text-fog">{filtered.length} of {items.length} matched “{query}”</p>
       )}
-      {browse.isLoading ? <p className="py-8 text-center text-[13px] text-mist"><PersianText text={"Loading catalog…"} /></p> : filtered.length === 0 ? <p className="py-8 text-center text-[13px] text-mist">{items.length === 0 ? localizedUi("The catalog is empty — add the first song.") : `No songs match “${query}”.`}</p> : (
+      {browse.isError ? <p role="alert" className="py-6 text-center text-mist">Could not load the catalog. <button type="button" className="text-accent" onClick={() => void browse.refetch()}>Retry</button></p> : browse.isLoading ? <p className="py-8 text-center text-[13px] text-mist"><PersianText text={"Loading catalog…"} /></p> : filtered.length === 0 ? <p className="py-8 text-center text-[13px] text-mist">{items.length === 0 ? localizedUi("The catalog is empty — add the first song.") : `No songs match “${query}”.`}</p> : (
         <ul className="overflow-hidden rounded-2xl border border-line/60 bg-panel/80">
           {filtered.map((s, i) => (
             <li key={s.id} className={i > 0 ? "border-t border-line" : ""}>
@@ -388,6 +391,7 @@ function ManageSongs() {
                   <p className="truncate text-[13px] font-semibold text-ink">{s.title}</p>
                   <p className="truncate text-[11px] text-mist">{s.artist} · {s.album}{s.plays > 0 ? ` · ${s.plays} plays` : ""}{s.addedBy ? ` · added by ${s.addedBy}` : ""}</p>
                 </div>
+                <button type="button" onClick={() => setEditing({ id: s.id, title: s.title, artist: s.artist, album: s.album, genre: s.genre ?? "", year: s.year?.toString() ?? "" })} className="rounded-lg px-2 py-1 text-xs font-semibold text-accent" aria-label={`Edit ${s.title}`}>Edit</button>
                 {confirmId === s.id ? (
                   <span className="flex gap-1.5">
                     <button type="button" onClick={() => { deleteSong.mutate(s.id, { onSuccess: () => toast("Removed from catalog"), onError: (err) => toast.error((err as Error).message) }); setConfirmId(null); }} className="rounded-full bg-danger/15 px-2.5 py-1 text-[11px] font-bold text-danger"><PersianText text={"Delete"} /></button>
@@ -397,6 +401,21 @@ function ManageSongs() {
                   <button type="button" onClick={() => setConfirmId(s.id)} className="flex h-9 w-9 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover hover:text-danger" aria-label={`Delete ${s.title}`}><TrashGlyph /></button>
                 )}
               </div>
+              {editing?.id === s.id ? (
+                <form className="grid gap-2 border-t border-line px-3 py-3" onSubmit={(event) => {
+                  event.preventDefault();
+                  const year = editing.year.trim();
+                  if (year && (!/^\d{4}$/.test(year) || Number(year) < 1900 || Number(year) > 2100)) { toast.error("Enter a year from 1900 to 2100"); return; }
+                  updateSong.mutate({ id: editing.id, title: editing.title.trim(), artist: editing.artist.trim(), album: editing.album.trim(), genre: editing.genre.trim() || null, year: year ? Number(year) : null },
+                    { onSuccess: () => { toast.success("Song updated"); setEditing(null); }, onError: (err) => toast.error((err as Error).message) });
+                }}>
+                  {(["title", "artist", "album", "genre", "year"] as const).map((field) => <label key={field} className="text-xs capitalize text-mist">{field}
+                    <input className="mc-input mt-1 w-full" value={editing[field]} required={field === "title" || field === "artist" || field === "album"}
+                      maxLength={field === "year" ? 4 : field === "genre" ? 60 : 200} onChange={(event) => setEditing({ ...editing, [field]: event.target.value })} />
+                  </label>)}
+                  <div className="flex gap-2"><button type="submit" disabled={updateSong.isPending} className="rounded-lg bg-accent px-3 py-2 text-xs font-bold text-white">{updateSong.isPending ? "Saving…" : "Save"}</button><button type="button" onClick={() => setEditing(null)} className="rounded-lg px-3 py-2 text-xs text-mist">Cancel</button></div>
+                </form>
+              ) : null}
             </li>
           ))}
         </ul>

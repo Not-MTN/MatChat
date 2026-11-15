@@ -8,7 +8,7 @@ import {
   resumeDspContext,
   setCrossfadeRamp,
 } from "@/lib/audio-dsp";
-import { resolveOfflineBlobUrl } from "@/lib/music/offline-cache";
+import { isTrackCachedOffline, resolveOfflineBlobUrl } from "@/lib/music/offline-cache";
 
 /**
  * ONE global playback engine for the whole tab.
@@ -110,6 +110,8 @@ let error: string | null = null;
 let positionMs = 0;
 let durationMs = 0;
 let playGeneration = 0;
+let loadedTrack: MusicTrack | null = null;
+let sourceGeneration = 0;
 
 let currentQuality: AudioQuality = "auto";
 let resolvedQuality: AudioQuality = "high";
@@ -344,7 +346,7 @@ function attemptQualitySwitch(newQ: AudioQuality) {
   if (!curUrl) return;
   const newUrl = withQualityParam(playbackUrl(current) ?? curUrl, newQ);
   if (newUrl === curUrl) return;
-  const wasPlaying = status === "playing";
+  const wasPlaying = status === "playing" || status === "loading";
   const pos = audio.currentTime;
   try {
     audio.src = newUrl;
@@ -393,8 +395,9 @@ function startBufferMonitor() {
   bufferCheckTimer = setInterval(() => {
     if (!audio || status !== "playing") return;
     const ahead = getBufferedAheadSec(audio);
-    const isBuffering = ahead < 3 && !audio.paused && !audio.ended;
-    setBuffering(isBuffering, ahead);
+    // Buffered ranges can be empty even while audio is playing normally.
+    // Only actual waiting events should label playback as buffering.
+    setBuffering(false, ahead);
 
     // If buffer is low, try to ensure we keep loading
     if (ahead < 10) {
@@ -448,27 +451,7 @@ function prefetchNext() {
     }
   } catch {}
 
-  // Also warm HTTP cache
-  try {
-    if (typeof fetch !== "undefined") {
-      fetch(url, { cache: "force-cache" } as RequestInit).catch(() => {});
-    }
-  } catch {}
 
-  // Add <link rel="prefetch">
-  try {
-    if (typeof document !== "undefined") {
-      let link = document.querySelector(`link[data-prefetch="${nextTrack.trackId}"]`) as HTMLLinkElement | null;
-      if (!link) {
-        link = document.createElement("link");
-        link.rel = "prefetch";
-        link.as = "audio";
-        link.setAttribute("data-prefetch", nextTrack.trackId);
-        document.head.appendChild(link);
-      }
-      link.href = url;
-    }
-  } catch {}
 }
 
 function clearPrefetch() {
@@ -555,12 +538,12 @@ function getAudio(): HTMLAudioElement {
 
   el.addEventListener("loadstart", () => {
     if (audio !== el) return;
-    if (status === "idle") return;
+    if (status !== "playing" && status !== "loading") return;
     setStatus("loading");
     setBuffering(true, 0);
   });
   el.addEventListener("playing", () => {
-    if (audio !== el) return;
+    if (audio !== el || !current || el.paused || status === "paused") return;
     setStatus("playing");
     setBuffering(false, getBufferedAheadSec(el));
     writeMediaPosition();
@@ -568,7 +551,7 @@ function getAudio(): HTMLAudioElement {
     startBufferMonitor();
   });
   el.addEventListener("pause", () => {
-    if (audio !== el) return;
+    if (audio !== el || !el.paused) return;
     if (status === "playing" || status === "loading") {
       if (el.ended) return;
       setStatus("paused");
@@ -660,11 +643,6 @@ function getAudio(): HTMLAudioElement {
     setStatus("error", msg);
     setBuffering(false, 0);
     stopBufferMonitor();
-    // Try fallback to low quality if we were on high
-    if (resolvedQuality === "high" && current?.provider === "matchat") {
-      resolvedQuality = "medium";
-      attemptQualitySwitch("medium");
-    }
   });
   el.addEventListener("waiting", () => {
     if (audio !== el) return;
@@ -676,11 +654,9 @@ function getAudio(): HTMLAudioElement {
   });
   el.addEventListener("stalled", () => {
     if (audio !== el) return;
-    if (status === "playing") {
-      setStatus("loading");
-      setBuffering(true, getBufferedAheadSec(el));
-    }
-    handleStall();
+    // A stalled fetch does not imply playback has stopped: buffered audio may
+    // still be playing. Waiting is the event that signals an actual pause.
+    if (status === "loading") handleStall();
   });
   el.addEventListener("canplay", () => {
     if (audio !== el) return;
@@ -739,7 +715,7 @@ function getAudio(): HTMLAudioElement {
     // update buffered ahead
     const ahead = getBufferedAheadSec(el);
     if (Math.abs(ahead - bufferedAheadSec) > 1) {
-      setBuffering(ahead < 2 && status === "playing", ahead);
+      setBuffering(status === "loading", ahead);
     }
   });
   el.addEventListener("durationchange", () => {
@@ -1070,27 +1046,41 @@ export async function playAtIndex(index: number): Promise<void> {
 }
 
 let audioUnlocked = false;
+let pendingUnlock: { el: HTMLAudioElement; muted: boolean; generation: number } | null = null;
+
+/** End the temporary gesture probe before a real play can use this element. */
+function cancelPendingUnlock() {
+  const probe = pendingUnlock;
+  pendingUnlock = null;
+  if (probe) probe.el.muted = probe.muted;
+}
+
 export function unlockAudio(): void {
-  if (audioUnlocked || typeof window === "undefined") return;
+  if (audioUnlocked || pendingUnlock || typeof window === "undefined") return;
+  // A loaded track can be resumed directly in the click gesture. Probing it
+  // would start it muted and could race the subsequent play/pause click.
+  if (current) return;
   const el = getAudio();
+  const probe = { el, muted: el.muted, generation: playGeneration };
+  pendingUnlock = probe;
   try {
-    const wasMuted = el.muted;
     el.muted = true;
     const p = el.play() as unknown as Promise<void> | undefined;
-    const done = () => {
-      try {
-        el.pause();
-      } catch {}
-      el.muted = wasMuted;
-      audioUnlocked = true;
+    const done = (success: boolean) => {
+      if (pendingUnlock !== probe) return;
+      pendingUnlock = null;
+      el.muted = probe.muted;
+      // A late probe completion must never pause a newer song.
+      if (probe.generation !== playGeneration || audio !== el) return;
+      if (success) {
+        audioUnlocked = true;
+        try { el.pause(); } catch {}
+      }
     };
-    if (p && typeof p.then === "function") {
-      void p.then(done, done);
-    } else {
-      done();
-    }
+    if (p && typeof p.then === "function") void p.then(() => done(true), () => done(false));
+    else done(true);
   } catch {
-    audioUnlocked = true;
+    if (pendingUnlock === probe) { pendingUnlock = null; el.muted = probe.muted; }
   }
 }
 
@@ -1118,7 +1108,9 @@ export async function play(ref: MusicTrack, startMs?: number, src: PlayerSource 
   if (!ref?.provider || !ref?.trackId) return;
   const rawUrl = playbackUrl(ref);
   if (!rawUrl) {
+    pause();
     setCurrent(ref, src);
+    setBuffering(false, 0);
     setStatus("error", "No preview available");
     return;
   }
@@ -1132,7 +1124,7 @@ export async function play(ref: MusicTrack, startMs?: number, src: PlayerSource 
 
   const url = withQualityParam(rawUrl, resolvedQuality);
 
-  if (sameRef(current, ref) && audio && audio.src && status !== "error") {
+  if (sameRef(current, ref) && sameRef(loadedTrack, ref) && audio && audio.src && status !== "error") {
     if (typeof startMs === "number" && startMs >= 0) {
       try {
         audio.currentTime = startMs / 1000;
@@ -1148,6 +1140,8 @@ export async function play(ref: MusicTrack, startMs?: number, src: PlayerSource 
 
   const el = getAudio();
   const gen = ++playGeneration;
+  cancelPendingUnlock();
+  try { el.pause(); } catch {}
   if (src === "library" || src === "search") syncQueueAround(ref, src);
   setCurrent(ref, src);
   setStatus("loading");
@@ -1158,14 +1152,15 @@ export async function play(ref: MusicTrack, startMs?: number, src: PlayerSource 
   clearPrefetch();
   resetStallTracking();
 
-  const offlineUrl = await resolveOfflineBlobUrl(ref);
+  // Most tracks are not downloaded. Avoid an asynchronous cache lookup in the
+  // click gesture so the browser can start playback immediately.
+  const offlineUrl = isTrackCachedOffline(ref) ? await resolveOfflineBlobUrl(ref) : null;
   if (gen !== playGeneration) return;
   const finalUrl = offlineUrl ?? url;
 
-  try {
-    el.pause();
-  } catch {}
+  const sourceGen = ++sourceGeneration;
   el.src = finalUrl;
+  loadedTrack = ref;
   el.preload = "auto";
   bindAudioElementToDsp(el, finalUrl);
   resumeDspContext();
@@ -1174,9 +1169,9 @@ export async function play(ref: MusicTrack, startMs?: number, src: PlayerSource 
   } catch {}
   if (typeof startMs === "number" && startMs > 0) {
     const onMeta = () => {
-      try {
-        el.currentTime = startMs / 1000;
-      } catch {}
+      if (sourceGen === sourceGeneration && audio === el && sameRef(current, ref)) {
+        try { el.currentTime = startMs / 1000; } catch {}
+      }
       el.removeEventListener("loadedmetadata", onMeta);
     };
     el.addEventListener("loadedmetadata", onMeta);
@@ -1213,6 +1208,8 @@ export async function play(ref: MusicTrack, startMs?: number, src: PlayerSource 
 
 export function pause(): void {
   cancelTransition();
+  playGeneration += 1;
+  cancelPendingUnlock();
   const el = audio;
   if (!el) return;
   try {
@@ -1234,6 +1231,12 @@ export async function resume(): Promise<void> {
     return;
   }
   const el = getAudio();
+  cancelPendingUnlock();
+  if (status === "error" || !sameRef(loadedTrack, current)) {
+    await play(current, positionMs, source);
+    return;
+  }
+  const gen = ++playGeneration;
   if (!el.src) {
     const raw = playbackUrl(current);
     if (!raw) {
@@ -1245,12 +1248,14 @@ export async function resume(): Promise<void> {
   try {
     const p = el.play() as unknown as Promise<void> | undefined;
     if (p && typeof p.then === "function") await p;
+    if (gen !== playGeneration || el.paused || !current) return;
     audioUnlocked = true;
     setStatus("playing");
     writeMediaSession(current);
     persistResume();
     startBufferMonitor();
   } catch (err) {
+    if (gen !== playGeneration) return;
     const name = err && typeof err === "object" && "name" in err ? String((err as { name: string }).name) : "";
     setStatus("error", name === "NotAllowedError" ? "Tap play to start" : "Couldn't play this track");
   }
@@ -1281,6 +1286,9 @@ export function dismissResume(): void {
 export function stop(): void {
   cancelTransition();
   playGeneration += 1;
+  cancelPendingUnlock();
+  loadedTrack = null;
+  sourceGeneration += 1;
   const el = audio;
   if (el) {
     try {

@@ -1,8 +1,11 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
+import { pushNewMessage } from "@/lib/push";
+import { recordDirectRing, recordDirectDecline } from "@/lib/call-history";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 import { notifyChat } from "@/lib/realtime";
+import { logger } from "@/lib/log";
 import {
   badRequest,
   forbidden,
@@ -16,6 +19,7 @@ import {
   assertChatCallAccess,
   broadcastVoiceRoomEffect,
   pollVoiceSignals,
+  listIncomingCalls,
   sendVoiceSignal,
 } from "@/lib/voice-rooms";
 
@@ -128,6 +132,25 @@ export async function POST(
   });
   if (!res.ok) return badRequest(res.reason);
 
+  if (parsed.data.kind === "ring") await recordDirectRing(db, res.id, parsed.data.recipientId).catch((err: unknown) => logger.warn("call history recording failed", { code: "call_history_record_failed", error: err instanceof Error ? err.message : String(err) }));
+  if (parsed.data.kind === "decline") await recordDirectDecline(db, chatId, user.id, parsed.data.recipientId).catch((err: unknown) => logger.warn("call history recording failed", { code: "call_history_record_failed", error: err instanceof Error ? err.message : String(err) }));
   await notifyChat(db, chatId, "chat");
+  if (parsed.data.kind === "ring") {
+    const recipientId = parsed.data.recipientId;
+    // after() lets the ring response return promptly while still giving the
+    // serverless runtime a chance to complete push work. Recheck the same inbox
+    // eligibility as the UI rather than trusting a client-created ring payload.
+    after(async () => {
+      const calls = await listIncomingCalls(db, recipientId).catch(() => []);
+      const call = calls.find((item) => item.id === res.id);
+      if (!call) return;
+      const expiresAt = new Date(call.createdAt).getTime() + 40_000;
+      if (expiresAt <= Date.now()) return;
+      await pushNewMessage(db, {
+        chatId, senderId: user.id, callRecipientId: recipientId, callExpiresAt: expiresAt,
+        title: "Incoming call", body: "Open MatChat to answer.",
+      });
+    });
+  }
   return NextResponse.json({ ok: true, id: res.id }, { status: 201 });
 }

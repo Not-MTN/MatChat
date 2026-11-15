@@ -232,7 +232,7 @@ export function MusicPlayerBridge() {
           }`}
           style={{
             // Clear the surface's own top bar, then the notch above it.
-            paddingTop: "calc(var(--mc-topbar-h, 64px) + env(safe-area-inset-top, 0px))",
+            paddingTop: "var(--mc-topbar-h, calc(64px + env(safe-area-inset-top, 0px)))",
           }}
         >
           {/*

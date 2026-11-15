@@ -2,7 +2,8 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 
 /**
- * Publish a surface's top-bar height as `--mc-topbar-h`, and return the ref to
+ * Publish the viewport coordinate of a surface's top-bar bottom as
+ * `--mc-topbar-h`, and return the ref to
  * put on that bar.
  *
  * Global chrome that docks *under* the top bar — the mini player, chiefly —
@@ -30,7 +31,9 @@ export function useTopbarHeight() {
     const root = document.documentElement;
 
     const publish = () => {
-      root.style.setProperty("--mc-topbar-h", `${Math.ceil(el.getBoundingClientRect().height)}px`);
+      // The surface can begin below a recovery banner or safe-area inset.
+      // Height alone puts the fixed mini player over the tabs in that case.
+      root.style.setProperty("--mc-topbar-h", `${Math.max(0, Math.ceil(el.getBoundingClientRect().bottom))}px`);
     };
     publish();
 
@@ -38,6 +41,7 @@ export function useTopbarHeight() {
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(publish);
       ro.observe(el);
+      if (el.parentElement) ro.observe(el.parentElement);
     }
     window.addEventListener("resize", publish);
     window.addEventListener("orientationchange", publish);

@@ -51,7 +51,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ chatId: st
 
   const parsed = await readBody(req, createPollSchema);
   if (!parsed.ok) return parsed.response;
-  const { question, options, allowMultiple, replyToId, clientKey } = parsed.data;
+  const { question, options, allowMultiple, anonymous, closesAt, replyToId, clientKey } = parsed.data;
 
   // Same three refusals the send path makes, with the same wording: a poll in a
   // channel you cannot post in would otherwise be a broadcast primitive.
@@ -111,6 +111,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ chatId: st
       question,
       options,
       allowMultiple,
+      anonymous,
+      closesAt: closesAt ? new Date(closesAt) : null,
       replyToId: replyToId ?? null,
       clientKey,
     });

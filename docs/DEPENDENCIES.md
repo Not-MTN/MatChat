@@ -26,6 +26,7 @@ deploy, plus the install time of a chat app pretending to be a component library
 | `pg` | **Not redundant.** Used by the deploy-time migrator, which must run before the app's own driver is available: dynamic `await import("pg")` in `app/api/migrate/route.ts` and in `scripts/vercel-migrate.mjs`. | those two files |
 | `nodemailer` | Optional, low-volume Gmail SMTP transport for a deployment that has a dedicated Gmail inbox but no custom domain. It is externalized from the Next server bundle because it opens a Node TLS socket. | `lib/email.ts` |
 | `zod` | Every request body and query string, plus config parsing. Version 4 — `refine`/`superRefine` semantics differ from 3, so this is not a drop-in. | `lib/api.ts`, all routes |
+| `@tanstack/react-virtual` | Dynamically measured message-row windowing for long chat histories, with an accessible full-list alternative. | `components/chat/MessageList.tsx` |
 | `@tanstack/react-query` | Client cache, and the `pending/sent/failed` message state machine. | `components/providers.tsx`, `lib/*` hooks |
 | `@vercel/blob` | The `blob` storage backend, including `issueSignedToken` for direct uploads. | `lib/storage.ts`, `lib/upload-direct.ts` |
 | `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner` | S3/R2/MinIO backend + presigned `PUT`. Both are dynamically imported **only** when an S3 bucket is configured, so a deployment without one never loads the SDK. | `lib/storage.ts`, `lib/upload-direct.ts` |

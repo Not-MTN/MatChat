@@ -85,6 +85,7 @@ export function FullPlayerSheet({
   const [showQuality, setShowQuality] = useState(false);
   const [showLyrics, setShowLyrics] = useState(false);
   const [motionCover, setMotionCover] = useState(false);
+  const [offlineProgress, setOfflineProgress] = useState<number | null | undefined>(undefined);
   const dsp = useDspState();
   const qc = useQueryClient();
   useOfflineTracks();
@@ -308,6 +309,13 @@ export function FullPlayerSheet({
       >
         <BassShaderCanvas className="pointer-events-none absolute inset-0 h-full w-full opacity-70" />
         <style>{`@keyframes playerSheetIn{from{transform:translateY(32px);opacity:0}to{transform:translateY(0);opacity:1}}@media(min-width:640px){@keyframes playerSheetIn{from{transform:translateY(calc(-50% + 20px));opacity:0}to{transform:translateY(-50%);opacity:1}}}`}</style>
+
+        {state.error ? (
+          <div role="alert" className="relative z-10 mx-4 mt-3 flex items-center justify-between gap-3 rounded-xl border border-danger/40 bg-panel px-3 py-2 text-xs text-danger">
+            <span>{state.error}</span>
+            <button type="button" onClick={() => void resume()} className="min-h-9 shrink-0 rounded-lg bg-panel-2 px-3 font-semibold text-ink">{t("Retry")}</button>
+          </div>
+        ) : null}
 
         {/* Mobile Grabber */}
         <div className="relative z-10 flex justify-center pt-2.5 sm:hidden" aria-hidden="true">
@@ -847,14 +855,19 @@ export function FullPlayerSheet({
 
                 <button
                   type="button"
+                  disabled={offlineProgress !== undefined}
                   onClick={async () => {
+                    if (offlineProgress !== undefined) return;
                     if (isTrackCachedOffline(track)) {
                       await removeTrackOffline(track);
                       toast(t("Removed offline download"));
                     } else {
-                      const ok = await cacheTrackOffline(track);
-                      if (ok) toast.success(t("Saved for offline playback"));
-                      else toast.error(t("Could not cache this stream offline"));
+                      setOfflineProgress(null);
+                      try {
+                        const ok = await cacheTrackOffline(track, setOfflineProgress);
+                        if (ok) toast.success(t("Saved for offline playback"));
+                        else toast.error(t("Could not cache this stream offline"));
+                      } finally { setOfflineProgress(undefined); }
                     }
                   }}
                   className={`mc-press flex items-center gap-2 rounded-xl border px-3 py-2 text-start text-xs font-semibold transition ${
@@ -869,7 +882,7 @@ export function FullPlayerSheet({
                     <DownloadCloudIcon size={15} className="shrink-0 text-mist" />
                   )}
                   <span className="truncate">
-                    {isTrackCachedOffline(track) ? t("Cached Offline") : t("Offline Cache")}
+                    {offlineProgress !== undefined ? (offlineProgress === null ? t("Downloading…") : `${t("Downloading…")} ${Math.round(offlineProgress * 100)}%`) : isTrackCachedOffline(track) ? t("Cached Offline") : t("Offline Cache")}
                   </span>
                 </button>
               </div>

@@ -185,7 +185,7 @@ export function secretBanner(page: Page) {
 /** Both keys are published and this device has derived the shared one. */
 export async function expectSecretReady(page: Page): Promise<void> {
   await expect(
-    page.getByRole("main").getByText(/only you and this device can read these messages/)
+    page.getByRole("main").getByText(/encrypted on your devices/)
   ).toBeVisible({ timeout: 20_000 });
 }
 
@@ -226,5 +226,5 @@ export async function openSecurityScreen(page: Page): Promise<void> {
   await page.getByRole("dialog", { name: "Menu" }).getByRole("button", { name: /^Settings/ }).click();
   await page.getByRole("button", { name: /^Privacy & security/ }).click();
   await page.getByRole("button", { name: /^Password & sessions/ }).click();
-  await expect(page.getByRole("heading", { name: "Secret chat keys" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Security" }).getByRole("heading", { name: "Secret chat keys" })).toBeVisible();
 }

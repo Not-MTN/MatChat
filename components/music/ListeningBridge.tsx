@@ -54,12 +54,12 @@ type Presence = {
 
 const jsonHeaders = { "Content-Type": "application/json" };
 const PARTY_REACTIONS = [
-  { code: "nitro_fire", token: ":nitro_fire:" },
-  { code: "tg_heart_pink", token: ":tg_heart_pink:" },
-  { code: "nitro_disco", token: ":nitro_disco:" },
-  { code: "nitro_bolt", token: ":nitro_bolt:" },
-  { code: "tg_star", token: ":tg_star:" },
-  { code: "vibe_notes", token: ":vibe_notes:" },
+  { code: "nitro_fire", token: "🔥" },
+  { code: "tg_heart_pink", token: "💜" },
+  { code: "nitro_disco", token: "🪩" },
+  { code: "nitro_bolt", token: "⚡" },
+  { code: "tg_star", token: "🥹" },
+  { code: "vibe_notes", token: "🎧" },
 ] as const;
 
 /**
@@ -79,6 +79,9 @@ export function ListeningBridge() {
   const [waiting, setWaiting] = useState(false);
   const [pulse, setPulse] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const actionInFlight = useRef(false);
   const [partyState, setPartyState] = useState<{
     partyQueue: PartyQueueItem[];
     reactions: PartyReactionItem[];
@@ -343,17 +346,18 @@ export function ListeningBridge() {
           0,
           state.positionMs + (state.playing ? Math.max(0, data.serverNow - state.updatedAt) : 0)
         );
-        let cur = getPlayerState();
+        const cur = getPlayerState();
         if (
           cur.current?.provider !== state.track.provider ||
           cur.current?.trackId !== state.track.trackId
         ) {
           void play(state.track, target, "chat");
-          cur = getPlayerState();
+          if (!state.playing) pause();
+        } else {
+          if (Math.abs(getPlaybackPositionMs() - target) > 1500) seek(target);
+          if (!state.playing && (cur.status === "playing" || cur.status === "loading")) pause();
+          else if (state.playing && cur.status === "paused") await resume();
         }
-        if (Math.abs(getPlaybackPositionMs() - target) > 1500) seek(target);
-        if (!state.playing && (cur.status === "playing" || cur.status === "loading")) pause();
-        else if (state.playing && cur.status === "paused") await resume();
       } catch {
         if (!cancelled) setWaiting(true);
       } finally {
@@ -405,6 +409,7 @@ export function ListeningBridge() {
           cur.current?.trackId !== state.track.trackId
         ) {
           void play(state.track, target, "chat");
+          if (!state.playing) pause();
         } else {
           if (Math.abs(getPlaybackPositionMs() - target) > 2000) seek(target);
           if (!state.playing && (cur.status === "playing" || cur.status === "loading")) pause();
@@ -426,7 +431,10 @@ export function ListeningBridge() {
   const activePartyHostId = hosting ? userId : following?.hostId ?? null;
 
   const sendPartyAction = async (payload: Record<string, unknown>) => {
-    if (!activePartyChatId || !activePartyHostId) return null;
+    if (!activePartyChatId || !activePartyHostId || actionInFlight.current) return null;
+    actionInFlight.current = true;
+    setActionBusy(true);
+    setActionError(null);
     try {
       const res = await fetch("/api/music/listening/party", {
         method: "POST",
@@ -438,6 +446,7 @@ export function ListeningBridge() {
         }),
       });
       if (!res.ok) {
+        setActionError(t("Could not update the listening party"));
         toast.error(t("Could not update the listening party"));
         return null;
       }
@@ -454,8 +463,12 @@ export function ListeningBridge() {
       }
       return data;
     } catch {
+      setActionError(t("Could not update the listening party"));
       toast.error(t("Could not update the listening party"));
       return null;
+    } finally {
+      actionInFlight.current = false;
+      setActionBusy(false);
     }
   };
 
@@ -493,7 +506,7 @@ export function ListeningBridge() {
           <div className="flex items-center justify-between border-b border-line/60 pb-2">
             <span className="inline-flex items-center gap-1.5 font-bold text-ink">
               <HeadphonesPartyIcon size={14} className="text-accent" />
-              <span>{t("Listening Party")} · {partyState.listeners.length + 1}</span>
+              <span>{t("Listening Party")}</span>
             </span>
             <button
               type="button"
@@ -504,11 +517,13 @@ export function ListeningBridge() {
             </button>
           </div>
 
+          <p className="mt-2 text-fog">{hosting ? t("You are hosting") : waiting ? t("Waiting for the host…") : t("Following the host")}</p>
+          {actionError ? <p role="alert" className="mt-2 text-danger">{actionError}</p> : null}
           {current && !isVoiceMessageTrack(current) && (
-            <p className="mt-2 truncate text-mist">{t("Now playing")}: <span className="font-semibold text-ink">{current.title}</span> · {current.artist}</p>
+            <p className="mt-2 truncate text-mist">{status === "playing" ? t("Now playing") : status === "loading" ? t("Buffering…") : t("Paused")}: <span className="font-semibold text-ink">{current.title}</span> · {current.artist}</p>
           )}
           <p className="mt-2 text-fog" data-party-listeners="">
-            {partyState.listeners.length ? partyState.listeners.map((listener) => listener.name).join(", ") : t("No other listeners yet")}
+            {partyState.listeners.length ? `${t("Listeners")}: ${partyState.listeners.map((listener) => listener.name).join(", ")}` : t("No other listeners yet")}
           </p>
 
           {/* Beat-Drop Reactions */}
@@ -518,6 +533,7 @@ export function ListeningBridge() {
                 key={item.code}
                 type="button"
                 aria-label={`${t("React")} ${item.code.replace(/_/g, " ")}`}
+                disabled={actionBusy}
                 onClick={() => void sendPartyAction({ action: "react", emoji: item.token })}
                 className="flex flex-1 items-center justify-center rounded-xl border border-line bg-inset/50 py-1.5 transition hover:scale-110 hover:bg-hover"
               >
@@ -553,6 +569,7 @@ export function ListeningBridge() {
               {hosting && partyState.partyQueue.length > 0 && (
                 <button
                   type="button"
+                  disabled={actionBusy}
                   onClick={async () => {
                     const res = await sendPartyAction({ action: "popNext" });
                     if (res?.poppedTrack) {
@@ -590,6 +607,7 @@ export function ListeningBridge() {
                       <button
                         type="button"
                         aria-pressed={voted}
+                        disabled={actionBusy}
                         aria-label={`${t("Vote")} ${item.track.title}`}
                         onClick={() =>
                           void sendPartyAction({ action: "vote", itemId: item.id })
@@ -611,6 +629,7 @@ export function ListeningBridge() {
             {current && !isVoiceMessageTrack(current) && (
               <button
                 type="button"
+                disabled={actionBusy}
                 onClick={() =>
                   void sendPartyAction({
                     action: "enqueue",

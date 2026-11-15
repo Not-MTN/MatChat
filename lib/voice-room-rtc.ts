@@ -49,6 +49,7 @@ export type IncomingCallAlert = {
   callerImage: string | null;
   withVideo: boolean;
   receivedAt: number;
+  signalId?: number;
 };
 
 /**
@@ -95,6 +96,7 @@ export type VoiceRoomClientState = {
   reactions: VoiceReactionBurst[];
   activeScreenUserId: string | null;
   incomingCall: IncomingCallAlert | null;
+  outgoingCall: { chatId: string; peerId: string; startedAt: number } | null;
 };
 
 const EMPTY_VOICE_STATE: VoiceRoomClientState = {
@@ -119,6 +121,7 @@ const EMPTY_VOICE_STATE: VoiceRoomClientState = {
   reactions: [],
   activeScreenUserId: null,
   incomingCall: null,
+  outgoingCall: null,
 };
 
 let state: VoiceRoomClientState = { ...EMPTY_VOICE_STATE };
@@ -155,11 +158,25 @@ let localScreenStream: MediaStream | null = null;
 const remoteCameraStreams = new Map<string, MediaStream>();
 const remoteCameraStreamIds = new Map<string, string>();
 const remoteScreenStreams = new Map<string, MediaStream>();
-const inboxCursors = new Map<string, number>();
 let iceServers: RTCIceServer[] = [
   { urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
 ];
 const peers = new Map<string, PeerEntry>();
+let voiceOutputDeviceId = "";
+type OutputAudio = HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+/** Applies only to call peer audio. Browser support and device permission vary. */
+export async function setVoiceOutputDevice(id: string): Promise<void> {
+  if (typeof HTMLMediaElement === "undefined" || !("setSinkId" in HTMLMediaElement.prototype)) throw new Error("Speaker selection is not supported by this browser.");
+  const previous = voiceOutputDeviceId;
+  const entries = [...peers.values()];
+  try {
+    await Promise.all(entries.map((entry) => (entry.audioEl as OutputAudio).setSinkId!(id)));
+    voiceOutputDeviceId = id;
+  } catch (err) {
+    await Promise.allSettled(entries.map((entry) => (entry.audioEl as OutputAudio).setSinkId!(previous)));
+    throw err;
+  }
+}
 let signalCursor = 0;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let fastSignalTimer: ReturnType<typeof setInterval> | null = null;
@@ -167,6 +184,18 @@ let vadTimer: ReturnType<typeof setInterval> | null = null;
 let vadAudioCtx: AudioContext | null = null;
 let localAnalyser: AnalyserNode | null = null;
 let pollingInFlight = false;
+let callInboxInFlight = false;
+let callInboxUser: string | null = null;
+const seenCallSignals = new Set<number>();
+let outgoingTimer: ReturnType<typeof setTimeout> | null = null;
+let outgoingPoll: ReturnType<typeof setInterval> | null = null;
+
+function stopOutgoingTimers() {
+  if (outgoingTimer) clearTimeout(outgoingTimer);
+  if (outgoingPoll) clearInterval(outgoingPoll);
+  outgoingTimer = null;
+  outgoingPoll = null;
+}
 let duckRestoreTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function getVoiceScreenStream(userId: string | null): MediaStream | null {
@@ -419,9 +448,9 @@ async function postSignal(
     | "decline"
     | "camera",
   payload: Record<string, unknown>
-): Promise<void> {
+): Promise<boolean> {
   try {
-    await fetch(`/api/groups/${encodeURIComponent(chatId)}/voice/signals`, {
+    const response = await fetch(`/api/groups/${encodeURIComponent(chatId)}/voice/signals`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -430,7 +459,13 @@ async function postSignal(
         payload,
       }),
     });
-  } catch {}
+    return response.ok;
+  } catch { return false; }
+}
+
+/** Call from a user gesture so browsers can allow later incoming audio. */
+export function unlockCallAudio(): void {
+  getOrCreateAudioCtx();
 }
 
 export function playIncomingRingtone(): void {
@@ -451,6 +486,24 @@ export function playIncomingRingtone(): void {
       osc.stop(now + i * 0.11 + 0.57);
     });
   } catch {}
+}
+
+/** Ringback only means the request was sent, not that the other device rang. */
+export function playOutgoingRingback(): void {
+  const ctx = getOrCreateAudioCtx();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(440, now);
+    gain.gain.setValueAtTime(0.035, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.81);
+  } catch { /* Audio may be unavailable or blocked by the browser. */ }
 }
 
 function destroyPeer(remoteUserId: string) {
@@ -493,6 +546,11 @@ function ensurePeerConnection(
   audioEl.autoplay = true;
   audioEl.setAttribute("playsinline", "true");
   audioEl.muted = state.deafened;
+  if (voiceOutputDeviceId && (audioEl as OutputAudio).setSinkId) {
+    void (audioEl as OutputAudio).setSinkId!(voiceOutputDeviceId).catch(() => {
+      state.error = "Could not use the selected speaker. Check browser permissions."; emit();
+    });
+  }
 
   const entry: PeerEntry = {
     pc,
@@ -641,6 +699,8 @@ async function handleIncomingSignal(chatId: string, sig: VoiceSignalEnvelope) {
   if (state.activeChatId !== chatId) return;
 
   if (sig.kind === "decline") {
+    state.outgoingCall = null;
+    stopOutgoingTimers();
     state.error = "Call declined";
     emit();
     if (state.participants.length <= 1) {
@@ -731,6 +791,10 @@ async function handleIncomingSignal(chatId: string, sig: VoiceSignalEnvelope) {
 
 function reconcileMeshPeers(chatId: string, participants: VoiceParticipantSummary[]) {
   if (!selfUserId || state.activeChatId !== chatId) return;
+  if (state.outgoingCall && participants.some((p) => p.userId === state.outgoingCall?.peerId)) {
+    state.outgoingCall = null;
+    stopOutgoingTimers();
+  }
   const activeIds = new Set(participants.map((p) => p.userId));
 
   for (const existingId of [...peers.keys()]) {
@@ -1114,59 +1178,78 @@ export async function startDirectCall(input: {
   const joined = await joinGroupVoiceRoom(input.chatId, input.currentUserId, {
     withVideo: input.withVideo,
   });
-  if (!joined) return false;
-  await postSignal(input.chatId, input.peerUserId, "ring", {
+  if (!joined || state.activeChatId !== input.chatId || state.status !== "connected") return false;
+  const sent = await postSignal(input.chatId, input.peerUserId, "ring", {
     callerName: input.callerName,
     callerImage: input.callerImage ?? null,
     withVideo: input.withVideo,
   });
+  if (state.activeChatId !== input.chatId || state.status !== "connected") return false;
+  if (!sent) {
+    await leaveGroupVoiceRoom();
+    state.error = "Could not reach the other person. Check your connection and try again.";
+    state.status = "error";
+    emit();
+    return false;
+  }
+  state.outgoingCall = { chatId: input.chatId, peerId: input.peerUserId, startedAt: Date.now() };
+  emit();
+  outgoingTimer = setTimeout(() => {
+    void (async () => {
+      if (!state.outgoingCall || state.outgoingCall.chatId !== input.chatId) return;
+      await refreshActiveVoiceRoster();
+      if (!state.outgoingCall || state.outgoingCall.chatId !== input.chatId) return;
+      await leaveGroupVoiceRoom();
+      state.error = "No answer. Try calling again later.";
+      state.status = "error";
+      emit();
+    })();
+  }, 40_000);
+  outgoingPoll = setInterval(() => { void refreshActiveVoiceRoster(); }, 3_000);
+  void refreshActiveVoiceRoster();
   return true;
 }
 
-export async function checkChatForIncomingCall(
-  chatId: string,
-  currentUserId: string
-): Promise<void> {
-  if (state.activeChatId === chatId && state.status === "connected") return;
+/** Discover live calls on initial load, wake and as a repair path for lost SSE. */
+export async function refreshIncomingCallInbox(currentUserId: string): Promise<void> {
+  if (callInboxUser !== currentUserId) {
+    callInboxUser = currentUserId;
+    seenCallSignals.clear();
+    if (state.incomingCall) { state.incomingCall = null; emit(); }
+  }
+  if (callInboxInFlight) return;
+  callInboxInFlight = true;
   try {
-    const after = inboxCursors.get(chatId) ?? 0;
-    const res = await fetch(
-      `/api/groups/${encodeURIComponent(chatId)}/voice/signals?after=${after}`,
-      { cache: "no-store" }
-    );
-    if (!res.ok) return;
-    const data = (await res.json()) as {
-      signals?: VoiceSignalEnvelope[];
-      cursor?: number;
-    };
-    if (typeof data.cursor === "number" && data.cursor > after) {
-      inboxCursors.set(chatId, data.cursor);
+    const res = await fetch("/api/calls/incoming", { cache: "no-store" });
+    if (!res.ok || callInboxUser !== currentUserId) return;
+    const data = await res.json() as { calls?: Array<{ id: number; chatId: string; senderId: string; callerName: string; callerImage: string | null; withVideo: boolean; createdAt: string }> };
+    if (callInboxUser !== currentUserId || !Array.isArray(data.calls)) return;
+    const current = state.incomingCall;
+    if (current?.signalId && !data.calls.some((call) => call.id === current.signalId)) {
+      state.incomingCall = null;
+      emit();
     }
-    for (const sig of data.signals ?? []) {
-      if (sig.recipientId !== currentUserId) continue;
-      if (sig.kind === "ring") {
-        const ageMs = Date.now() - new Date(sig.createdAt).getTime();
-        if (ageMs < 40_000) {
-          state.incomingCall = {
-            chatId,
-            callerId: sig.senderId,
-            callerName:
-              typeof sig.payload.callerName === "string"
-                ? sig.payload.callerName
-                : "Incoming call",
-            callerImage:
-              typeof sig.payload.callerImage === "string"
-                ? sig.payload.callerImage
-                : null,
-            withVideo: Boolean(sig.payload.withVideo),
-            receivedAt: Date.now(),
-          };
-          playIncomingRingtone();
-          emit();
-        }
-      }
+    for (const call of data.calls) {
+      if (seenCallSignals.has(call.id)) continue;
+      seenCallSignals.add(call.id);
+      if (state.incomingCall || state.activeChatId || state.status === "joining") continue;
+      const receivedAt = Date.parse(call.createdAt);
+      if (!Number.isFinite(receivedAt) || Date.now() - receivedAt >= 40_000) continue;
+      state.incomingCall = {
+        signalId: call.id, chatId: call.chatId, callerId: call.senderId,
+        callerName: typeof call.callerName === "string" ? call.callerName : "Incoming call",
+        callerImage: typeof call.callerImage === "string" ? call.callerImage : null,
+        withVideo: Boolean(call.withVideo), receivedAt,
+      };
+      emit();
     }
-  } catch {}
+    // Inbox rows live for at most 40 seconds; cap memory in long-lived tabs.
+    if (seenCallSignals.size > 500) {
+      const live = new Set(data.calls.map((call) => call.id));
+      for (const id of seenCallSignals) if (!live.has(id)) seenCallSignals.delete(id);
+    }
+  } catch { /* Keep the current screen on transient network failures. */ }
+  finally { callInboxInFlight = false; }
 }
 
 export async function acceptIncomingCall(
@@ -1180,6 +1263,7 @@ export async function acceptIncomingCall(
   const ok = await joinGroupVoiceRoom(inc.chatId, currentUserId, {
     withVideo: withVideo ?? inc.withVideo,
   });
+  if (!ok) void postSignal(inc.chatId, inc.callerId, "decline", {});
   return ok ? inc.chatId : null;
 }
 
@@ -1407,8 +1491,9 @@ async function cleanupVoiceResources(chatIdToLeave: string | null) {
 }
 
 export async function leaveGroupVoiceRoom(): Promise<void> {
+  stopOutgoingTimers();
   const prevChatId = state.activeChatId;
-  const summary = summarizeCall(state, "left");
+  const summary = state.outgoingCall ? null : summarizeCall(state, "left");
   state = { ...EMPTY_VOICE_STATE, lastCall: summary ?? state.lastCall };
   emit();
   await cleanupVoiceResources(prevChatId);
@@ -1492,6 +1577,9 @@ export function __setVoiceStateForTest(patch: Partial<VoiceRoomClientState>): vo
 }
 
 export function __resetVoiceStateForTest(): void {
+  stopOutgoingTimers();
+  seenCallSignals.clear();
+  callInboxUser = null;
   state = { ...EMPTY_VOICE_STATE };
   emit();
 }

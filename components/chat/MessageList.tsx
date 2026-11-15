@@ -13,7 +13,8 @@ import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
  * Behaviour is unchanged by the move.
  */
 import { Trans } from "@/lib/i18n";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type { MessageRow } from "@/lib/chat-format";
 import { attachmentLabel } from "@/lib/chat-format";
 import { tokenizeMessage } from "@/lib/message-entities";
@@ -96,8 +97,12 @@ export const MessageGroup = React.memo(function MessageGroup({
   secret,
   onStartReply,
   onLongPressSelect,
+  scrollRef, virtualRef, virtualize = false,
 }: {
   messages: MessageRow[];
+  scrollRef?: React.RefObject<HTMLDivElement | null>;
+  virtualRef?: React.RefObject<{ scrollToMessage: (id: string) => boolean; offsetForMessage: (id: string) => number | null } | null>;
+  virtualize?: boolean;
   currentUserId?: string;
   /** Everyone else has read up to this instant (ISO). Null = nobody has. */
   othersReadAt?: string | null;
@@ -168,11 +173,58 @@ export const MessageGroup = React.memo(function MessageGroup({
   const [readByMessageId, setReadByMessageId] = useState<string | null>(null);
   const readByChatId = messages[0]?.chatId ?? null;
 
-  const visibleMessages = messages.filter((message) => !message.deletedAt);
-
+  const visibleMessages = useMemo(() => messages.filter((message) => !message.deletedAt), [messages]);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [margin, setMargin] = useState(0);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [playingIds, setPlayingIds] = useState<Set<string>>(() => new Set());
+  const enabled = virtualize && !!scrollRef && typeof ResizeObserver !== "undefined";
+  const pinned = useMemo(() => new Set([focusedId, readByMessageId, moreMenuFor, reactionPickerFor, ...playingIds].filter((id): id is string => !!id)),
+    [focusedId, readByMessageId, moreMenuFor, reactionPickerFor, playingIds]);
+  const indexById = useMemo(() => new Map(visibleMessages.map((message, index) => [message.id, index])), [visibleMessages]);
+  const virtualizer = useVirtualizer({ count: visibleMessages.length, enabled, getScrollElement: () => scrollRef?.current ?? null,
+    getItemKey: (index) => visibleMessages[index]?.id ?? index, estimateSize: (index) => visibleMessages[index]?.attachments?.length ? 220 : 76,
+    overscan: 8, scrollMargin: margin,
+    rangeExtractor: (range) => {
+      const indexes = new Set(defaultRangeExtractor(range));
+      for (const id of pinned) { const index = indexById.get(id); if (index !== undefined) indexes.add(index); }
+      return [...indexes].sort((a, b) => a - b);
+    },
+  });
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const update = () => {
+      const el = scrollRef?.current, list = listRef.current;
+      if (el && list) setMargin(list.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop);
+    };
+    const frame = requestAnimationFrame(update);
+    const observer = new ResizeObserver(update);
+    if (scrollRef?.current) observer.observe(scrollRef.current);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); };
+  }, [enabled, scrollRef, visibleMessages.length]);
+  useImperativeHandle(virtualRef, () => ({ scrollToMessage: (id: string) => {
+    const index = visibleMessages.findIndex((message) => message.id === id);
+    if (!enabled || index < 0) return false;
+    virtualizer.scrollToIndex(index, { align: "center" });
+    return true;
+  }, offsetForMessage: (id: string) => {
+    const index = indexById.get(id);
+    return enabled && index !== undefined ? virtualizer.getOffsetForIndex(index, "start")?.[0] ?? null : null;
+  } }), [enabled, visibleMessages, indexById, virtualizer]);
+  const items = enabled ? virtualizer.getVirtualItems() : visibleMessages.map((_, index) => ({ index, key: index, start: 0 }));
+  const rowId = (target: EventTarget | null) => (target as HTMLElement | null)?.closest<HTMLElement>("[data-message-id]")?.dataset.messageId;
+  const setPlaying = (target: EventTarget | null, playing: boolean) => {
+    const id = rowId(target); if (!id) return;
+    setPlayingIds((old) => { const next = new Set(old); if (playing) next.add(id); else next.delete(id); return next; });
+  };
   return (
-    <div className="flex flex-col">
-      {visibleMessages.map((m, idx) => {
+    <div ref={listRef} className={enabled ? "relative" : "flex flex-col"} style={enabled ? { height: virtualizer.getTotalSize() } : undefined}
+      onFocusCapture={(event) => { const id = rowId(event.target); if (id) setFocusedId(id); }}
+      onPlayCapture={(event) => setPlaying(event.target, true)} onPauseCapture={(event) => setPlaying(event.target, false)} onEndedCapture={(event) => setPlaying(event.target, false)}>
+      {items.map((item) => {
+        const idx = item.index;
+        const m = visibleMessages[idx];
+        if (!m) return null;
         const mine = currentUserId ? m.senderId === currentUserId : false;
         const prev = visibleMessages[idx - 1];
         const prevMine = prev ? (currentUserId ? prev.senderId === currentUserId : false) : null;
@@ -209,16 +261,16 @@ export const MessageGroup = React.memo(function MessageGroup({
         // they take part in day grouping like everything else.
         if (m.type === "system") {
           return (
-            <React.Fragment key={m.id}>
-              {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
+            <div key={m.id} data-index={idx} ref={enabled ? virtualizer.measureElement : undefined} style={enabled ? { position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${item.start - margin}px)` } : undefined}>
+              {dayChanged && <DayPill iso={m.createdAt} />}
               <SystemNotice text={m.content ?? ""} />
-            </React.Fragment>
+            </div>
           );
         }
 
         return (
-          <React.Fragment key={m.id}>
-            {(dayChanged || idx === 0) && <DayPill iso={m.createdAt} />}
+          <div key={m.id} data-index={idx} ref={enabled ? virtualizer.measureElement : undefined} style={enabled ? { position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${item.start - margin}px)` } : undefined}>
+            {dayChanged && <DayPill iso={m.createdAt} />}
             <div
               data-message-id={m.id}
               className={`message-enter w-full transition-colors ${
@@ -306,7 +358,7 @@ export const MessageGroup = React.memo(function MessageGroup({
               </div>
               </SwipeReplyRow>
             </div>
-          </React.Fragment>
+          </div>
         );
       })}
 

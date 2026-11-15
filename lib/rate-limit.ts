@@ -112,6 +112,10 @@ export const LIMITS = {
   messageSend: { windowSeconds: 60, max: 60 },
   /** User-directory searches by one user — the main enumeration vector. */
   userSearch: { windowSeconds: 60, max: 60 },
+  /** Private message reminder creation and dismissal. */
+  messageReminder: { windowSeconds: 10 * 60, max: 60 },
+  /** External voice transcription is a billable operation. */
+  voiceTranscription: { windowSeconds: 60 * 60, max: 20 },
   /** File uploads by one user. */
   upload: { windowSeconds: 60 * 10, max: 60 },
 
@@ -385,6 +389,8 @@ export const CREDENTIAL_LIMITS = new Set<LimitName>([
   // an unreachable counter must not wave it through: the operator retries in a
   // minute, whereas the one unmetered request an attacker gets is a co-owner.
   "platformGrant",
+  // External transcription incurs provider costs; do not bypass the cap on DB failure.
+  "voiceTranscription",
 ]);
 
 /** True when a failed counter lookup must block the request. */

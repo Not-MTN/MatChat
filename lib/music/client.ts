@@ -6,7 +6,7 @@
  * All music queries live under ["music", …]. SSE/chat invalidation must never
  * touch these keys and vice versa.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
 import {
   play as enginePlay,
@@ -145,6 +145,21 @@ export function useCatalogSearch(q: string, enabled = true) {
       json<{ items: CatalogSong[] }>(
         `/api/music/songs?q=${encodeURIComponent(trimmed)}&limit=50`
       ),
+  });
+}
+
+/** Server-sorted keyset pages: filters and sorting cover the entire catalog. */
+export function useCatalogPages(q: string, genre: string, sort: "recent" | "title" | "artist" | "album") {
+  return useInfiniteQuery({
+    queryKey: ["music", "catalog", "pages", q, genre, sort],
+    initialPageParam: null as string | null,
+    staleTime: 60_000,
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({ paged: "1", q, genre, sort, limit: "50" });
+      if (pageParam) params.set("cursor", pageParam);
+      return json<{ items: CatalogSong[]; nextCursor: string | null }>(`/api/music/songs?${params}`);
+    },
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
 }
 
@@ -301,15 +316,24 @@ export function useUpdatePlaylist() {
 export function usePlaylistSongsOp() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (input: { id: string; op: "add" | "remove" | "reorder"; songIds: string[] }) =>
+    mutationFn: async (input: { id: string } & ({ op: "add" | "remove" | "reorder"; songIds: string[] } | { op: "move"; songId: string; neighborId: string; direction: "up" | "down" })) =>
       json<{ playlist: PlaylistDetail }>(`/api/music/playlists/${input.id}`, {
         method: "PUT",
-        body: JSON.stringify({ op: input.op, songIds: input.songIds }),
+        body: JSON.stringify(input),
       }),
-    onSuccess: (_data, input) => {
+    onSettled: (_data, _error, input) => {
       void qc.invalidateQueries({ queryKey: musicKeys.playlists });
       void qc.invalidateQueries({ queryKey: musicKeys.playlist(input.id) });
     },
+  });
+}
+
+export function useUpdateSongMetadata() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...body }: { id: string; title: string; artist: string; album: string; genre: string | null; year: number | null }) =>
+      json<{ song: CatalogSong }>(`/api/music/songs/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: musicKeys.all }); },
   });
 }
 

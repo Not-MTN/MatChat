@@ -65,8 +65,8 @@ function writeDismissed(chatId: string, peerPublicKey: string): void {
  * Both warnings are rendered in the danger colour and both open the comparison,
  * because the answer to either is the same: go and check.
  *
- * Encryption is stated plainly either way: these messages are only readable on
- * THIS device, because the keys never leave it.
+ * Encryption is stated plainly either way without claiming that one browser is
+ * the only copy: peers and restored keys can also read the conversation.
  */
 export function SecretChatBanner({
   chatId,
@@ -122,7 +122,7 @@ export function SecretChatBanner({
           <span className="font-semibold"><PersianText text={"End-to-end encrypted"} /></span>
           <span className="text-mist">
             {ready
-              ? " — only you and this device can read these messages"
+              ? " — encrypted on your devices"
               : " — waiting for the other person's key…"}
           </span>
         </span>

@@ -3,6 +3,8 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 import { notifyChat } from "@/lib/realtime";
+import { logger } from "@/lib/log";
+import { recordDirectAnswer, recordDirectLeave } from "@/lib/call-history";
 import {
   badRequest,
   forbidden,
@@ -100,6 +102,7 @@ export async function POST(
     return badRequest(`Voice lounge is full (max ${MAX_VOICE_ROOM_PEERS} participants)`);
   }
 
+  await recordDirectAnswer(db, chatId, user.id).catch((err: unknown) => logger.warn("call history recording failed", { code: "call_history_record_failed", error: err instanceof Error ? err.message : String(err) }));
   await notifyChat(db, chatId, "chat");
   return NextResponse.json({
     participants: res.participants,
@@ -127,6 +130,7 @@ export async function DELETE(
   if (access === "not-found") return notFound("Chat");
   if (access === "forbidden") return forbidden();
 
+  await recordDirectLeave(db, chatId, user.id).catch((err: unknown) => logger.warn("call history recording failed", { code: "call_history_record_failed", error: err instanceof Error ? err.message : String(err) }));
   await leaveVoiceRoom(db, chatId, user.id);
   await notifyChat(db, chatId, "chat");
   return NextResponse.json({ ok: true });

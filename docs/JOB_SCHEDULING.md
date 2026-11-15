@@ -314,3 +314,12 @@ holds one row per job name, so `cleanup` and `scheduled` are two rows with two
 `total_runs` counters — checking that maintenance is alive tells you nothing about
 whether the send queue is being drained, which is the difference between a job that
 is broken and a job nobody ever scheduled.
+
+## Message reminders
+
+The scheduled job also claims due message reminders and attempts Web Push. Run
+`/api/cron/scheduled` regularly; opportunistic flushes during app traffic are not
+an independent clock. Claim-before-send avoids repeated notifications, but a
+worker crash, disabled push, quiet hours, or provider failure can prevent delivery.
+The reminder remains in the activity sheet. Secret and timed messages are excluded,
+and membership and message visibility are rechecked before an attempt.

@@ -1,4 +1,6 @@
-import { and, asc, eq, gt, lt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, lt } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { createHmac } from "node:crypto";
 import type { Db } from "@/lib/db";
 import {
   chatParticipants,
@@ -51,17 +53,48 @@ export type VoiceSignalEnvelope = {
  * Free public STUN servers ($0 infrastructure cost) for browser-to-browser P2P
  * WebRTC audio mesh in group voice lounges.
  */
-export function buildVoiceIceServers(_userId?: string): RTCIceServer[] {
-  void _userId;
-  return [
-    {
-      urls: [
-        "stun:stun.l.google.com:19302",
-        "stun:stun1.l.google.com:19302",
-        "stun:stun.cloudflare.com:3478",
-      ],
-    },
-  ];
+export function buildVoiceIceServers(userId?: string): RTCIceServer[] {
+  const servers: RTCIceServer[] = [{ urls: [
+    "stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478",
+  ] }];
+  const secret = process.env.TURN_SHARED_SECRET;
+  const urls = (process.env.TURN_URLS ?? "").split(",").map((url) => url.trim())
+    .filter((url) => /^turns?:[^\s]+$/i.test(url));
+  if (userId && secret && urls.length) {
+    // coturn REST credentials: the shared secret never leaves the server.
+    const username = `${Math.floor(Date.now() / 1000) + 3600}:${userId}`;
+    const credential = createHmac("sha1", secret).update(username).digest("base64");
+    servers.push({ urls, username, credential });
+  }
+  return servers;
+}
+
+/** Only current, unanswered direct calls addressed to a current member. */
+export async function listIncomingCalls(db: Db, userId: string) {
+  const sender = alias(voiceRoomParticipants, "call_sender");
+  const recipient = alias(voiceRoomParticipants, "call_recipient");
+  const cutoff = new Date(Date.now() - VOICE_ROOM_TTL_MS);
+  const [rows, blocked] = await Promise.all([
+    db.select({ id: voiceRoomSignals.id, chatId: voiceRoomSignals.chatId,
+      senderId: voiceRoomSignals.senderId, payload: voiceRoomSignals.payload,
+      callerName: users.name, callerDisplayName: users.displayName, callerUsername: users.username,
+      callerImage: users.image, createdAt: voiceRoomSignals.createdAt })
+      .from(voiceRoomSignals)
+      .innerJoin(users, eq(users.id, voiceRoomSignals.senderId))
+      .innerJoin(chats, and(eq(chats.id, voiceRoomSignals.chatId), eq(chats.type, "direct")))
+      .innerJoin(chatParticipants, and(eq(chatParticipants.chatId, chats.id), eq(chatParticipants.userId, userId)))
+      .innerJoin(sender, and(eq(sender.chatId, chats.id), eq(sender.userId, voiceRoomSignals.senderId), gt(sender.heartbeatAt, cutoff)))
+      .leftJoin(recipient, and(eq(recipient.chatId, chats.id), eq(recipient.userId, userId), gt(recipient.heartbeatAt, cutoff)))
+      .where(and(eq(voiceRoomSignals.recipientId, userId), eq(voiceRoomSignals.kind, "ring"),
+        gt(voiceRoomSignals.createdAt, new Date(Date.now() - 40_000)), isNull(recipient.userId)))
+      .orderBy(desc(voiceRoomSignals.id)).limit(50),
+    blockedUserIds(db, userId),
+  ]);
+  return rows.filter((row) => !blocked.has(row.senderId)).map((row) => ({
+    id: row.id, chatId: row.chatId, senderId: row.senderId, createdAt: row.createdAt,
+    callerName: row.callerDisplayName || row.callerName || row.callerUsername, callerImage: row.callerImage,
+    withVideo: Boolean((row.payload as Record<string, unknown>)?.withVideo),
+  }));
 }
 
 export async function assertGroupVoiceAccess(
@@ -257,7 +290,7 @@ export async function leaveVoiceRoom(
           eq(voiceRoomSignals.recipientId, userId)
         )
       ),
-    db.delete(voiceRoomSignals).where(eq(voiceRoomSignals.senderId, userId)),
+    db.delete(voiceRoomSignals).where(and(eq(voiceRoomSignals.chatId, chatId), eq(voiceRoomSignals.senderId, userId))),
   ]);
 }
 

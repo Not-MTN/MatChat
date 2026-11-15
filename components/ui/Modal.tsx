@@ -35,6 +35,7 @@ export function Modal({
   size = "md",
   label,
   abovePlayer = false,
+  aboveCalls = false,
   fullscreen = false,
 }: {
   open: boolean;
@@ -45,6 +46,8 @@ export function Modal({
   label?: string;
   /** Used by sheets launched above the full-screen music player. */
   abovePlayer?: boolean;
+  /** A pre-join dialog opened from the incoming-call screen. */
+  aboveCalls?: boolean;
   fullscreen?: boolean;
 }) {
   // Must be called unconditionally, above the `if (!open) return null` below —
@@ -133,7 +136,7 @@ export function Modal({
 
   return (
     <div
-      className={`mc-backdrop fade-in fixed inset-0 ${abovePlayer ? "z-[70]" : "z-50"} flex flex-col overflow-y-auto ${fullscreen ? "p-0 bg-black" : "p-4 backdrop-blur-[3px]"}`}
+      className={`mc-backdrop fade-in fixed inset-0 ${aboveCalls ? "z-[100]" : abovePlayer ? "z-[70]" : "z-50"} flex flex-col overflow-y-auto ${fullscreen ? "p-0 bg-black" : "p-4 backdrop-blur-[3px]"}`}
       onClick={onClose}
       role="presentation"
     >

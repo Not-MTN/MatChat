@@ -28,6 +28,9 @@ export type PushPayload = {
   chatId: string;
   /** Tag lets the SW collapse repeat notifications from one chat. */
   tag: string;
+  kind?: "call" | "reminder";
+  messageId?: string;
+  expiresAt?: number;
 };
 
 /**
@@ -366,6 +369,9 @@ export async function pushNewMessage(
     body: string;
     /** Ids of people @mentioned, who are notified even in a muted chat. */
     mentionedUserIds?: string[];
+    /** Internal call fan-out targets only the signalled recipient. */
+    callRecipientId?: string;
+    callExpiresAt?: number;
   }
 ): Promise<{ sent: number; pruned: number }> {
   if (!pushEnabled()) return { sent: 0, pruned: 0 };
@@ -381,13 +387,17 @@ export async function pushNewMessage(
       args.senderId,
       args.mentionedUserIds ?? []
     );
-    if (recipients.length === 0) return { sent: 0, pruned: 0 };
+    const eligibleRecipients = args.callRecipientId
+      ? recipients.filter((recipient) => recipient.userId === args.callRecipientId)
+      : recipients;
+    if (eligibleRecipients.length === 0) return { sent: 0, pruned: 0 };
 
     const payload: PushPayload = {
       title: args.title,
       body: args.body,
       chatId: args.chatId,
-      tag: `chat:${args.chatId}`,
+      tag: `${args.callRecipientId ? "call" : "chat"}:${args.chatId}`,
+      ...(args.callRecipientId ? { kind: "call" as const, expiresAt: args.callExpiresAt } : {}),
     };
     const json = fitPushPayload(payload);
 
@@ -409,7 +419,7 @@ export async function pushNewMessage(
         // when it comes back, but a notification for a message read six days ago
         // is not information, it is noise — and some push services drop
         // long-TTL payloads quietly, which looks identical to "we never sent it".
-        { TTL: 60 * 60 * 24 }
+        { TTL: args.callRecipientId ? 30 : 60 * 60 * 24, timeout: 5000 }
       );
 
     // Fan out concurrently: one slow push service must not delay the others.
@@ -418,7 +428,7 @@ export async function pushNewMessage(
     // let a user with three subscriptions be notified at 23:59, 00:01 and 00:01
     // and would make the rule depend on how long the earlier sends took.
     const sentAt = new Date();
-    for (const r of recipients) {
+    for (const r of eligibleRecipients) {
       // Quiet hours, decided here rather than in the client — see
       // lib/quiet-hours.ts for why a client-side "do not disturb" is a hidden
       // inbox and not a quiet phone. No exception for @mentions: a window that
@@ -471,4 +481,31 @@ export async function pushNewMessage(
   }
 
   return { sent, pruned };
+}
+
+/** Push a user's own reminder, without message text. Membership is rechecked by
+ * the job; notification settings, DND, quiet hours and endpoint safety still apply. */
+export async function pushReminder(db: Db, userId: string, chatId: string, messageId: string, reminderId: string): Promise<void> {
+  if (!pushEnabled() || !configure()) return;
+  try {
+    const { and, eq, isNull, ne, or } = await import("drizzle-orm");
+    const { pushSubscriptions, userSettings, users, chatParticipants } = await import("@/db/schema");
+    const rows = await db.select({ endpoint: pushSubscriptions.endpoint, p256dh: pushSubscriptions.p256dh,
+      auth: pushSubscriptions.auth, quietHours: userSettings.quietHours })
+      .from(pushSubscriptions).innerJoin(users, eq(users.id, pushSubscriptions.userId))
+      .innerJoin(chatParticipants, and(eq(chatParticipants.userId, users.id), eq(chatParticipants.chatId, chatId)))
+      .leftJoin(userSettings, eq(userSettings.userId, users.id))
+      .where(and(eq(users.id, userId), eq(users.accountStatus, "active"), ne(users.presenceStatus, "dnd"),
+        or(eq(userSettings.notificationsEnabled, true), isNull(userSettings.notificationsEnabled))));
+    const payload = fitPushPayload({ title: "Message reminder", body: "Open the message you saved for later.", chatId,
+      messageId, tag: `reminder:${reminderId}`, kind: "reminder" });
+    await Promise.all(rows.map(async (target) => {
+      if (isQuietNow(target.quietHours, new Date()) || !pushEndpointAllowedNow(target.endpoint)) return;
+      try {
+        await webpush.sendNotification({ endpoint: target.endpoint, keys: { p256dh: target.p256dh, auth: target.auth } }, payload, { TTL: 86400, timeout: 5000 });
+      } catch (err) {
+        if (classifyPushFailure(err) === "prune") await deletePushEndpoint(db, target.endpoint).catch(() => {});
+      }
+    }));
+  } catch { /* Best effort; the durable reminder remains visible in the app. */ }
 }

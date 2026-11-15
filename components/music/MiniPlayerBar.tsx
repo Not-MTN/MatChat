@@ -116,8 +116,8 @@ export function MiniPlayerBar({
 
   /*
    * The menu is a popover without a portal: the bar is `overflow-visible`, sits
-   * above the surface and is at most 56 px tall, so a panel anchored to its
-   * bottom edge cannot be clipped. Closing on outside pointer-down (and on
+   * above the surface and is at most 56 px tall. The bar is docked near the
+   * top of the viewport, so its menu opens downwards and scrolls on short screens. Closing on outside pointer-down (and on
    * Escape) is the whole contract, same as every other lightweight popover here.
    */
   useEffect(() => {
@@ -188,10 +188,10 @@ export function MiniPlayerBar({
             <span className={`mt-0.5 min-w-0 items-center gap-1.5 text-[11px] text-mist ${tiny ? "hidden" : "flex"}`}>
               <span className="truncate">{track.artist}</span>
               {state.error ? (
-                <span className="shrink-0 text-danger">· {localizedUi("can't play")}</span>
+                <span className="hidden shrink-0 text-danger min-[400px]:inline" title={state.error}>· {localizedUi("can't play")}</span>
               ) : null}
               {state.buffering ? (
-                <span className="shrink-0 text-amber-400">· {localizedUi("buffering…")}</span>
+                <span className="hidden shrink-0 text-amber-400 min-[400px]:inline">· {localizedUi("buffering…")}</span>
               ) : null}
             </span>
           </span>
@@ -296,7 +296,8 @@ export function MiniPlayerBar({
             else void resume();
           }}
           onPointerDown={() => unlockAudio()}
-          aria-label={playing ? localizedUi("Pause") : localizedUi("Play")}
+          aria-label={state.status === "error" ? localizedUi("Retry playback") : playing ? localizedUi("Pause") : localizedUi("Play")}
+          title={state.error ?? undefined}
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-transform active:scale-95"
         >
           {state.status === "loading" ? <SpinnerGlyph /> : playing ? <PauseGlyph /> : <PlayGlyph />}
@@ -319,7 +320,7 @@ export function MiniPlayerBar({
           {menuOpen ? (
             <div
               role="menu"
-              className="popover-in absolute bottom-[calc(100%+8px)] end-0 z-40 w-60 overflow-hidden rounded-xl border border-line bg-pop py-1 shadow-pop"
+              className="popover-in absolute top-[calc(100%+8px)] end-0 z-40 max-h-[min(60dvh,480px)] w-60 overflow-y-auto rounded-xl border border-line bg-pop py-1 shadow-pop"
             >
               <MenuLabel>{track.title}</MenuLabel>
               <MenuRow

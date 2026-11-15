@@ -1,3 +1,5 @@
+import { withUploadLock } from "./upload-lock";
+import { clearResumable, pruneExpiredResumables, readResumable, RESUMABLE_THRESHOLD, resumableFileMatches, resumableStorageKey, transferResumable, type MultipartGrant } from "./resumable-upload";
 /**
  * Client-side helpers for uploading attachments and profile photos.
  *
@@ -48,6 +50,8 @@ export interface UploadOptions {
    * report, it is a decision that was carried out.
    */
   signal?: AbortSignal;
+  /** Secret attachments are freshly encrypted on each attempt and cannot be reselected for resume. */
+  resumable?: boolean;
 }
 
 type InitResponse = {
@@ -59,6 +63,7 @@ type InitResponse = {
   url?: string;
   method?: "PUT";
   headers?: Record<string, string>;
+  backend?: string;
 };
 
 const FETCH_TIMEOUT_MS = 60_000;
@@ -110,7 +115,7 @@ async function fetchBounded(input: string, init: RequestInit, ms = FETCH_TIMEOUT
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
-    return await fetch(input, { ...init, signal: controller.signal });
+    return await fetch(input, { ...init, signal: init.signal ? anySignal([controller.signal, init.signal]) : controller.signal });
   } catch (err) {
     if (err instanceof DOMException && err.name === "TimeoutError") {
       throw new Error("The server stopped responding. Check your connection and try again.");
@@ -120,8 +125,50 @@ async function fetchBounded(input: string, init: RequestInit, ms = FETCH_TIMEOUT
 }
 
 export async function uploadFile(file: File, opts: UploadOptions = {}): Promise<UploadMeta> {
-  const init = await startUpload(file, opts).catch(() => null);
+  if (opts.signal?.aborted) throw abortError();
+  const canResume = opts.resumable !== false && file.size >= RESUMABLE_THRESHOLD && typeof window !== "undefined" && !!globalThis.crypto?.subtle;
+  let storage: Storage | null = null;
+  try { if (canResume) storage = window.localStorage; } catch { /* use in-memory multipart only */ }
+  if (canResume) pruneExpiredResumables(storage);
+  const storageKey = canResume ? await resumableStorageKey(file, opts) : null;
+  if (storageKey) return withUploadLock(storageKey, opts.signal, () => uploadFileUnlocked(file, opts, canResume, storageKey, storage));
+  return uploadFileUnlocked(file, opts, canResume, storageKey, storage);
+}
+
+async function uploadFileUnlocked(file: File, opts: UploadOptions, canResume: boolean, storageKey: string | null, storage: Storage | null): Promise<UploadMeta> {
+  // Read after acquiring the cross-tab lock: a previous attempt may have saved
+  // a part or completed while this attempt was starting.
+  const previous = storageKey ? readResumable(storage, storageKey) : null;
+  if (previous && storageKey) {
+    // Verify the full file before accepting a completed object after a lost
+    // response; the small fingerprint alone cannot distinguish changed middles.
+    const sameFinalizedFile = !previous.finalizing || await resumableFileMatches(file, previous);
+    if (previous.finalizing && sameFinalizedFile) {
+      const confirmed = await completeUpload({ intentId: previous.intentId, objectKey: previous.objectKey, mode: "presigned", maxBytes: file.size }, file, opts).catch(() => null);
+      if (confirmed) { clearResumable(storage, storageKey); return confirmed; }
+    }
+    if (sameFinalizedFile) {
+      const grant = await multipartGrant(previous.intentId, file, opts);
+      if (grant) {
+        const sdk = await import("@vercel/blob/client");
+        await attemptMultipart({ file, grant, storageKey, opts, sdk, storage, refresh: () => requiredMultipartGrant(grant.intentId, file, opts) });
+        const result = await completeUpload({ intentId: grant.intentId, objectKey: grant.objectKey, mode: "presigned", maxBytes: file.size }, file, opts);
+        clearResumable(storage, storageKey); return result;
+      }
+    }
+    clearResumable(storage, storageKey);
+  }
+  const init = await startUpload(file, opts).catch(() => { if (opts.signal?.aborted) throw abortError(); return null; });
   if (init && init.mode === "presigned" && init.url) {
+    if (canResume && storageKey && init.backend === "blob") {
+      const grant = await multipartGrant(init.intentId, file, opts);
+      if (grant) {
+        const sdk = await import("@vercel/blob/client");
+        await attemptMultipart({ file, grant, storageKey, opts, sdk, storage, refresh: () => requiredMultipartGrant(grant.intentId, file, opts) });
+        const result = await completeUpload(init, file, opts);
+        clearResumable(storage, storageKey); return result;
+      }
+    }
     try {
       await putToPresignedUrl(init.url, init.headers, file, opts.onProgress, opts.signal);
     } catch (err) {
@@ -143,6 +190,32 @@ export async function uploadFile(file: File, opts: UploadOptions = {}): Promise<
   return uploadViaProxy(file, { ...opts, intentId: init?.intentId ?? null });
 }
 
+async function attemptMultipart(params: Parameters<typeof transferResumable>[0]): Promise<void> {
+  try { await transferResumable(params); }
+  catch (error) {
+    if (isUploadCancel(error)) throw error;
+    throw new Error(params.storage
+      ? "Upload interrupted. Select the same file again in this conversation to resume before the upload expires."
+      : "Upload interrupted. Browser storage is unavailable, so select the file again to restart.");
+  }
+}
+
+/** Only a 409/expired/missing intent falls back to a fresh non-multipart path. */
+async function multipartGrant(intentId: string, file: File, opts: UploadOptions): Promise<MultipartGrant | null> {
+  if (opts.signal?.aborted) throw abortError();
+  const response = await fetchBounded("/api/uploads/multipart", { method: "POST", credentials: "same-origin",
+    headers: { "Content-Type": "application/json" }, signal: opts.signal,
+    body: JSON.stringify({ intentId, chatId: opts.chatId ?? null, kind: opts.kind ?? "document", size: file.size, type: file.type || null }) });
+  if (response.status === 404 || response.status === 409 || response.status === 410) return null;
+  if (!response.ok) throw new Error("Could not resume the upload. Check your connection and try again.");
+  return response.json() as Promise<MultipartGrant>;
+}
+async function requiredMultipartGrant(intentId: string, file: File, opts: UploadOptions): Promise<MultipartGrant> {
+  const grant = await multipartGrant(intentId, file, opts);
+  if (!grant) throw new Error("This upload expired. Select the file again to start over.");
+  return grant;
+}
+
 /** The store a key is addressed to: its first path segment ("photos", "photos2", "attachments"). */
 function storeOf(objectKey: string | undefined): string {
   return (objectKey ?? "").split("/")[0] ?? "";
@@ -159,6 +232,7 @@ async function startUpload(file: File, opts: UploadOptions & { retryOf?: string 
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
+    signal: opts.signal,
     body: JSON.stringify({
       kind: opts.kind ?? "document",
       size: file.size,

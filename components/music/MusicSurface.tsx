@@ -12,8 +12,7 @@ import {
   useHistoryRecorder,
   useIsTrackSaved,
   useMusicAccess,
-  useCatalogSearch,
-  useCatalogBrowse,
+  useCatalogPages,
   usePlayHistory,
   usePlaylists,
   useRecommendations,
@@ -32,7 +31,7 @@ import {
   type MusicTrack,
 } from "@/lib/player";
 import { toast } from "sonner";
-import { formatDuration } from "@/components/chat/uploads";
+import { formatBytes, formatDuration } from "@/components/chat/uploads";
 import { Artwork } from "./MiniPlayerBar";
 import { ArrowBack } from "@/components/chat/icons";
 import { ShareTrackToChat } from "./ShareTrackToChat";
@@ -49,7 +48,7 @@ import {
 import { AlbumSheet, type AlbumView } from "./AlbumSheet";
 import { useCurrentUserId } from "@/lib/current-user";
 import { useMusicSectionClaim } from "./music-section";
-import { useOfflineTracks, removeTrackOffline } from "@/lib/music/offline-cache";
+import { useOfflineTracks, removeTrackOffline, clearAllOfflineTracks, requestOfflinePersistence } from "@/lib/music/offline-cache";
 
 /**
  * Music — a mode of the main pane, not a route.
@@ -1007,18 +1006,13 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
 
 /* ── Search (the local catalog) ───────────────────────────────────────────── */
 
-/**
- * Shown only while the catalog has no genre tags to offer (empty or still
- * loading) — the real chips are derived from the catalog's genres below, so a
- * tap can only land on something the catalog actually has.
- */
-const FALLBACK_CHIPS = ["pop", "rock", "acoustic", "workout", "chill"];
-
 function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
   const localizedUi = useUiText();
   const translateStaticLabel = usePersianText();
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
+  const [sort, setSort] = useState<"recent" | "title" | "artist" | "album">("recent");
+  const [genre, setGenre] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -1026,35 +1020,16 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
     return () => window.clearTimeout(id);
   }, [q]);
 
-  const searching = debounced.length >= 2;
-  const search = useCatalogSearch(debounced, searching);
-  const browse = useCatalogBrowse(!searching);
-  const items: CatalogSong[] = searching ? (search.data?.items ?? []) : (browse.data?.items ?? []);
-  const loading = searching ? search.isLoading : browse.isLoading;
-
-  // Suggestion chips are the catalog's own genres (deduped, capped), never a
-  // hardcoded list that can dead-end into "No matches" for a library that
-  // doesn't contain them.
-  const chips = useMemo(() => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const s of browse.data?.items ?? []) {
-      const raw = (s.genre ?? "").trim();
-      if (!raw) continue;
-      for (const part of raw.split(/[\/,;|]+/)) {
-        const g = part.trim();
-        if (!g) continue;
-        const k = g.toLowerCase();
-        if (!seen.has(k)) {
-          seen.add(k);
-          out.push(g);
-        }
-      }
-      if (out.length >= 8) break;
-    }
-    return out;
-  }, [browse.data]);
-  const suggestionChips = chips.length > 0 ? chips : FALLBACK_CHIPS;
+  const [debouncedGenre, setDebouncedGenre] = useState("");
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedGenre(genre.trim()), 250);
+    return () => window.clearTimeout(id);
+  }, [genre]);
+  const searching = debounced.length > 0;
+  const catalog = useCatalogPages(debounced, debouncedGenre, sort);
+  const items = catalog.data?.pages.flatMap((page) => page.items) ?? [];
+  const loading = catalog.isLoading;
+  const failed = catalog.isError && !catalog.data;
 
   return (
     <div
@@ -1067,34 +1042,31 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
             ref={inputRef}
             type="search"
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            maxLength={100}
+            onChange={(e) => { setQ(e.target.value); setGenre(""); }}
             placeholder={translateStaticLabel("Songs, artists, albums, genres…")}
             aria-label={translateStaticLabel("Search the catalog")}
             className="mc-input w-full border-line/50"
             autoFocus
           />
         </div>
-        {!searching ? (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {suggestionChips.map((s) => (
-              <button
-                key={s}
-                type="button"
-                onClick={() => {
-                  setQ(s);
-                  inputRef.current?.focus();
-                }}
-                className="rounded-full border border-line bg-panel px-3 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-hover"
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-        ) : null}
+        <div className="mt-2 flex flex-wrap gap-2">
+          <label className="flex items-center gap-1 text-xs text-mist">{localizedUi("Sort")}
+            <select aria-label={localizedUi("Sort songs")} value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} className="rounded-lg border border-line bg-panel px-2 py-1 text-ink">
+              <option value="recent">{localizedUi("Newest first")}</option><option value="title">{localizedUi("Title")}</option><option value="artist">{localizedUi("Artist")}</option><option value="album">{localizedUi("Album")}</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-1 text-xs text-mist">{localizedUi("Genre")}
+            <input aria-label={localizedUi("Filter by genre")} value={genre} maxLength={60} onChange={(e) => setGenre(e.target.value)} placeholder={localizedUi("Any genre")} className="w-32 rounded-lg border border-line bg-panel px-2 py-1 text-ink" />
+          </label>
+        </div>
+        <p className="mt-1 text-[11px] text-fog">{localizedUi("Genre matches a complete tag across the catalog.")}</p>
       </div>
 
       <div className="px-4 py-3">
-        {loading ? (
+        {failed ? (
+          <div role="alert" className="rounded-xl border border-line p-4 text-sm text-mist">{localizedUi("Could not load songs.")} <button type="button" className="font-semibold text-accent" onClick={() => void catalog.refetch()}>{localizedUi("Retry")}</button></div>
+        ) : loading ? (
           <div className="space-y-2">
             {[0, 1, 2, 3, 4].map((i) => (
               <div key={i} className="flex items-center gap-3 rounded-2xl border border-line bg-panel p-2">
@@ -1108,16 +1080,18 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
           </div>
         ) : items.length === 0 ? (
           <Quiet>
-            {searching
+            {genre ? localizedUi("No songs match this genre.") : searching
               ? localizedUi("No matches in the catalog yet.")
               : localizedUi("The catalog is empty — an admin can add songs from Manage.")}
           </Quiet>
         ) : (
           <>
             <p className="mb-2 px-1 text-[12px] text-fog">
-              {searching ? "Results" : localizedUi("Recently added")} · {items.length}
+              {localizedUi("Loaded results")} · {items.length}
             </p>
             <SongList items={items} onShare={onShare} />
+            {catalog.hasNextPage ? <button type="button" disabled={catalog.isFetchingNextPage} onClick={() => void catalog.fetchNextPage()} className="mt-3 rounded-lg border border-line bg-panel px-4 py-2 text-sm text-ink disabled:opacity-50">{catalog.isFetchingNextPage ? localizedUi("Loading…") : localizedUi("Load more")}</button> : null}
+            {catalog.isFetchNextPageError ? <p role="alert" className="mt-2 text-sm text-mist">{localizedUi("Could not load more songs. Try again.")}</p> : null}
           </>
         )}
       </div>
@@ -1161,32 +1135,14 @@ function LibraryTab({
   const translateStaticLabel = usePersianText();
   const saved = useSavedTracks();
   const history = usePlayHistory();
-  const browse = useCatalogBrowse(true);
+  const [sortMode, setSortMode] = useState<SortMode>("recent");
+  const browse = useCatalogPages("", "", sortMode === "az" ? "title" : sortMode);
   const playlists = usePlaylists(true);
   const liked = (saved.data?.items ?? []).map((r) => r.track);
-  // Stable reference: the browse result array is a fresh [] on every render
-  // while loading, which would otherwise invalidate the useMemos below (album
-  // grouping, sorting) each render.
-  const allSongs: CatalogSong[] = useMemo(() => browse.data?.items ?? [], [browse.data]);
+  // Each page is already ordered by the server over the entire catalog.
+  const allSongs = useMemo(() => browse.data?.pages.flatMap((page) => page.items) ?? [], [browse.data]);
+  const sortedSongs = allSongs;
   const pls = playlists.data?.items ?? [];
-
-  // --- sort order for All songs (client-side, over the browsed rows) ---
-  const [sortMode, setSortMode] = useState<SortMode>("recent");
-  const sortedSongs = useMemo(() => {
-    const arr = [...allSongs];
-    if (sortMode === "az") {
-      arr.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
-    } else if (sortMode === "artist") {
-      arr.sort(
-        (a, b) =>
-          a.artist.localeCompare(b.artist, undefined, { sensitivity: "base" }) ||
-          a.title.localeCompare(b.title, undefined, { sensitivity: "base" })
-      );
-    } else {
-      arr.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    }
-    return arr;
-  }, [allSongs, sortMode]);
 
   // --- caps & view-all toggles ---
   const [showAllSongs, setShowAllSongs] = useState(false);
@@ -1199,7 +1155,7 @@ function LibraryTab({
   const albums = useMemo(() => {
     const map = new Map<string, { name: string; artist: string; songs: CatalogSong[]; coverUrl: string | null; latestAt: number }>();
     for (const s of allSongs) {
-      const key = s.album.trim().toLowerCase();
+      const key = `${s.album.trim().toLowerCase()}\0${s.artist.trim().toLowerCase()}`;
       if (!key) continue;
       const existing = map.get(key);
       const ts = new Date(s.createdAt).getTime();
@@ -1306,10 +1262,15 @@ function LibraryTab({
             <h3 className="text-[15px] font-bold text-ink">
               <Trans text={"Offline Downloads"} />
               <span className="ms-1 text-[12px] font-medium text-fog">
-                ({offlineEntries.length})
+                ({offlineEntries.length}) · {formatBytes(offlineEntries.reduce((sum, entry) => sum + (Number.isFinite(entry.sizeBytes) ? entry.sizeBytes : 0), 0))}
               </span>
             </h3>
+            <button type="button" className="min-h-9 rounded-lg px-2 text-xs font-semibold text-mist hover:text-danger"
+              onClick={() => { if (window.confirm(localizedUi("Remove all offline downloads from this device?"))) void clearAllOfflineTracks(); }}>
+              {localizedUi("Remove all")}
+            </button>
           </div>
+          <p className="mb-2 px-1 text-[11px] text-fog">{localizedUi("The browser can remove downloads when storage is needed.")} <button type="button" className="text-accent underline" onClick={() => void requestOfflinePersistence().then((granted) => toast(granted === true ? localizedUi("Persistent storage granted, where supported.") : granted === false ? localizedUi("Persistent storage was not granted. Downloads may be removed.") : localizedUi("Persistent storage is unavailable in this browser.")))}>{localizedUi("Request persistent storage")}</button></p>
           <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
             {offlineEntries.map((entry, idx) => (
               <li
@@ -1319,6 +1280,7 @@ function LibraryTab({
                 <button
                   type="button"
                   onClick={() => void playMusicTrack(entry.track, "library")}
+                  onPointerDown={() => unlockAudio()}
                   className="flex min-w-0 flex-1 items-center gap-3 text-start hover:opacity-90"
                 >
                   {entry.track.artworkUrl ? (
@@ -1340,6 +1302,7 @@ function LibraryTab({
                 <button
                   type="button"
                   onClick={() => void removeTrackOffline(entry.track)}
+                  aria-label={`Remove ${entry.track.title} from offline downloads`}
                   className="rounded-full px-2.5 py-1 text-[11px] font-semibold text-fog hover:text-danger"
                 >
                   ✕
@@ -1432,7 +1395,7 @@ function LibraryTab({
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           {visibleAlbums.map((al) => (
             <button
-              key={al.name.toLowerCase()}
+              key={`${al.name.toLowerCase()}\0${al.artist.toLowerCase()}`}
               type="button"
               onClick={() =>
                 onOpenAlbum({ name: al.name, artist: al.artist, coverUrl: al.coverUrl, songs: al.songs })
@@ -1461,7 +1424,9 @@ function LibraryTab({
         </div>
       )}
 
-      {/* All songs - capped to 20 */}
+      {browse.hasNextPage ? <p className="mt-2 text-[11px] text-fog">{localizedUi("Albums and play queues include loaded songs only.")}</p> : null}
+
+      {/* All songs, progressively loaded */}
       <div className="mb-2 mt-7 flex items-center justify-between px-1">
         <h3 className="text-[15px] font-bold text-ink"><Trans text={"All songs"} /> {allSongs.length > 0 ? <span className="ms-1 text-[12px] font-medium text-fog">({allSongs.length})</span> : null}</h3>
         <div className="flex items-center gap-1">
@@ -1499,13 +1464,15 @@ function LibraryTab({
               data-play-all=""
               className="rounded-full px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent/10"
             >
-              <Trans text={"Play all"} />
+              {browse.hasNextPage ? localizedUi("Play loaded") : localizedUi("Play all")}
             </button>
           ) : null}
         </div>
       </div>
       {browse.isLoading ? (
         <Quiet><Trans text={"Loading…"} /></Quiet>
+      ) : browse.isError && !browse.data ? (
+        <p role="alert" className="text-sm text-mist">{localizedUi("Could not load songs.")} <button type="button" className="text-accent" onClick={() => void browse.refetch()}>{localizedUi("Retry")}</button></p>
       ) : allSongs.length === 0 ? (
         <EmptyHint
           icon={<MusicGlyph size={22} />}
@@ -1515,8 +1482,10 @@ function LibraryTab({
         <>
           <SongList items={visibleSongs} onShare={onShare} />
           {!showAllSongs && allSongs.length > SONGS_CAP && (
-            <p className="mt-2 px-1 text-[11px] text-fog"><PersianText text={"Showing"} /> {SONGS_CAP} latest of {allSongs.length} songs. Tap View all to see everything.</p>
+            <p className="mt-2 px-1 text-[11px] text-fog"><PersianText text={"Showing"} /> {SONGS_CAP} of {allSongs.length} loaded songs. Tap View all to see them.</p>
           )}
+          {browse.hasNextPage ? <button type="button" disabled={browse.isFetchingNextPage} onClick={() => { setShowAllSongs(true); void browse.fetchNextPage(); }} className="mt-3 rounded-lg border border-line bg-panel px-4 py-2 text-sm text-ink disabled:opacity-50">{browse.isFetchingNextPage ? localizedUi("Loading…") : localizedUi("Load more songs")}</button> : null}
+          {browse.isFetchNextPageError ? <p role="alert" className="mt-2 text-sm text-mist">{localizedUi("Could not load more songs. Try again.")}</p> : null}
         </>
       )}
 

@@ -56,3 +56,32 @@ reads, two browser sessions on separate instances, reconnect/replay, listening
 together, and suspension. Health configuration hints are not connection proofs.
 Do not rely on the local demo or an in-process bus as evidence of a live Neon or
 Blob connection.
+
+### Resumable Blob transfers: deployment requirements and limitations
+
+For files at least 10 MiB, MatChat can resume an interrupted direct multipart
+upload on the same browser after reselecting the same file, while its upload
+intent remains valid (one hour). This currently applies **only** to Blob stores
+with a read-write token and an explicit matching `<pool>_BLOB_ACCESS` (or
+`BLOB_ACCESS` for the primary store). The browser keeps the upload ID, part
+ETags and hashes locally, not credentials or file bytes; each reused part is
+hashed again. Credentials are key-scoped and refreshed as needed. Browsers with
+Web Locks prevent simultaneous attempts for the same file across tabs; on older
+browsers without Web Locks, avoid uploading the same file in multiple tabs. Other storage
+configurations, including S3, OIDC-only Blob, local/database proxy and secret
+attachments, still restart instead. Secret uploads are freshly encrypted each
+attempt; caching plaintext or encryption material to simulate resume is unsafe.
+
+Cancellation removes local resume metadata, but the Blob client API used here
+has no multipart-abort operation. The application cannot currently guarantee
+prompt deletion of incomplete provider sessions. Confirm the provider's current
+lifecycle and billing behavior before enabling this for production. Expired
+intent/object cleanup is separate from incomplete multipart-session cleanup.
+
+Before relying on this flow, use a **disposable non-production store** to test
+both access modes actually used by your deployment and the store's browser CORS
+policy. Interrupt after at least one part, reselect the same file, and verify the
+finished bytes; repeat with changed middle bytes, expired credentials, an expired
+intent, cancellation, a denied membership, and a lost completion response. Check
+provider-side incomplete-session cleanup and billing independently. The repo's
+protocol test uses the real Blob SDK with a local mock, not the live service.

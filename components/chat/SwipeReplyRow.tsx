@@ -55,7 +55,7 @@ export function SwipeReplyRow({
   enabled: boolean;
   onReply: () => void;
   /**
-   * Hold the row still for LONG_PRESS_MS: enter multi-select on this message.
+   * Hold the row still for LONG_PRESS_MS: open message actions, or add to an existing selection.
    * Absent when the caller has no selection to enter.
    */
   onLongPress?: () => void;
@@ -72,6 +72,7 @@ export function SwipeReplyRow({
   const suppressClick = useRef(false);
   /** Pending hold. Cleared the moment the gesture turns into anything else. */
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const held = useRef(false);
 
   const onReplyRef = useRef(onReply);
   useEffect(() => {
@@ -167,6 +168,8 @@ export function SwipeReplyRow({
         startX.current = t.clientX;
         startY.current = t.clientY;
         fired.current = false;
+        held.current = false;
+        suppressClick.current = false;
         // Swiping is off while multi-select is open; holding is not — a hold is
         // how you add the NEXT message to a selection that already exists.
         tracking.current = enabled;
@@ -176,9 +179,10 @@ export function SwipeReplyRow({
             pressTimer.current = null;
             // The hold wins the gesture, so it must not also become a swipe.
             tracking.current = false;
-            suppressClick.current = true;
+            // Wait for release before opening a portal under the finger: an
+            // otherwise synthesized click could activate a menu item by accident.
+            held.current = true;
             setOffset(0, true);
-            onLongPressRef.current?.();
           }, LONG_PRESS_MS);
         }
       }}
@@ -189,7 +193,7 @@ export function SwipeReplyRow({
         const dy = t.clientY - startY.current;
 
         // A hold turns into a drag or a scroll the moment the finger drifts.
-        if (pressTimer.current && Math.hypot(dx, dy) > LONG_PRESS_SLOP) clearPress();
+        if (Math.hypot(dx, dy) > LONG_PRESS_SLOP) { clearPress(); held.current = false; }
 
         if (!enabled || !tracking.current) return;
 
@@ -223,8 +227,17 @@ export function SwipeReplyRow({
           onReplyRef.current();
         }
       }}
-      onTouchEnd={release}
-      onTouchCancel={release}
+      onTouchEnd={(e) => {
+        const committed = held.current;
+        held.current = false;
+        release();
+        if (committed) {
+          e.preventDefault();
+          suppressClick.current = true;
+          onLongPressRef.current?.();
+        }
+      }}
+      onTouchCancel={() => { held.current = false; release(); }}
       onContextMenu={(e) => {
         // A long press on mobile text normally raises the browser's own callout
         // ("Copy / Look Up / Share"). That menu and this app's hold gesture are

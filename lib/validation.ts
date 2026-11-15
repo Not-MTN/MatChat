@@ -976,6 +976,8 @@ export const createPollSchema = z
       .min(2, "A poll needs at least two options")
       .max(10, "A poll has at most 10 options"),
     allowMultiple: z.boolean().optional(),
+    anonymous: z.boolean().optional(),
+    closesAt: z.iso.datetime({ offset: true }).nullable().optional().refine((value) => !value || (new Date(value).getTime() > Date.now() + 30_000 && new Date(value).getTime() < Date.now() + 366 * 86400_000), "Choose a closing time between 30 seconds and one year from now"),
     replyToId: z.uuid("replyToId must be a valid message id").nullable().optional(),
     clientKey: z.uuid("clientKey must be a valid uuid").optional(),
   })

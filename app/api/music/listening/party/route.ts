@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { chatParticipants, chats, listeningSessions, users } from "@/db/schema";
@@ -18,6 +18,7 @@ import { enforceLimit } from "@/lib/rate-limit";
 import { musicTrackRefSchema, type MusicTrack } from "@/lib/music/track-schema";
 import { resolveVerifiedTrack } from "@/lib/music/resolve-track";
 import { notifyChat } from "@/lib/realtime";
+import { logger } from "@/lib/log";
 
 /**
  * POST /api/music/listening/party
@@ -128,124 +129,142 @@ export async function POST(req: NextRequest) {
     .where(eq(users.id, user.id))
     .limit(1);
 
-  const now = new Date();
-  const [row] = await db
-    .select()
-    .from(listeningSessions)
-    .where(
-      and(
-        eq(listeningSessions.hostId, body.hostId),
-        eq(listeningSessions.chatId, body.chatId),
-        gt(listeningSessions.expiresAt, now)
-      )
-    )
-    .limit(1);
+  // Resolve externally supplied references before the retry loop; only the
+  // authoritative catalog/provider track may be stored.
+  const verified = body.action === "enqueue" ? await resolveVerifiedTrack(db, body.track) : null;
+  if (body.action === "enqueue" && !verified) return badRequest("This track cannot be queued live");
+  if (body.action === "popNext" && body.hostId !== user.id) return forbidden();
 
-  if (!row) return notFound("Listening session");
+  // Neon HTTP does not support interactive transactions. Compare-and-swap the
+  // three JSON columns instead: a conflict means another action won, so re-read
+  // and reapply to its state. Host heartbeat updates do not overwrite these fields.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const now = new Date();
+    const [row] = await db
+      .select({ session: listeningSessions })
+      .from(listeningSessions)
+      .innerJoin(chatParticipants, and(eq(chatParticipants.chatId, listeningSessions.chatId), eq(chatParticipants.userId, listeningSessions.hostId)))
+      .where(and(eq(listeningSessions.hostId, body.hostId), eq(listeningSessions.chatId, body.chatId), sql`${listeningSessions.expiresAt} > clock_timestamp()`))
+      .limit(1);
+    if (!row) return notFound("Listening session");
+    const session = row.session;
+    const originalQueue = JSON.stringify(session.partyQueue);
+    const originalReactions = JSON.stringify(session.reactions);
+    const originalListeners = JSON.stringify(session.listeners);
+    const partyQueue: PartyQueueEntry[] = Array.isArray(session.partyQueue)
+      ? JSON.parse(originalQueue) as PartyQueueEntry[]
+      : [];
+    const reactions: PartyReactionEntry[] = Array.isArray(session.reactions)
+      ? JSON.parse(originalReactions) as PartyReactionEntry[]
+      : [];
+    const listeners: PartyListenerEntry[] = Array.isArray(session.listeners)
+      ? JSON.parse(originalListeners) as PartyListenerEntry[]
+      : [];
 
-  const partyQueue: PartyQueueEntry[] = Array.isArray(row.partyQueue)
-    ? [...(row.partyQueue as PartyQueueEntry[])]
-    : [];
-  const reactions: PartyReactionEntry[] = Array.isArray(row.reactions)
-    ? [...(row.reactions as PartyReactionEntry[])]
-    : [];
-  const listeners: PartyListenerEntry[] = Array.isArray(row.listeners)
-    ? [...(row.listeners as PartyListenerEntry[])]
-    : [];
+    const callerName =
+      callerRow?.displayName || callerRow?.name || callerRow?.username || "Member";
+    let poppedTrack: MusicTrack | null = null;
 
-  const callerName =
-    callerRow?.displayName || callerRow?.name || callerRow?.username || "Member";
-  let poppedTrack: MusicTrack | null = null;
-
-  if (body.action === "join") {
-    const idx = listeners.findIndex((l) => l.userId === user.id);
-    const entry: PartyListenerEntry = {
-      userId: user.id,
-      name: callerName,
-      image: callerRow?.image ?? null,
-      joinedAt: now.toISOString(),
-    };
-    if (idx >= 0) listeners[idx] = entry;
-    else if (listeners.length < 50) listeners.push(entry);
-  } else if (body.action === "leave") {
-    const idx = listeners.findIndex((l) => l.userId === user.id);
-    if (idx >= 0) listeners.splice(idx, 1);
-  } else if (body.action === "enqueue") {
-    if (partyQueue.length >= 40) {
-      return badRequest("Party queue is full (max 40 tracks)");
-    }
-    const verified = await resolveVerifiedTrack(db, body.track);
-    if (!verified) {
-      return badRequest("This track cannot be queued live");
-    }
-    const existing = partyQueue.find(
-      (q) =>
-        q.track.provider === verified.provider &&
-        q.track.trackId === verified.trackId
-    );
-    if (existing) {
-      if (!existing.votes.includes(user.id)) existing.votes.push(user.id);
-    } else {
-      partyQueue.push({
+    if (body.action === "join") {
+      const idx = listeners.findIndex((l) => l.userId === user.id);
+      const entry: PartyListenerEntry = {
+        userId: user.id,
+        name: callerName,
+        image: callerRow?.image ?? null,
+        joinedAt: now.toISOString(),
+      };
+      if (idx >= 0) listeners[idx] = entry;
+      else if (listeners.length < 50) listeners.push(entry);
+    } else if (body.action === "leave") {
+      const idx = listeners.findIndex((l) => l.userId === user.id);
+      if (idx >= 0) listeners.splice(idx, 1);
+    } else if (body.action === "enqueue") {
+      if (partyQueue.length >= 40) {
+        return badRequest("Party queue is full (max 40 tracks)");
+      }
+      if (!verified) return badRequest("This track cannot be queued live");
+      const existing = partyQueue.find(
+        (q) =>
+          q.track.provider === verified.provider &&
+          q.track.trackId === verified.trackId
+      );
+      if (existing) {
+        if (!existing.votes.includes(user.id)) existing.votes.push(user.id);
+      } else {
+        partyQueue.push({
+          id: crypto.randomUUID(),
+          track: verified,
+          addedBy: user.id,
+          addedByName: callerName,
+          votes: [user.id],
+          addedAt: now.toISOString(),
+        });
+      }
+      partyQueue.sort((a, b) => b.votes.length - a.votes.length);
+    } else if (body.action === "vote") {
+      const item = partyQueue.find((q) => q.id === body.itemId);
+      if (!item) return badRequest("Queue item not found");
+      const vIdx = item.votes.indexOf(user.id);
+      if (vIdx >= 0) item.votes.splice(vIdx, 1);
+      else item.votes.push(user.id);
+      partyQueue.sort((a, b) => b.votes.length - a.votes.length);
+    } else if (body.action === "popNext") {
+      if (body.hostId !== user.id) {
+        return forbidden();
+      }
+      const nextItem = partyQueue.shift();
+      poppedTrack = nextItem?.track ?? null;
+    } else if (body.action === "react") {
+      const cutoffMs = now.getTime() - 20_000;
+      const fresh = reactions.filter((r) => Date.parse(r.createdAt) > cutoffMs);
+      fresh.push({
         id: crypto.randomUUID(),
-        track: verified,
-        addedBy: user.id,
-        addedByName: callerName,
-        votes: [user.id],
-        addedAt: now.toISOString(),
+        emoji: body.emoji,
+        userId: user.id,
+        userName: callerName,
+        createdAt: now.toISOString(),
       });
+      reactions.splice(0, reactions.length, ...fresh.slice(-16));
     }
-    partyQueue.sort((a, b) => b.votes.length - a.votes.length);
-  } else if (body.action === "vote") {
-    const item = partyQueue.find((q) => q.id === body.itemId);
-    if (!item) return badRequest("Queue item not found");
-    const vIdx = item.votes.indexOf(user.id);
-    if (vIdx >= 0) item.votes.splice(vIdx, 1);
-    else item.votes.push(user.id);
-    partyQueue.sort((a, b) => b.votes.length - a.votes.length);
-  } else if (body.action === "popNext") {
-    if (body.hostId !== user.id) {
-      return forbidden();
-    }
-    const nextItem = partyQueue.shift();
-    poppedTrack = nextItem?.track ?? null;
-  } else if (body.action === "react") {
-    const cutoffMs = now.getTime() - 20_000;
-    const fresh = reactions.filter((r) => Date.parse(r.createdAt) > cutoffMs);
-    fresh.push({
-      id: crypto.randomUUID(),
-      emoji: body.emoji,
-      userId: user.id,
-      userName: callerName,
-      createdAt: now.toISOString(),
+
+    const [updated] = await db
+      .update(listeningSessions)
+      .set({
+        partyQueue,
+        reactions,
+        listeners,
+      })
+      .where(and(
+        eq(listeningSessions.id, session.id),
+        sql`${listeningSessions.expiresAt} > clock_timestamp()`,
+        sql`exists (select 1 from ${chatParticipants} where ${chatParticipants.chatId} = ${listeningSessions.chatId} and ${chatParticipants.userId} = ${user.id})`,
+        sql`exists (select 1 from ${chatParticipants} where ${chatParticipants.chatId} = ${listeningSessions.chatId} and ${chatParticipants.userId} = ${listeningSessions.hostId})`,
+        sql`${listeningSessions.partyQueue} = ${originalQueue}::jsonb`,
+        sql`${listeningSessions.reactions} = ${originalReactions}::jsonb`,
+        sql`${listeningSessions.listeners} = ${originalListeners}::jsonb`
+      ))
+      .returning();
+
+    if (!updated) continue;
+    // Notification failure cannot turn an already committed vote into an error:
+    // retrying a toggle after a false failure would undo it.
+    try { await notifyChat(db, body.chatId, "music"); }
+    catch (err) { logger.warn("listening party notification failed", { code: "party_notify_failed", error: err instanceof Error ? err.name : "unknown" }); }
+
+    return NextResponse.json({
+      poppedTrack,
+      session: {
+        chatId: updated!.chatId,
+        hostId: updated!.hostId,
+        track: updated!.track,
+        playing: updated!.playing,
+        positionMs: updated!.positionMs,
+        partyQueue,
+        reactions,
+        listeners,
+        updatedAt: updated!.updatedAt.getTime(),
+      },
     });
-    reactions.splice(0, reactions.length, ...fresh.slice(-16));
   }
-
-  const [updated] = await db
-    .update(listeningSessions)
-    .set({
-      partyQueue,
-      reactions,
-      listeners,
-    })
-    .where(eq(listeningSessions.id, row.id))
-    .returning();
-
-  await notifyChat(db, body.chatId, "music");
-
-  return NextResponse.json({
-    poppedTrack,
-    session: {
-      chatId: updated!.chatId,
-      hostId: updated!.hostId,
-      track: updated!.track,
-      playing: updated!.playing,
-      positionMs: updated!.positionMs,
-      partyQueue,
-      reactions,
-      listeners,
-      updatedAt: updated!.updatedAt.getTime(),
-    },
-  });
+  return NextResponse.json({ error: "The party is busy. Try again.", code: "conflict" }, { status: 409 });
 }

@@ -2,7 +2,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useCallback, useRef, useState } from "react";
-import { useCreateSong, useCreateSongsBatch } from "@/lib/music/client";
+import { useCreateSongsBatch } from "@/lib/music/client";
 import { uploadFile, probeFile, compressImage, formatBytes, formatDuration, type UploadMeta } from "@/components/chat/uploads";
 import { toast } from "sonner";
 import { AudioPreviewPlayer } from "./StagedPreview";
@@ -33,7 +33,7 @@ type BulkItem = {
   file: File;
   title: string;
   artist: string;
-  status: "idle" | "uploading" | "uploaded" | "creating" | "done" | "error";
+  status: "idle" | "uploading" | "uploaded" | "creating" | "done" | "error" | "uncertain";
   progress: number | null;
   key?: string;
   url?: string;
@@ -64,7 +64,6 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
   const bulkInput = useRef<HTMLInputElement>(null);
   const coverSeq = useRef(0);
   const createBatch = useCreateSongsBatch();
-  const createSingle = useCreateSong();
 
   const addFiles = useCallback((files: File[]) => {
     const audios = files.filter((f) => f.type.startsWith("audio/") || /\.(mp3|m4a|ogg|flac|wav|aac|wma)$/i.test(f.name));
@@ -102,7 +101,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
 
   const removeItem = (id: string) => setItems((prev) => prev.filter((x) => x.id !== id));
   const updateItem = (id: string, patch: Partial<BulkItem>) => setItems((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
-  const canUpload = cover && items.length > 0 && artist.trim() && album.trim() && !busy;
+  const canUpload = cover && items.some((item) => item.status !== "done" && item.status !== "uncertain") && artist.trim() && album.trim() && !busy;
 
   const runUpload = async () => {
     if (!cover || !canUpload) return;
@@ -112,7 +111,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
     try {
       // Even faster: concurrency 6 instead of 3
       const CONC = 6;
-      const toUpload = items.filter((i) => i.status === "idle" || i.status === "error");
+      const toUpload = items.filter((i) => (i.status === "idle" || i.status === "error") && !i.key);
       setItems((prev) => prev.map((x) => (toUpload.find((t) => t.id === x.id) ? { ...x, status: "uploading" as const, progress: 0 } : x)));
       for (let i = 0; i < toUpload.length; i += CONC) {
         const chunk = toUpload.slice(i, i + CONC);
@@ -133,7 +132,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
         if (uploadedMap.has(it.id)) {
           const u = uploadedMap.get(it.id)!;
           ready.push({ ...it, key: u.key, url: u.url, mime: u.mime, status: "uploaded", progress: 1 });
-        } else if (it.key && !failedMap.has(it.id) && (it.status === "uploaded" || it.status === "idle")) {
+        } else if (it.key && !failedMap.has(it.id) && (it.status === "uploaded" || it.status === "idle" || it.status === "error")) {
           ready.push(it);
         }
       }
@@ -177,19 +176,12 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
             saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
             setTimeout(() => { setItems((prev) => prev.filter((x) => x.status !== "done")); onAdded(); }, 800);
           }
-        } catch (e) {
-          toast.error((e as Error).message || "Batch failed, trying one-by-one");
-          for (let i = 0; i < payload.length; i += 6) {
-            const chunk = payload.slice(i, i + 6);
-            const chunkItems = ready.slice(i, i + 6);
-            await Promise.all(chunk.map(async (p, idx) => {
-              const it = chunkItems[idx]!;
-              try { await createSingle.mutateAsync(p); updateItem(it.id, { status: "done" }); }
-              catch (err) { updateItem(it.id, { status: "error", error: (err as Error).message }); }
-            }));
-          }
-          toast.success("Bulk upload finished");
-          saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
+        } catch {
+          // A response can be lost after the server committed the batch.
+          // Retrying creates duplicate catalog rows, so require a catalog check.
+          setItems((prev) => prev.map((x) => ready.some((r) => r.id === x.id)
+            ? { ...x, status: "uncertain", error: "Result unknown. Check the catalog before adding this song again." } : x));
+          toast.error("Batch result unknown. Check the catalog before retrying.");
         }
       } else {
         let totalOk = 0;
@@ -208,10 +200,12 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
               return { ...x, status: "done" as const };
             }));
           } catch (e) {
-            setItems((prev) => prev.map((x) => (batchItems.find((b) => b.id === x.id) ? { ...x, status: "error" as const, error: (e as Error).message } : x)));
+            void e;
+            setItems((prev) => prev.map((x) => (batchItems.find((b) => b.id === x.id) ? { ...x, status: "uncertain" as const, error: "Result unknown. Check the catalog before adding this song again." } : x)));
           }
         }
-        toast.success(`Added ${totalOk} songs`);
+        if (totalOk) toast.success(`Added ${totalOk} songs. Check any failed or unknown items below.`);
+        else toast.error("No songs were confirmed added. Check the items below.");
         saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
       }
     } finally { setBusy(false); }
@@ -231,7 +225,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
 
   return (
     <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
-      <p className="text-[11px] text-fog"><PersianText text={"Bulk add: one cover for many tracks. Drop album — audio uploads ×6 parallel, preview each before adding. 10× faster."} /></p>
+      <p className="text-[11px] text-fog"><PersianText text={"Bulk add: use one cover for several tracks. Preview each file before adding it."} /></p>
       <div className="grid grid-cols-2 gap-2.5">
         <div><label className={label}><PersianText text={"Artist * (shared)"} /></label><input className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder={translateStaticLabel("Artist for all")} maxLength={200} /></div>
         <div><label className={label}><PersianText text={"Album * (shared)"} /></label><input className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder={translateStaticLabel("Album for all")} maxLength={200} /></div>
@@ -258,10 +252,10 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
             <div key={it.id} className={`px-2.5 py-2 ${idx > 0 ? "border-t border-line/60" : ""}`}>
               <div className="flex items-center gap-2">
                 <div className="min-w-0 flex-1">
-                  <input className="w-full bg-transparent text-[12px] font-medium text-ink outline-none" value={it.title} onChange={(e) => updateItem(it.id, { title: e.target.value })} placeholder={translateStaticLabel("Title")} />
+                  <input aria-label={`Title for ${it.file.name}`} disabled={busy} className="w-full bg-transparent text-[12px] font-medium text-ink outline-none" value={it.title} onChange={(e) => updateItem(it.id, { title: e.target.value })} placeholder={translateStaticLabel("Title")} />
                   <div className="flex gap-1 text-[10px] text-mist"><span className="truncate">{it.file.name} · {formatBytes(it.file.size)}</span>{it.durationMs ? <span>· {formatDuration(it.durationMs)}</span> : null}</div>
                   {it.status === "uploading" && it.progress != null && <div className="mt-1 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full bg-accent" style={{ width: `${Math.round(it.progress * 100)}%` }} /></div>}
-                  {it.status === "error" && <p className="text-[10px] text-danger">{it.error}</p>}
+                  {(it.status === "error" || it.status === "uncertain") && <p role="alert" className="text-[10px] text-danger">{it.error}</p>}
                   {it.status === "done" && <p className="text-[10px] text-accent"><PersianText text={"✓ Added"} /></p>}
                   {it.status === "creating" && <p className="text-[10px] text-mist"><PersianText text={"Creating…"} /></p>}
                   {it.status === "uploaded" && <p className="text-[10px] text-accent"><PersianText text={"✓ Uploaded — ready to preview & add"} /></p>}
@@ -274,7 +268,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
                   >
                     {previewId === it.id ? "Hide" : "Play"}
                   </button>
-                  <button type="button" onClick={() => removeItem(it.id)} className="rounded-full p-1 text-fog hover:text-danger">✕</button>
+                  <button type="button" disabled={busy} aria-label={`Remove ${it.file.name}`} onClick={() => removeItem(it.id)} className="rounded-full p-1 text-fog hover:text-danger disabled:opacity-40">✕</button>
                 </div>
               </div>
               {previewId === it.id && (
@@ -290,9 +284,9 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
         </div>
       )}
       <button type="button" disabled={!canUpload} onClick={() => void runUpload()} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md disabled:opacity-50">
-        {busy ? localizedUi("Uploading…") : `Upload ${items.length} song${items.length === 1 ? "" : "s"} fast (×6)`}
+        {busy ? localizedUi("Uploading…") : `Upload ${items.filter((item) => item.status !== "done" && item.status !== "uncertain").length} songs`}
       </button>
-      <p className="text-center text-[11px] text-fog">Preview each track before adding · Cover once, audio ×6 parallel · Auto quality 320→120</p>
+      <p className="text-center text-[11px] text-fog">Preview tracks before adding. Unknown results need a catalog check before retrying.</p>
     </div>
   );
 }

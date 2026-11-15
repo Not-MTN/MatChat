@@ -1,7 +1,7 @@
 "use client";
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText } from "@/lib/i18n";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { pollRefFromMessage, type MessageRow } from "@/lib/chat-format";
 import { usePoll, usePollClose, usePollVote } from "@/lib/chat-queries";
@@ -42,6 +42,17 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
 
   /** A multi-select selection in progress. Null = showing the server's ballot. */
   const [pending, setPending] = useState<number[] | null>(null);
+
+  const { refetch } = query;
+  useEffect(() => {
+    const closesAt = query.data?.closesAt;
+    if (!closesAt || query.data?.closedAt) return;
+    const wait = new Date(closesAt).getTime() - Date.now();
+    // Long timers overflow browsers; focus/reconnect will refresh long-lived polls.
+    if (wait < 0 || wait > 2_147_000_000) return;
+    const timer = window.setTimeout(() => void refetch(), wait + 100);
+    return () => window.clearTimeout(timer);
+  }, [query.data?.closesAt, query.data?.closedAt, refetch]);
 
   if (!ref) return null;
 
@@ -194,6 +205,8 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
         </button>
       ) : null}
 
+      {poll?.anonymous && <span className="text-[11px] text-mist"><PersianText text="Anonymous to other members" /></span>}
+      {poll?.closesAt && !closed && <span className="text-[11px] text-mist"><PersianText text="Closes" /> {new Date(poll.closesAt).toLocaleString()}</span>}
       <div className="flex items-center gap-2 text-[11px] leading-none">
         <span className={mine ? "text-out-meta" : "text-mist/80"} data-poll-voters="">
           {!ready && query.isLoading ? (

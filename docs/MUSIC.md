@@ -99,6 +99,17 @@ setting.
   remove them, rename, delete.
 - **Manage sheet** (`AdminMusicSheet.tsx`, admins) — the add-song form
   (required metadata enforced client- AND server-side) and the delete list.
+  **Metadata is auto-detected**: picking an audio file reads its own tags
+  (`lib/music/audio-tags.ts` — ID3v2.2/2.3/2.4 + ID3v1, MP4 `ilst`, FLAC
+  Vorbis comments, OGG/Opus comment headers) and fills name, artist, album,
+  genre, year, BPM and key; the **embedded cover art is extracted and uploaded
+  as the song's artwork** too. Detected fields are badged "from file" and the
+  form only asks for what the file does not answer (filename heuristics and
+  remembered metadata fill the same gaps). **Bulk add** works the same way per
+  track: each file's embedded cover is used when there is no shared cover, and
+  the shared artist/album fields only need typing when no file knows them.
+  `npm run verify:audio-tags` parses synthetic tagged files byte-by-byte to
+  prove every container above is read correctly.
 - **New playlist dialog** — "Build with AI" from a mood prompt (with
   suggestion chips) or "Start empty".
 

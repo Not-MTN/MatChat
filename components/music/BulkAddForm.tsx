@@ -4,6 +4,7 @@ import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useCallback, useRef, useState } from "react";
 import { useCreateSongsBatch } from "@/lib/music/client";
 import { uploadFile, probeFile, compressImage, formatBytes, formatDuration, type UploadMeta } from "@/components/chat/uploads";
+import { coverTagToFile, readAudioTags, type AudioTags } from "@/lib/music/audio-tags";
 import { toast } from "sonner";
 import { AudioPreviewPlayer } from "./StagedPreview";
 
@@ -33,11 +34,24 @@ type BulkItem = {
   file: File;
   title: string;
   artist: string;
+  /** Album found in this file's tags — falls back to the shared album field. */
+  album?: string;
+  /** Embedded cover art from this file's tags — falls back to the shared cover. */
+  coverFile?: File;
+  titleFromTags?: boolean;
+  artistFromTags?: boolean;
+  /** The uploader typed over the detected/filename value — tags must not clobber it. */
+  titleEdited?: boolean;
+  artistEdited?: boolean;
+  /** Tag detection for this file has finished (or failed) — the row may warn. */
+  tagsRead?: boolean;
   status: "idle" | "uploading" | "uploaded" | "creating" | "done" | "error" | "uncertain";
   progress: number | null;
   key?: string;
   url?: string;
   mime?: string;
+  coverKey?: string;
+  coverUrl?: string;
   durationMs?: number | null;
   error?: string;
   playing?: boolean;
@@ -46,14 +60,21 @@ type BulkItem = {
 export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
   const localizedUi = useUiText();
   const translateStaticLabel = usePersianText();
-  // Remembered metadata seeds the empty fields. The form only mounts when the
-  // sheet's bulk tab is open — never during SSR — so reading localStorage in
-  // the initializers cannot cause a hydration mismatch.
+  // Remembered metadata seeds the empty fields — but tags found inside the
+  // dropped files win over the seed, and only user-typed values win over tags.
+  // The form only mounts when the sheet's bulk tab is open — never during SSR —
+  // so reading localStorage in the initializers cannot cause a hydration mismatch.
   const [remembered] = useState(loadLastMeta);
-  const [artist, setArtist] = useState(remembered.artist);
-  const [album, setAlbum] = useState(remembered.album);
-  const [genre, setGenre] = useState(remembered.genre);
-  const [year, setYear] = useState(remembered.year);
+  const [shared, setShared] = useState({ artist: remembered.artist, album: remembered.album, genre: remembered.genre, year: remembered.year });
+  const sharedTouched = useRef(new Set<keyof LastMeta>());
+  const sharedDetected = useRef(new Set<keyof LastMeta>());
+  const [sharedDetectedView, setSharedDetectedView] = useState<Set<keyof LastMeta>>(new Set());
+  const setSharedField = useCallback((key: keyof LastMeta, value: string) => {
+    sharedTouched.current.add(key);
+    sharedDetected.current.delete(key);
+    setSharedDetectedView(new Set(sharedDetected.current));
+    setShared((s) => ({ ...s, [key]: value }));
+  }, []);
   const [cover, setCover] = useState<Staged>(null);
   const [coverProg, setCoverProg] = useState<number | null>(null);
   const [items, setItems] = useState<BulkItem[]>([]);
@@ -78,6 +99,42 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
       probeFile(it.file).catch(() => null).then((p) => {
         if (p?.duration) setItems((prev) => prev.map((x) => (x.id === it.id ? { ...x, durationMs: Math.round(p.duration!) } : x)));
       });
+      // What the file itself says beats the filename guess — and the first
+      // file's tags can answer the shared album/genre/year fields too, so
+      // those only need typing when no file knows them.
+      void readAudioTags(it.file).catch(() => ({} as AudioTags)).then((tags) => {
+        setItems((prev) => prev.map((x) => {
+          if (x.id !== it.id) return x;
+          return {
+            ...x,
+            title: tags.title && !x.titleEdited ? tags.title : x.title,
+            titleFromTags: tags.title && !x.titleEdited ? true : x.titleFromTags,
+            artist: tags.artist && !x.artistEdited ? tags.artist : x.artist,
+            artistFromTags: tags.artist && !x.artistEdited ? true : x.artistFromTags,
+            album: tags.album ?? x.album,
+            coverFile: tags.cover ? coverTagToFile(tags.cover) : x.coverFile,
+            tagsRead: true,
+          };
+        }));
+        const take = (key: keyof LastMeta, value: string | undefined) => {
+          if (!value || sharedTouched.current.has(key) || sharedDetected.current.has(key)) return;
+          sharedDetected.current.add(key);
+          return value;
+        };
+        const sArtist = take("artist", tags.artist);
+        const sAlbum = take("album", tags.album);
+        const sGenre = take("genre", tags.genre);
+        const sYear = take("year", tags.year);
+        if (sArtist || sAlbum || sGenre || sYear) {
+          setShared((prev) => ({
+            artist: sArtist ?? prev.artist,
+            album: sAlbum ?? prev.album,
+            genre: sGenre ?? prev.genre,
+            year: sYear ?? prev.year,
+          }));
+          setSharedDetectedView(new Set(sharedDetected.current));
+        }
+      });
     });
   }, []);
 
@@ -101,12 +158,20 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
 
   const removeItem = (id: string) => setItems((prev) => prev.filter((x) => x.id !== id));
   const updateItem = (id: string, patch: Partial<BulkItem>) => setItems((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
-  const canUpload = cover && items.some((item) => item.status !== "done" && item.status !== "uncertain") && artist.trim() && album.trim() && !busy;
+  // The uploader only has to answer for gaps: a track without an artist takes
+  // the shared one, a track without an album takes the shared one, and a track
+  // without embedded art needs the shared cover. If the files' tags answer
+  // everything, the shared fields never need typing.
+  const pending = items.filter((item) => item.status !== "done" && item.status !== "uncertain");
+  const canUpload = pending.length > 0 && !busy
+    && pending.every((i) => i.artist.trim() || shared.artist.trim())
+    && pending.every((i) => (i.album ?? "").trim() || shared.album.trim())
+    && pending.every((i) => cover || i.coverFile);
 
   const runUpload = async () => {
-    if (!cover || !canUpload) return;
+    if (!canUpload) return;
     setBusy(true);
-    const uploadedMap = new Map<string, { key: string; url: string; mime: string }>();
+    const uploadedMap = new Map<string, { key: string; url: string; mime: string; cover?: { key: string; url: string } }>();
     const failedMap = new Map<string, string>();
     try {
       // Even faster: concurrency 6 instead of 3
@@ -117,9 +182,18 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
         const chunk = toUpload.slice(i, i + CONC);
         await Promise.all(chunk.map(async (it) => {
           try {
-            const meta = await uploadFile(it.file, { kind: "audio", store: "songs", onProgress: (f) => updateItem(it.id, { progress: f }) });
-            uploadedMap.set(it.id, { key: meta.key, url: meta.url, mime: meta.mimeType });
-            updateItem(it.id, { status: "uploaded", progress: 1, key: meta.key, url: meta.url, mime: meta.mimeType });
+            // A track's own embedded cover rides with it — unless the uploader
+            // picked one shared cover, which then stands in for the whole batch.
+            const artPromise = (!cover && it.coverFile)
+              ? compressImage(it.coverFile, { maxEdge: 1024, quality: 0.85 }).catch(() => it.coverFile!)
+                .then((c) => uploadFile(c.size > 0 && c.size < it.coverFile!.size ? c : it.coverFile!, { kind: "photo", store: "songs" }))
+              : Promise.resolve(null);
+            const [meta, art] = await Promise.all([
+              uploadFile(it.file, { kind: "audio", store: "songs", onProgress: (f) => updateItem(it.id, { progress: f }) }),
+              artPromise,
+            ]);
+            uploadedMap.set(it.id, { key: meta.key, url: meta.url, mime: meta.mimeType, cover: art ? { key: art.key, url: art.url } : undefined });
+            updateItem(it.id, { status: "uploaded", progress: 1, key: meta.key, url: meta.url, mime: meta.mimeType, coverKey: art?.key, coverUrl: art?.url });
           } catch (e) {
             const msg = (e as Error).message;
             failedMap.set(it.id, msg);
@@ -131,7 +205,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
       for (const it of items) {
         if (uploadedMap.has(it.id)) {
           const u = uploadedMap.get(it.id)!;
-          ready.push({ ...it, key: u.key, url: u.url, mime: u.mime, status: "uploaded", progress: 1 });
+          ready.push({ ...it, key: u.key, url: u.url, mime: u.mime, coverKey: u.cover?.key, coverUrl: u.cover?.url, status: "uploaded", progress: 1 });
         } else if (it.key && !failedMap.has(it.id) && (it.status === "uploaded" || it.status === "idle" || it.status === "error")) {
           ready.push(it);
         }
@@ -139,23 +213,27 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
       for (const it of toUpload) {
         if (uploadedMap.has(it.id) && !ready.find((r) => r.id === it.id)) {
           const u = uploadedMap.get(it.id)!;
-          ready.push({ ...it, key: u.key, url: u.url, mime: u.mime, status: "uploaded", progress: 1, title: it.title, artist: it.artist, durationMs: it.durationMs });
+          ready.push({ ...it, key: u.key, url: u.url, mime: u.mime, coverKey: u.cover?.key, coverUrl: u.cover?.url, status: "uploaded", progress: 1, title: it.title, artist: it.artist, durationMs: it.durationMs });
         }
       }
       if (ready.length === 0) { toast.error("No files uploaded"); return; }
 
-      const payload = ready.map((it) => ({
-        title: it.title.trim() || titleFromFilename(it.file.name) || "Untitled",
-        artist: (it.artist.trim() || artist.trim()) || "Unknown",
-        album: album.trim(),
-        ...(genre.trim() ? { genre: genre.trim() } : {}),
-        ...(year.trim() && /^\d{4}$/.test(year.trim()) ? { year: Number(year.trim()) } : {}),
-        audioUrl: `/api/music/files/${it.key!.split("/").map(encodeURIComponent).join("/")}`,
-        audioKey: it.key!,
-        artworkUrl: `/api/music/files/${cover.key.split("/").map(encodeURIComponent).join("/")}`,
-        artworkKey: cover.key,
-        ...(it.durationMs ? { durationMs: it.durationMs } : {}),
-      }));
+      const payload = ready.map((it) => {
+        // Per-file values win; the shared fields fill only what the file didn't say.
+        const artKey = !cover && it.coverKey ? it.coverKey : cover!.key;
+        return {
+          title: it.title.trim() || titleFromFilename(it.file.name) || "Untitled",
+          artist: (it.artist.trim() || shared.artist.trim()) || "Unknown",
+          album: (it.album ?? "").trim() || shared.album.trim(),
+          ...(shared.genre.trim() ? { genre: shared.genre.trim() } : {}),
+          ...(shared.year.trim() && /^\d{4}$/.test(shared.year.trim()) ? { year: Number(shared.year.trim()) } : {}),
+          audioUrl: `/api/music/files/${it.key!.split("/").map(encodeURIComponent).join("/")}`,
+          audioKey: it.key!,
+          artworkUrl: `/api/music/files/${artKey.split("/").map(encodeURIComponent).join("/")}`,
+          artworkKey: artKey,
+          ...(it.durationMs ? { durationMs: it.durationMs } : {}),
+        };
+      });
 
       setItems((prev) => prev.map((x) => (ready.find((r) => r.id === x.id) ? { ...x, status: "creating" as const } : x)));
 
@@ -173,7 +251,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
           }));
           if (okCount > 0) toast.success(`Added ${okCount} songs${errCount ? `, ${errCount} failed` : ""}`);
           if (errCount === 0) {
-            saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
+            saveLastMeta({ artist: shared.artist.trim(), album: shared.album.trim(), genre: shared.genre.trim(), year: shared.year.trim() });
             setTimeout(() => { setItems((prev) => prev.filter((x) => x.status !== "done")); onAdded(); }, 800);
           }
         } catch {
@@ -206,7 +284,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
         }
         if (totalOk) toast.success(`Added ${totalOk} songs. Check any failed or unknown items below.`);
         else toast.error("No songs were confirmed added. Check the items below.");
-        saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
+        saveLastMeta({ artist: shared.artist.trim(), album: shared.album.trim(), genre: shared.genre.trim(), year: shared.year.trim() });
       }
     } finally { setBusy(false); }
   };
@@ -222,26 +300,36 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
 
   const field = "mc-input w-full";
   const label = "mb-1 block text-[12px] font-semibold text-mist";
+  const sharedBadge = (key: keyof LastMeta) =>
+    sharedDetectedView.has(key) ? (
+      <span className="ms-1 rounded-full bg-accent/10 px-1.5 py-0.5 align-middle text-[9px] font-semibold text-accent"><PersianText text="from file" /></span>
+    ) : null;
+  const itemBadge = (
+    <span className="shrink-0 rounded-full bg-accent/10 px-1.5 py-0.5 text-[9px] font-semibold text-accent"><PersianText text="from file" /></span>
+  );
+  const artGaps = pending.filter((i) => !cover && !i.coverFile && i.tagsRead).length;
 
   return (
     <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
-      <p className="text-[11px] text-fog"><PersianText text={"Bulk add: use one cover for several tracks. Preview each file before adding it."} /></p>
+      <p className="text-[11px] text-fog"><PersianText text="Bulk add: each file's own tags fill title, artist, album and cover. The shared fields only need typing when no file knows them." /></p>
       <div className="grid grid-cols-2 gap-2.5">
-        <div><label className={label}><PersianText text={"Artist * (shared)"} /></label><input className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder={translateStaticLabel("Artist for all")} maxLength={200} /></div>
-        <div><label className={label}><PersianText text={"Album * (shared)"} /></label><input className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder={translateStaticLabel("Album for all")} maxLength={200} /></div>
-        <div><label className={label}><PersianText text={"Genre (optional)"} /></label><input className={field} value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="pop…" maxLength={60} /></div>
-        <div><label className={label}><PersianText text={"Year (optional)"} /></label><input className={field} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2024" maxLength={4} inputMode="numeric" /></div>
+        <div><label className={label}><PersianText text={"Artist * (shared)"} /> {sharedBadge("artist")}</label><input className={field} value={shared.artist} onChange={(e) => setSharedField("artist", e.target.value)} placeholder={translateStaticLabel("Artist for all")} maxLength={200} /></div>
+        <div><label className={label}><PersianText text={"Album * (shared)"} /> {sharedBadge("album")}</label><input className={field} value={shared.album} onChange={(e) => setSharedField("album", e.target.value)} placeholder={translateStaticLabel("Album for all")} maxLength={200} /></div>
+        <div><label className={label}><PersianText text={"Genre (optional)"} /> {sharedBadge("genre")}</label><input className={field} value={shared.genre} onChange={(e) => setSharedField("genre", e.target.value)} placeholder="pop…" maxLength={60} /></div>
+        <div><label className={label}><PersianText text={"Year (optional)"} /> {sharedBadge("year")}</label><input className={field} value={shared.year} onChange={(e) => setSharedField("year", e.target.value)} placeholder="2024" maxLength={4} inputMode="numeric" /></div>
       </div>
       <div className="flex gap-2.5">
         <button type="button" onClick={() => coverInput.current?.click()} className={`flex flex-1 min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-3 text-center ${cover ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
           {cover ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={cover.url} alt="" className="h-14 w-14 rounded-lg object-cover" loading="lazy" decoding="async" />
-          ) : <><span className="text-lg">🖼️</span><span className="text-[12px] font-semibold"><PersianText text={"Shared cover *"} /></span><span className="text-[10px] text-fog"><PersianText text={"Auto-compressed"} /></span></>}
+          ) : <><span className="text-lg">🖼️</span><span className="text-[12px] font-semibold"><PersianText text={"Shared cover"} /></span><span className="text-[10px] text-fog">{artGaps > 0 ? <PersianText text="Pick one — some files have no cover of their own" /> : <PersianText text="Only if the files carry no cover" />}</span></>}
           {coverProg != null && <span className="text-[10px] text-accent">{Math.round(coverProg * 100)}%</span>}
         </button>
         <button type="button" onClick={() => bulkInput.current?.click()} className="flex flex-1 min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line p-3 text-center hover:bg-hover">
-          <span className="text-lg">🎵</span><span className="text-[12px] font-semibold">{items.length ? `${items.length} tracks` : localizedUi("Add audio files *")}</span><span className="text-[10px] text-fog"><PersianText text={"Select many, or drop folder"} /></span>
+          <span className="text-lg">🎵</span>
+          <span className="text-[12px] font-semibold">{items.length ? `${items.length} tracks` : localizedUi("Add audio files *")}</span>
+          <span className="text-[10px] text-fog"><PersianText text={"Select many, or drop folder"} /></span>
         </button>
       </div>
       <input ref={coverInput} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickCover(f); }} />
@@ -252,13 +340,21 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
             <div key={it.id} className={`px-2.5 py-2 ${idx > 0 ? "border-t border-line/60" : ""}`}>
               <div className="flex items-center gap-2">
                 <div className="min-w-0 flex-1">
-                  <input aria-label={`Title for ${it.file.name}`} disabled={busy} className="w-full bg-transparent text-[12px] font-medium text-ink outline-none" value={it.title} onChange={(e) => updateItem(it.id, { title: e.target.value })} placeholder={translateStaticLabel("Title")} />
+                  <div className="flex items-center gap-1">
+                    <input aria-label={`Title for ${it.file.name}`} disabled={busy} className="w-full bg-transparent text-[12px] font-medium text-ink outline-none" value={it.title} onChange={(e) => updateItem(it.id, { title: e.target.value, titleEdited: true, titleFromTags: false })} placeholder={translateStaticLabel("Title")} />
+                    {it.titleFromTags && it.title ? itemBadge : null}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <input aria-label={`Artist for ${it.file.name}`} disabled={busy} className="w-full bg-transparent text-[11px] text-mist outline-none" value={it.artist} onChange={(e) => updateItem(it.id, { artist: e.target.value, artistEdited: true, artistFromTags: false })} placeholder={translateStaticLabel("Artist — not found, type it")} />
+                    {it.artistFromTags && it.artist ? itemBadge : null}
+                  </div>
                   <div className="flex gap-1 text-[10px] text-mist"><span className="truncate">{it.file.name} · {formatBytes(it.file.size)}</span>{it.durationMs ? <span>· {formatDuration(it.durationMs)}</span> : null}</div>
                   {it.status === "uploading" && it.progress != null && <div className="mt-1 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full bg-accent" style={{ width: `${Math.round(it.progress * 100)}%` }} /></div>}
                   {(it.status === "error" || it.status === "uncertain") && <p role="alert" className="text-[10px] text-danger">{it.error}</p>}
                   {it.status === "done" && <p className="text-[10px] text-accent"><PersianText text={"✓ Added"} /></p>}
                   {it.status === "creating" && <p className="text-[10px] text-mist"><PersianText text={"Creating…"} /></p>}
                   {it.status === "uploaded" && <p className="text-[10px] text-accent"><PersianText text={"✓ Uploaded — ready to preview & add"} /></p>}
+                  {it.tagsRead && !cover && !it.coverFile ? <p className="text-[10px] text-mist"><PersianText text="No cover in this file — pick a shared cover" /></p> : null}
                 </div>
                 <div className="flex items-center gap-1">
                   <button
@@ -284,7 +380,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
         </div>
       )}
       <button type="button" disabled={!canUpload} onClick={() => void runUpload()} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md disabled:opacity-50">
-        {busy ? localizedUi("Uploading…") : `Upload ${items.filter((item) => item.status !== "done" && item.status !== "uncertain").length} songs`}
+        {busy ? localizedUi("Uploading…") : `Upload ${pending.length} songs`}
       </button>
       <p className="text-center text-[11px] text-fog">Preview tracks before adding. Unknown results need a catalog check before retrying.</p>
     </div>

@@ -128,8 +128,9 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   auditable grant trail, an owner-only panel, an env-var bootstrap for the first
   owner, and a public **official tick** worn by the owner alone
   ([`docs/ADMIN_ROLES.md`](docs/ADMIN_ROLES.md))
-- **Music**: an **admin-curated catalog** — platform admins upload songs with
-  required name/artist/album/cover metadata, build playlists, and the **AI**
+- **Music**: an **admin-curated catalog** — platform admins upload songs whose
+  name/artist/album/cover are auto-detected from the file's own tags (typed in
+  only when the file can't answer), build playlists, and the **AI**
   (any OpenAI-compatible key, or a labelled offline fallback) generates mood
   playlists and a personalised "Made for you" shelf. Home / Search / Library
   tabs, a global player with queue, and **Liked Songs** + history that follow

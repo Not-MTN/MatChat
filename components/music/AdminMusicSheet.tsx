@@ -19,6 +19,7 @@ import {
   type UploadMeta,
 } from "@/components/chat/uploads";
 import { toast } from "sonner";
+import { coverTagToFile, readAudioTags, type TagTextField } from "@/lib/music/audio-tags";
 import { Artwork } from "./MiniPlayerBar";
 import { BulkAddForm } from "./BulkAddForm";
 import { AudioPreviewPlayer } from "./StagedPreview";
@@ -26,6 +27,11 @@ import { AudioPreviewPlayer } from "./StagedPreview";
 /**
  * Admin tooling for the music catalog: add songs (file + required metadata)
  * and remove them.
+ *
+ * The add form auto-detects everything it can from the audio file itself —
+ * title/artist/album/genre/year/BPM/key and embedded cover art are read from
+ * the file's tags (lib/music/audio-tags.ts) and only fields the file does not
+ * answer are left for the uploader to type.
  *
  * v2 performance:
  * - Audio + cover upload in PARALLEL, probe in parallel too (no sequential waits)
@@ -129,20 +135,39 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const localizedUi = useUiText();
   const translateStaticLabel = usePersianText();
   // Remembered metadata (artist/album/genre/year from the previous upload)
-  // seeds the empty fields. This form only mounts once the sheet is open —
-  // never during SSR — so reading localStorage in the initializers cannot
-  // cause a hydration mismatch, and there is no effect to cascade renders.
+  // seeds the empty fields — but tags found inside the picked audio file
+  // always win over the guess below, and only user-typed values win over tags.
+  // This form only mounts once the sheet is open — never during SSR — so
+  // reading localStorage in the initializer cannot cause a hydration mismatch.
   const [remembered] = useState(loadLastMeta);
-  const [title, setTitle] = useState("");
-  const [artist, setArtist] = useState(remembered.artist);
-  const [album, setAlbum] = useState(remembered.album);
-  const [genre, setGenre] = useState(remembered.genre);
-  const [year, setYear] = useState(remembered.year);
-  const [bpm, setBpm] = useState("");
-  const [musicalKey, setMusicalKey] = useState("");
-  const [mood, setMood] = useState("");
-  const [chorusSec, setChorusSec] = useState("");
-  const [canvasVideoUrl, setCanvasVideoUrl] = useState("");
+  const [meta, setMeta] = useState({
+    title: "", artist: remembered.artist, album: remembered.album,
+    genre: remembered.genre, year: remembered.year,
+    bpm: "", musicalKey: "", mood: "", chorusSec: "", canvasVideoUrl: "",
+  });
+  // Which fields the audio file's own tags supplied (for the "from file" badges)
+  const [tagProvided, setTagProvided] = useState<Set<TagTextField>>(new Set());
+  const [detectionDone, setDetectionDone] = useState(false);
+  const [coverFromTag, setCoverFromTag] = useState(false);
+  const artSource = useRef<"none" | "picked" | "auto">("none");
+  // Fields the uploader typed into — tag auto-fill never overwrites these.
+  // (A ref, because async detection must see the latest truth; the render-time
+  // badge is driven by `tagProvided` state instead.)
+  const touched = useRef(new Set<TagTextField>());
+  const setField = useCallback(<K extends keyof typeof meta>(key: K, value: string) => {
+    if (key !== "mood" && key !== "chorusSec" && key !== "canvasVideoUrl") {
+      touched.current.add(key as TagTextField);
+      // a typed-over value is no longer "from file" — drop its badge
+      setTagProvided((prev) => {
+        const typed = key as TagTextField;
+        if (!prev.has(typed)) return prev;
+        const next = new Set(prev);
+        next.delete(typed);
+        return next;
+      });
+    }
+    setMeta((m) => ({ ...m, [key]: value }));
+  }, []);
   const [audio, setAudio] = useState<Staged>(null);
   const [localAudioFile, setLocalAudioFile] = useState<File | null>(null);
   const [art, setArt] = useState<Staged>(null);
@@ -158,46 +183,13 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const artSeq = useRef(0);
   const createSong = useCreateSong();
 
-  const doProbeAndAutoFill = useCallback((file: File) => {
-    if (!title.trim()) {
-      const parsed = titleFromFilename(file.name);
-      if (parsed) setTitle(parsed);
-    }
-    if (!artist.trim()) {
-      const p = tryParseArtistTitle(file.name);
-      if (p.artist) setArtist(p.artist);
-      if (p.title && !title.trim()) setTitle(p.title);
-    }
-    const seq = ++audioSeq.current;
-    // probe in parallel, don't block upload
-    probeFile(file).catch(() => null).then((probed) => {
-      if (seq === audioSeq.current && probed?.duration) setDurationMs(Math.round(probed.duration));
-    });
-  }, [title, artist]);
-
-  const pickAudio = useCallback(async (file: File | null) => {
+  const pickArt = useCallback(async (file: File | null, source: "picked" | "auto" = "picked") => {
     if (!file) return;
-    // Instant preview: show local file immediately, even before upload
-    setLocalAudioFile(file);
-    doProbeAndAutoFill(file);
-    setAudioProg(0);
-    const seq = audioSeq.current;
-    try {
-      // store: "songs" — new catalog audio lands in the second Blob store;
-      // the server verifies this account may do that before minting a key.
-      const meta = await uploadFile(file, { kind: "audio", store: "songs", onProgress: (f) => { if (seq === audioSeq.current) setAudioProg(f); } });
-      if (seq !== audioSeq.current) return;
-      setAudio({ file, key: meta.key, url: meta.url, mime: meta.mimeType, meta });
-      setAudioProg(null);
-    } catch (err) {
-      if (seq !== audioSeq.current) return;
-      setAudioProg(null);
-      toast.error((err as Error)?.message || "Audio upload failed");
-    }
-  }, [doProbeAndAutoFill]);
-
-  const pickArt = useCallback(async (file: File | null) => {
-    if (!file) return;
+    // A cover the uploader picked always wins over one lifted from the audio.
+    if (source === "picked") artSource.current = "picked";
+    else if (artSource.current === "picked") return;
+    else artSource.current = "auto";
+    setCoverFromTag(source === "auto");
     setArtProg(0);
     const seq = ++artSeq.current;
     try {
@@ -207,9 +199,9 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       const compressed = await compressPromise;
       if (compressed.size < file.size && compressed.size > 0) toUpload = compressed;
       // Cover art travels with the song to the songs store.
-      const meta = await uploadFile(toUpload, { kind: "photo", store: "songs", onProgress: (f) => { if (seq === artSeq.current) setArtProg(f); } });
+      const up = await uploadFile(toUpload, { kind: "photo", store: "songs", onProgress: (f) => { if (seq === artSeq.current) setArtProg(f); } });
       if (seq !== artSeq.current) return;
-      setArt({ file: toUpload, key: meta.key, url: meta.url, mime: meta.mimeType, meta });
+      setArt({ file: toUpload, key: up.key, url: up.url, mime: up.mimeType, meta: up });
       setArtProg(null);
     } catch (err) {
       if (seq !== artSeq.current) return;
@@ -217,6 +209,72 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       toast.error((err as Error)?.message || "Cover upload failed");
     }
   }, []);
+
+  /** Tags first (what the file really says), filename guesses second — every
+   * value lands only in fields the uploader has not typed into, so the form
+   * only "asks" for what the file does not already know. */
+  const autoDetect = useCallback(async (file: File, seq: number) => {
+    const tags = await readAudioTags(file).catch(() => ({} as Awaited<ReturnType<typeof readAudioTags>>));
+    if (seq !== audioSeq.current) return;
+    const provided = new Set<TagTextField>();
+    const take = (key: TagTextField, value: string | number | undefined): string | undefined => {
+      if (value == null || value === "" || touched.current.has(key)) return undefined;
+      provided.add(key);
+      return String(value);
+    };
+    const tagTitle = take("title", tags.title);
+    const tagArtist = take("artist", tags.artist);
+    const tagAlbum = take("album", tags.album);
+    const tagGenre = take("genre", tags.genre);
+    const tagYear = take("year", tags.year);
+    const tagBpm = take("bpm", tags.bpm);
+    const tagKey = take("musicalKey", tags.musicalKey);
+    const nameGuess = tryParseArtistTitle(file.name);
+    setMeta((prev) => {
+      const next = { ...prev };
+      if (tagTitle) next.title = tagTitle;
+      if (tagArtist) next.artist = tagArtist;
+      if (tagAlbum) next.album = tagAlbum;
+      if (tagGenre) next.genre = tagGenre;
+      if (tagYear) next.year = tagYear;
+      if (tagBpm) next.bpm = tagBpm;
+      if (tagKey) next.musicalKey = tagKey;
+      // filename heuristics only fill what the tags did not know
+      if (!touched.current.has("title") && !next.title) {
+        next.title = nameGuess.title || titleFromFilename(file.name);
+      }
+      if (!touched.current.has("artist") && !next.artist && nameGuess.artist) next.artist = nameGuess.artist;
+      return next;
+    });
+    setTagProvided(provided);
+    setDetectionDone(true);
+    probeFile(file).catch(() => null).then((probed) => {
+      if (seq === audioSeq.current && probed?.duration) setDurationMs(Math.round(probed.duration));
+    });
+    // Cover art rides inside the file too — stage it exactly like a picked cover.
+    if (tags.cover && artSource.current !== "picked") void pickArt(coverTagToFile(tags.cover), "auto");
+  }, [pickArt]);
+
+  const pickAudio = useCallback(async (file: File | null) => {
+    if (!file) return;
+    // Instant preview: show local file immediately, even before upload
+    setLocalAudioFile(file);
+    const seq = ++audioSeq.current;
+    void autoDetect(file, seq);
+    setAudioProg(0);
+    try {
+      // store: "songs" — new catalog audio lands in the second Blob store;
+      // the server verifies this account may do that before minting a key.
+      const up = await uploadFile(file, { kind: "audio", store: "songs", onProgress: (f) => { if (seq === audioSeq.current) setAudioProg(f); } });
+      if (seq !== audioSeq.current) return;
+      setAudio({ file, key: up.key, url: up.url, mime: up.mimeType, meta: up });
+      setAudioProg(null);
+    } catch (err) {
+      if (seq !== audioSeq.current) return;
+      setAudioProg(null);
+      toast.error((err as Error)?.message || "Audio upload failed");
+    }
+  }, [autoDetect]);
 
   const pickBoth = useCallback(async (audioFile: File | null, artFile: File | null) => {
     // Even faster: start both uploads in parallel immediately
@@ -226,38 +284,43 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
     await Promise.all(tasks);
   }, [pickAudio, pickArt]);
 
-  const canSubmit = title.trim() && artist.trim() && album.trim() && !!audio && !!art && !busy && audioProg == null && artProg == null;
+  const canSubmit = meta.title.trim() && meta.artist.trim() && meta.album.trim() && !!audio && !!art && !busy && audioProg == null && artProg == null;
 
   const submit = async () => {
     if (!canSubmit || !audio || !art) return;
     setBusy(true);
     try {
       await createSong.mutateAsync({
-        title: title.trim(), artist: artist.trim(), album: album.trim(),
-        ...(genre.trim() ? { genre: genre.trim() } : {}),
-        ...(year.trim() && /^\d{4}$/.test(year.trim()) ? { year: Number(year.trim()) } : {}),
+        title: meta.title.trim(), artist: meta.artist.trim(), album: meta.album.trim(),
+        ...(meta.genre.trim() ? { genre: meta.genre.trim() } : {}),
+        ...(meta.year.trim() && /^\d{4}$/.test(meta.year.trim()) ? { year: Number(meta.year.trim()) } : {}),
         audioUrl: `/api/music/files/${audio.key.split("/").map(encodeURIComponent).join("/")}`,
         audioKey: audio.key,
         artworkUrl: `/api/music/files/${art.key.split("/").map(encodeURIComponent).join("/")}`,
         artworkKey: art.key,
         ...(durationMs ? { durationMs } : {}),
-        ...(bpm.trim() && Number(bpm) >= 40 ? { bpm: Math.round(Number(bpm)) } : {}),
-        ...(musicalKey.trim() ? { musicalKey: musicalKey.trim() } : {}),
-        ...(mood.trim() ? { mood: mood.trim() } : {}),
-        ...(chorusSec.trim() && Number(chorusSec) >= 0 ? { chorusStartMs: Math.round(Number(chorusSec) * 1000) } : {}),
-        ...(canvasVideoUrl.trim() ? { canvasVideoUrl: canvasVideoUrl.trim() } : {}),
+        ...(meta.bpm.trim() && Number(meta.bpm) >= 40 ? { bpm: Math.round(Number(meta.bpm)) } : {}),
+        ...(meta.musicalKey.trim() ? { musicalKey: meta.musicalKey.trim() } : {}),
+        ...(meta.mood.trim() ? { mood: meta.mood.trim() } : {}),
+        ...(meta.chorusSec.trim() && Number(meta.chorusSec) >= 0 ? { chorusStartMs: Math.round(Number(meta.chorusSec) * 1000) } : {}),
+        ...(meta.canvasVideoUrl.trim() ? { canvasUrl: meta.canvasVideoUrl.trim() } : {}),
       });
-      toast.success(`“${title.trim()}” added`);
-      saveLastMeta({ artist: artist.trim(), album: album.trim(), genre: genre.trim(), year: year.trim() });
-      setTitle(""); setAudio(null); setLocalAudioFile(null); setDurationMs(null); audioSeq.current++; setAudioProg(null);
+      toast.success(`“${meta.title.trim()}” added`);
+      saveLastMeta({ artist: meta.artist.trim(), album: meta.album.trim(), genre: meta.genre.trim(), year: meta.year.trim() });
+      setMeta((m) => ({ ...m, title: "" }));
+      setAudio(null); setLocalAudioFile(null); setDurationMs(null); audioSeq.current++; setAudioProg(null);
       onAdded();
     } catch (err) {
       toast.error((err as Error)?.message || "Couldn't add the song");
     } finally { setBusy(false); }
   };
 
-  const clearAudio = () => { audioSeq.current++; setAudio(null); setLocalAudioFile(null); setAudioProg(null); setDurationMs(null); };
-  const clearArt = () => { artSeq.current++; setArt(null); setArtProg(null); };
+  const clearAudio = () => {
+    audioSeq.current++; setAudio(null); setLocalAudioFile(null); setAudioProg(null); setDurationMs(null);
+    // Values detected or typed stay — only the file is gone.
+    setDetectionDone(false); setTagProvided(new Set());
+  };
+  const clearArt = () => { artSeq.current++; setArt(null); setArtProg(null); setCoverFromTag(false); artSource.current = "none"; };
 
   const onDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault(); setIsDragging(false);
@@ -271,6 +334,23 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
 
   const field = "mc-input w-full";
   const label = "mb-1 block text-[12px] font-semibold text-mist";
+  // "from file" badge / "not found in file" hint — the form only asks for what
+  // the audio file's own tags could not answer.
+  const badge = (key: TagTextField) =>
+    tagProvided.has(key) && meta[key].trim() ? (
+      <span className="ms-1 rounded-full bg-accent/10 px-1.5 py-0.5 align-middle text-[9px] font-semibold text-accent"><PersianText text="from file" /></span>
+    ) : null;
+  const requiredNote = (key: TagTextField, legacy: string) =>
+    meta[key].trim() ? badge(key) : detectionDone ? (
+      <span className="font-normal"><PersianText text="(not found in file)" /></span>
+    ) : (
+      <span className="font-normal"><PersianText text={legacy} /></span>
+    );
+  const missing: string[] = [];
+  if (!meta.title.trim()) missing.push("Song name");
+  if (!meta.artist.trim()) missing.push("Artist");
+  if (!meta.album.trim()) missing.push("Album");
+  if (!art && artProg == null) missing.push("Cover art");
 
   return (
     <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} data-add-song-form="" onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
@@ -291,18 +371,29 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
           {art ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={art.url} alt="" className="h-16 w-16 rounded-lg object-cover" loading="lazy" decoding="async" />
-          ) : <><span className="text-lg" aria-hidden="true">🖼️</span><span className="text-[12px] font-semibold text-ink"><PersianText text={"Cover art *"} /></span><span className="text-[10px] text-fog"><PersianText text={"JPG / PNG (auto-compressed)"} /></span></>}
+          ) : <><span className="text-lg" aria-hidden="true">🖼️</span><span className="text-[12px] font-semibold text-ink"><PersianText text={"Cover art *"} /></span><span className="text-[10px] text-fog">{detectionDone ? <PersianText text="Not found in file — pick one" /> : <PersianText text={"JPG / PNG (auto-compressed)"} />}</span></>}
+          {art && coverFromTag ? <span className="rounded-full bg-accent/10 px-1.5 py-0.5 text-[9px] font-semibold text-accent"><PersianText text="from file" /></span> : null}
           {art && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearArt(); }} className="absolute end-1 top-1 rounded-full bg-panel/90 px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
       </div>
       <input ref={audioInput} type="file" accept="audio/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickAudio(f); }} />
       <input ref={artInput} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickArt(f); }} />
-      <p className="text-[10px] text-fog text-center -mt-1"><PersianText text={"Drop audio + cover here — uploads in parallel, instant preview"} /></p>
+      <p className="text-[10px] text-fog text-center -mt-1"><PersianText text={"Drop audio here — name, artist, album and cover come from its tags when present"} /></p>
+      {detectionDone ? (
+        missing.length === 0 ? (
+          <p className="text-center text-[11px] leading-snug text-accent"><PersianText text="Everything was found in the audio file — just press Add. You can still edit anything that looks wrong." /></p>
+        ) : (
+          <p className="text-center text-[11px] leading-snug text-mist">
+            <PersianText text="Not found in the file:" />{" "}
+            {missing.map((name) => translateStaticLabel(name)).join(", ")} · <PersianText text="fill those in above." />
+          </p>
+        )
+      ) : null}
 
       {(localAudioFile || audio) && (
         <div className="space-y-2">
           <p className="text-[11px] font-semibold text-mist"><PersianText text={"Preview — listen before adding to catalog"} /></p>
-          <AudioPreviewPlayer file={localAudioFile} url={audio?.url} title={title || localAudioFile?.name || audio?.file.name} />
+          <AudioPreviewPlayer file={localAudioFile} url={audio?.url} title={meta.title || localAudioFile?.name || audio?.file.name} />
           <p className="text-[10px] text-fog">
             {audio ? localizedUi("✓ Uploaded — preview from server (what listeners will hear)") : localizedUi("⏳ Uploading… preview from local file")}
             {audio?.url ? ` · ${formatBytes(audio.file.size)}` : ""}
@@ -310,23 +401,23 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
         </div>
       )}
 
-      <div><label className={label} htmlFor="song-title"><PersianText text={"Song name *"} /> {title ? "" : <span className="font-normal"><PersianText text={"(auto from file)"} /></span>}</label><input id="song-title" className={field} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={translateStaticLabel("Real name — auto-filled from file")} maxLength={200} /></div>
-      <div><label className={label} htmlFor="song-artist"><PersianText text={"Artist *"} /> {artist ? "" : <span className="font-normal"><PersianText text={"(auto / remembered)"} /></span>}</label><input id="song-artist" className={field} value={artist} onChange={(e) => setArtist(e.target.value)} placeholder={translateStaticLabel("Who performs it")} maxLength={200} /></div>
-      <div><label className={label} htmlFor="song-album"><PersianText text={"Album *"} /> {album ? "" : <span className="font-normal"><PersianText text={"(remembered)"} /></span>}</label><input id="song-album" className={field} value={album} onChange={(e) => setAlbum(e.target.value)} placeholder={translateStaticLabel("Album / single it belongs to")} maxLength={200} /></div>
+      <div><label className={label} htmlFor="song-title"><PersianText text={"Song name *"} /> {requiredNote("title", "(auto from file)")}</label><input id="song-title" className={field} value={meta.title} onChange={(e) => setField("title", e.target.value)} placeholder={translateStaticLabel("Real name — auto-filled from file")} maxLength={200} /></div>
+      <div><label className={label} htmlFor="song-artist"><PersianText text={"Artist *"} /> {requiredNote("artist", "(auto / remembered)")}</label><input id="song-artist" className={field} value={meta.artist} onChange={(e) => setField("artist", e.target.value)} placeholder={translateStaticLabel("Who performs it")} maxLength={200} /></div>
+      <div><label className={label} htmlFor="song-album"><PersianText text={"Album *"} /> {requiredNote("album", "(remembered)")}</label><input id="song-album" className={field} value={meta.album} onChange={(e) => setField("album", e.target.value)} placeholder={translateStaticLabel("Album / single it belongs to")} maxLength={200} /></div>
       <div className="grid grid-cols-2 gap-2.5">
-        <div><label className={label} htmlFor="song-genre"><PersianText text={"Genre"} /> <span className="font-normal text-fog"><PersianText text={"(optional)"} /></span></label><input id="song-genre" className={field} value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="pop, rock…" maxLength={60} /></div>
-        <div><label className={label} htmlFor="song-year"><PersianText text={"Year"} /> <span className="font-normal text-fog"><PersianText text={"(optional)"} /></span></label><input id="song-year" className={field} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2024" inputMode="numeric" maxLength={4} /></div>
+        <div><label className={label} htmlFor="song-genre"><PersianText text={"Genre"} /> {badge("genre") || <span className="font-normal text-fog"><PersianText text={"(optional)"} /></span>}</label><input id="song-genre" className={field} value={meta.genre} onChange={(e) => setField("genre", e.target.value)} placeholder="pop, rock…" maxLength={60} /></div>
+        <div><label className={label} htmlFor="song-year"><PersianText text={"Year"} /> {badge("year") || <span className="font-normal text-fog"><PersianText text={"(optional)"} /></span>}</label><input id="song-year" className={field} value={meta.year} onChange={(e) => setField("year", e.target.value)} placeholder="2024" inputMode="numeric" maxLength={4} /></div>
       </div>
       <div className="grid grid-cols-4 gap-2">
-        <div><label className={label}>BPM</label><input className={field} value={bpm} onChange={(e) => setBpm(e.target.value)} placeholder="124" inputMode="numeric" maxLength={3} /></div>
-        <div><label className={label}>Key</label><input className={field} value={musicalKey} onChange={(e) => setMusicalKey(e.target.value)} placeholder="Am" maxLength={12} /></div>
-        <div><label className={label}>Mood</label><input className={field} value={mood} onChange={(e) => setMood(e.target.value)} placeholder="Chill" maxLength={24} /></div>
-        <div><label className={label}>Drop (s)</label><input className={field} value={chorusSec} onChange={(e) => setChorusSec(e.target.value)} placeholder="42" inputMode="numeric" maxLength={4} /></div>
+        <div><label className={label}>BPM {badge("bpm")}</label><input className={field} value={meta.bpm} onChange={(e) => setField("bpm", e.target.value)} placeholder="124" inputMode="numeric" maxLength={3} /></div>
+        <div><label className={label}>Key {badge("musicalKey")}</label><input className={field} value={meta.musicalKey} onChange={(e) => setField("musicalKey", e.target.value)} placeholder="Am" maxLength={12} /></div>
+        <div><label className={label}>Mood</label><input className={field} value={meta.mood} onChange={(e) => setField("mood", e.target.value)} placeholder="Chill" maxLength={24} /></div>
+        <div><label className={label}>Drop (s)</label><input className={field} value={meta.chorusSec} onChange={(e) => setField("chorusSec", e.target.value)} placeholder="42" inputMode="numeric" maxLength={4} /></div>
       </div>
-      <div><label className={label}>Canvas Motion Loop Video URL <span className="font-normal text-fog">(optional MP4/WebM)</span></label><input className={field} value={canvasVideoUrl} onChange={(e) => setCanvasVideoUrl(e.target.value)} placeholder="https://…/canvas.mp4" /></div>
+      <div><label className={label}>Canvas Motion Loop Video URL <span className="font-normal text-fog">(optional MP4/WebM)</span></label><input className={field} value={meta.canvasVideoUrl} onChange={(e) => setField("canvasVideoUrl", e.target.value)} placeholder="https://…/canvas.mp4" /></div>
       {durationMs ? <p className="text-[11px] text-fog"><PersianText text={"Length:"} /> {formatDuration(durationMs)} {audio ? "· ready to add" : ""}</p> : null}
       <button type="button" onClick={() => void submit()} disabled={!canSubmit} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md transition-colors hover:scale-[1.01] hover:shadow-lg active:scale-[0.99] disabled:opacity-50 sm:min-h-0 sm:py-2.5">{busy ? localizedUi("Adding…") : localizedUi("Add to catalog")}</button>
-      <p className="text-center text-[11px] leading-snug text-fog">Preview before adding · uploads parallel · cover auto-compresses</p>
+      <p className="text-center text-[11px] leading-snug text-fog"><PersianText text="Details come from the file's own tags · uploads parallel · cover auto-compresses" /></p>
     </div>
   );
 }

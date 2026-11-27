@@ -1133,6 +1133,11 @@ export const EXTRA_FA: Record<string, string> = {
   "All off": "همه خاموش",
 
   "from file": "از فایل",
+  "found online": "آنلاین پیدا شد",
+  "Looking up the real name online…": "در حال جست‌وجوی نام واقعی به‌صورت آنلاین…",
+  "(Couldn't check online)": "(بررسی آنلاین ممکن نشد)",
+  "Title — not found, type it": "عنوان — یافت نشد، تایپ کنید",
+  "Bulk add: each file's own tags fill title, artist, album and cover — junk names are searched online. The shared fields only need typing when no file knows them.": "افزودن گروهی: برچسب‌های هر فایل، عنوان، هنرمند، آلبوم و کاور را پر می‌کنند — نام‌های بی‌معنی به‌صورت آنلاین جست‌وجو می‌شوند. فیلدهای مشترک فقط وقتی نیاز به تایپ دارند که هیچ فایلی نداند.",
   "(not found in file)": "(در فایل یافت نشد)",
   "Not found in file — pick one": "در فایل یافت نشد — یکی انتخاب کنید",
   "Everything was found in the audio file — just press Add. You can still edit anything that looks wrong.": "همه‌چیز در فایل صوتی پیدا شد — فقط «افزودن» را بزنید. هر چیزی را که به‌نظر نادرست می‌رسد می‌توانید ویرایش کنید.",

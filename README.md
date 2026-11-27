@@ -130,7 +130,8 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   ([`docs/ADMIN_ROLES.md`](docs/ADMIN_ROLES.md))
 - **Music**: an **admin-curated catalog** — platform admins upload songs whose
   name/artist/album/cover are auto-detected from the file's own tags (typed in
-  only when the file can't answer), build playlists, and the **AI**
+  only when the file can't answer; junk names like `ekxoo91.mp3` are caught
+  and looked up online), build playlists, and the **AI**
   (any OpenAI-compatible key, or a labelled offline fallback) generates mood
   playlists and a personalised "Made for you" shelf. Home / Search / Library
   tabs, a global player with queue, and **Liked Songs** + history that follow

@@ -321,6 +321,9 @@ export const LIMITS = {
   /** Catalog search. Mirrors the iTunes throttle reality. */
   musicListening: { windowSeconds: 60, max: 60 },
   musicSearch: { windowSeconds: 60, max: 20 },
+  /** Catalog-upload name lookup ("what is this file actually?") — one outbound
+   * fetch per call, sized for bulk add of a whole album. Staff-only. */
+  musicIdentify: { windowSeconds: 60, max: 60 },
   /** Batch lookup of up to 20 ids. */
   musicLookup: { windowSeconds: 60, max: 30 },
   /** Resolve a (provider, trackId) to a stream URL the browser fetches itself. */

@@ -20,6 +20,8 @@ import {
 } from "@/components/chat/uploads";
 import { toast } from "sonner";
 import { coverTagToFile, readAudioTags, type TagTextField } from "@/lib/music/audio-tags";
+import { isUsableName } from "@/lib/music/name-quality";
+import { identifyTrack } from "@/lib/music/identify-client";
 import { Artwork } from "./MiniPlayerBar";
 import { BulkAddForm } from "./BulkAddForm";
 import { AudioPreviewPlayer } from "./StagedPreview";
@@ -145,8 +147,11 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
     genre: remembered.genre, year: remembered.year,
     bpm: "", musicalKey: "", mood: "", chorusSec: "", canvasVideoUrl: "",
   });
-  // Which fields the audio file's own tags supplied (for the "from file" badges)
+  // Which fields the audio file's own tags supplied (for the badges), and
+  // which the online lookup filled in after junk detection.
   const [tagProvided, setTagProvided] = useState<Set<TagTextField>>(new Set());
+  const [onlineProvided, setOnlineProvided] = useState<Set<TagTextField>>(new Set());
+  const [lookupState, setLookupState] = useState<"idle" | "searching" | "done" | "unavailable">("idle");
   const [detectionDone, setDetectionDone] = useState(false);
   const [coverFromTag, setCoverFromTag] = useState(false);
   const artSource = useRef<"none" | "picked" | "auto">("none");
@@ -157,9 +162,15 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const setField = useCallback(<K extends keyof typeof meta>(key: K, value: string) => {
     if (key !== "mood" && key !== "chorusSec" && key !== "canvasVideoUrl") {
       touched.current.add(key as TagTextField);
-      // a typed-over value is no longer "from file" — drop its badge
+      // a typed-over value is no longer detected — drop its badge
+      const typed = key as TagTextField;
       setTagProvided((prev) => {
-        const typed = key as TagTextField;
+        if (!prev.has(typed)) return prev;
+        const next = new Set(prev);
+        next.delete(typed);
+        return next;
+      });
+      setOnlineProvided((prev) => {
         if (!prev.has(typed)) return prev;
         const next = new Set(prev);
         next.delete(typed);
@@ -211,25 +222,33 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   }, []);
 
   /** Tags first (what the file really says), filename guesses second — every
-   * value lands only in fields the uploader has not typed into, so the form
-   * only "asks" for what the file does not already know. */
+   * value lands only in fields the uploader has not typed into. Junk names
+   * ("ekxoo91", "Untitled", "track01") are treated as *not found* rather than
+   * copied in; when something real is missing we search for it online and,
+   * failing that, ask the uploader. */
   const autoDetect = useCallback(async (file: File, seq: number) => {
     const tags = await readAudioTags(file).catch(() => ({} as Awaited<ReturnType<typeof readAudioTags>>));
     if (seq !== audioSeq.current) return;
     const provided = new Set<TagTextField>();
-    const take = (key: TagTextField, value: string | number | undefined): string | undefined => {
+    const take = (key: TagTextField, value: string | number | undefined, realName: boolean): string | undefined => {
       if (value == null || value === "" || touched.current.has(key)) return undefined;
+      const s = String(value).trim();
+      if (realName && !isUsableName(s)) return undefined; // the file is lying — don't copy the lie
       provided.add(key);
-      return String(value);
+      return s;
     };
-    const tagTitle = take("title", tags.title);
-    const tagArtist = take("artist", tags.artist);
-    const tagAlbum = take("album", tags.album);
-    const tagGenre = take("genre", tags.genre);
-    const tagYear = take("year", tags.year);
-    const tagBpm = take("bpm", tags.bpm);
-    const tagKey = take("musicalKey", tags.musicalKey);
+    const tagTitle = take("title", tags.title, true);
+    const tagArtist = take("artist", tags.artist, true);
+    const tagAlbum = take("album", tags.album, true);
+    const tagGenre = take("genre", tags.genre, false);
+    const tagYear = take("year", tags.year, false);
+    const tagBpm = take("bpm", tags.bpm, false);
+    const tagKey = take("musicalKey", tags.musicalKey, false);
     const nameGuess = tryParseArtistTitle(file.name);
+    const rawGuessTitle = nameGuess.title || titleFromFilename(file.name);
+    const guessTitle = isUsableName(rawGuessTitle) ? rawGuessTitle : "";
+    const rawGuessArtist = nameGuess.artist ?? "";
+    const guessArtist = isUsableName(rawGuessArtist) ? rawGuessArtist : "";
     setMeta((prev) => {
       const next = { ...prev };
       if (tagTitle) next.title = tagTitle;
@@ -240,20 +259,66 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       if (tagBpm) next.bpm = tagBpm;
       if (tagKey) next.musicalKey = tagKey;
       // filename heuristics only fill what the tags did not know
-      if (!touched.current.has("title") && !next.title) {
-        next.title = nameGuess.title || titleFromFilename(file.name);
-      }
-      if (!touched.current.has("artist") && !next.artist && nameGuess.artist) next.artist = nameGuess.artist;
+      if (!touched.current.has("title") && !next.title && guessTitle) next.title = guessTitle;
+      if (!touched.current.has("artist") && !next.artist && guessArtist) next.artist = guessArtist;
       return next;
     });
     setTagProvided(provided);
     setDetectionDone(true);
-    probeFile(file).catch(() => null).then((probed) => {
-      if (seq === audioSeq.current && probed?.duration) setDurationMs(Math.round(probed.duration));
-    });
+    const probed = await probeFile(file).catch(() => null);
+    if (seq !== audioSeq.current) return;
+    const durationMs = probed?.duration ? Math.round(probed.duration) : null;
+    if (durationMs) setDurationMs(durationMs);
     // Cover art rides inside the file too — stage it exactly like a picked cover.
     if (tags.cover && artSource.current !== "picked") void pickArt(coverTagToFile(tags.cover), "auto");
-  }, [pickArt]);
+
+    // What the fields will hold once this pass lands (typed values always win).
+    const settled = (key: "title" | "artist" | "album", tagValue: string | undefined, fallback: string): string =>
+      touched.current.has(key) ? meta[key] : (tagValue ?? (meta[key].trim() || fallback));
+    const settledTitle = settled("title", tagTitle, guessTitle);
+    const settledArtist = settled("artist", tagArtist, guessArtist);
+    const settledAlbum = settled("album", tagAlbum, "");
+    const needsLookup =
+      (!touched.current.has("title") && !settledTitle.trim()) ||
+      (!touched.current.has("artist") && !settledArtist.trim()) ||
+      (!touched.current.has("album") && !settledAlbum.trim());
+    const anchors = {
+      title: isUsableName(settledTitle) ? settledTitle.trim() : undefined,
+      artist: isUsableName(settledArtist) ? settledArtist.trim() : undefined,
+      album: isUsableName(settledAlbum) ? settledAlbum.trim() : undefined,
+    };
+    if (needsLookup && (anchors.title || anchors.artist || anchors.album)) {
+      setLookupState("searching");
+      try {
+        const match = await identifyTrack({ ...anchors, durationMs: durationMs ?? undefined });
+        if (seq !== audioSeq.current) return;
+        const settledNow = { title: settledTitle, artist: settledArtist, album: settledAlbum };
+        const online = new Set<TagTextField>();
+        const plan: Partial<Record<"title" | "artist" | "album", string>> = {};
+        const fill = (key: "title" | "artist" | "album", value: string) => {
+          if (touched.current.has(key) || plan[key] || !isUsableName(value)) return;
+          if (settledNow[key].trim()) return; // already answered
+          plan[key] = value.trim();
+          online.add(key);
+        };
+        if (match) {
+          fill("title", match.title);
+          fill("artist", match.artist);
+          fill("album", match.album);
+        }
+        if (online.size) {
+          setMeta((prev) => ({ ...prev, ...plan }));
+          setOnlineProvided((prev) => new Set([...prev, ...online]));
+        }
+        setLookupState("done");
+      } catch {
+        if (seq !== audioSeq.current) return;
+        setLookupState("unavailable");
+      }
+    } else {
+      setLookupState("idle"); // nothing was missing, or nothing real to search by
+    }
+  }, [pickArt, meta]);
 
   const pickAudio = useCallback(async (file: File | null) => {
     if (!file) return;
@@ -318,7 +383,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const clearAudio = () => {
     audioSeq.current++; setAudio(null); setLocalAudioFile(null); setAudioProg(null); setDurationMs(null);
     // Values detected or typed stay — only the file is gone.
-    setDetectionDone(false); setTagProvided(new Set());
+    setDetectionDone(false); setTagProvided(new Set()); setOnlineProvided(new Set()); setLookupState("idle");
   };
   const clearArt = () => { artSeq.current++; setArt(null); setArtProg(null); setCoverFromTag(false); artSource.current = "none"; };
 
@@ -337,7 +402,9 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   // "from file" badge / "not found in file" hint — the form only asks for what
   // the audio file's own tags could not answer.
   const badge = (key: TagTextField) =>
-    tagProvided.has(key) && meta[key].trim() ? (
+    onlineProvided.has(key) && meta[key].trim() ? (
+      <span className="ms-1 rounded-full bg-accent/10 px-1.5 py-0.5 align-middle text-[9px] font-semibold text-accent"><PersianText text="found online" /></span>
+    ) : tagProvided.has(key) && meta[key].trim() ? (
       <span className="ms-1 rounded-full bg-accent/10 px-1.5 py-0.5 align-middle text-[9px] font-semibold text-accent"><PersianText text="from file" /></span>
     ) : null;
   const requiredNote = (key: TagTextField, legacy: string) =>
@@ -380,12 +447,15 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       <input ref={artInput} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickArt(f); }} />
       <p className="text-[10px] text-fog text-center -mt-1"><PersianText text={"Drop audio here — name, artist, album and cover come from its tags when present"} /></p>
       {detectionDone ? (
-        missing.length === 0 ? (
+        lookupState === "searching" ? (
+          <p className="text-center text-[11px] leading-snug text-mist"><PersianText text="Looking up the real name online…" /></p>
+        ) : missing.length === 0 ? (
           <p className="text-center text-[11px] leading-snug text-accent"><PersianText text="Everything was found in the audio file — just press Add. You can still edit anything that looks wrong." /></p>
         ) : (
           <p className="text-center text-[11px] leading-snug text-mist">
             <PersianText text="Not found in the file:" />{" "}
             {missing.map((name) => translateStaticLabel(name)).join(", ")} · <PersianText text="fill those in above." />
+            {lookupState === "unavailable" ? <>{" "}<PersianText text="(Couldn't check online)" /></> : null}
           </p>
         )
       ) : null}

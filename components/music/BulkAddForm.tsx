@@ -5,6 +5,8 @@ import React, { useCallback, useRef, useState } from "react";
 import { useCreateSongsBatch } from "@/lib/music/client";
 import { uploadFile, probeFile, compressImage, formatBytes, formatDuration, type UploadMeta } from "@/components/chat/uploads";
 import { coverTagToFile, readAudioTags, type AudioTags } from "@/lib/music/audio-tags";
+import { isUsableName } from "@/lib/music/name-quality";
+import { identifyTrack } from "@/lib/music/identify-client";
 import { toast } from "sonner";
 import { AudioPreviewPlayer } from "./StagedPreview";
 
@@ -38,8 +40,8 @@ type BulkItem = {
   album?: string;
   /** Embedded cover art from this file's tags — falls back to the shared cover. */
   coverFile?: File;
-  titleFromTags?: boolean;
-  artistFromTags?: boolean;
+  titleSource?: "file" | "online";
+  artistSource?: "file" | "online";
   /** The uploader typed over the detected/filename value — tags must not clobber it. */
   titleEdited?: boolean;
   artistEdited?: boolean;
@@ -67,12 +69,12 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
   const [remembered] = useState(loadLastMeta);
   const [shared, setShared] = useState({ artist: remembered.artist, album: remembered.album, genre: remembered.genre, year: remembered.year });
   const sharedTouched = useRef(new Set<keyof LastMeta>());
-  const sharedDetected = useRef(new Set<keyof LastMeta>());
-  const [sharedDetectedView, setSharedDetectedView] = useState<Set<keyof LastMeta>>(new Set());
+  const sharedDetected = useRef(new Map<keyof LastMeta, "file" | "online">());
+  const [sharedDetectedView, setSharedDetectedView] = useState<Map<keyof LastMeta, "file" | "online">>(new Map());
   const setSharedField = useCallback((key: keyof LastMeta, value: string) => {
     sharedTouched.current.add(key);
     sharedDetected.current.delete(key);
-    setSharedDetectedView(new Set(sharedDetected.current));
+    setSharedDetectedView(new Map(sharedDetected.current));
     setShared((s) => ({ ...s, [key]: value }));
   }, []);
   const [cover, setCover] = useState<Staged>(null);
@@ -92,49 +94,98 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
     const newItems: BulkItem[] = audios.map((file) => {
       const parsed = titleFromFilename(file.name);
       const at = tryParseArtistTitle(file.name);
-      return { id: `${file.name}-${file.size}-${Math.random().toString(36).slice(2)}`, file, title: at.title || parsed, artist: at.artist || "", status: "idle", progress: null };
+      // File residue ("ekxoo91.mp3") is treated as no name at all — the tag
+      // reader or the online lookup fills the truth, or the row asks for it.
+      const title = isUsableName(at.title ?? "") ? at.title! : isUsableName(parsed) ? parsed : "";
+      const artist = isUsableName(at.artist ?? "") ? at.artist! : "";
+      return { id: `${file.name}-${file.size}-${Math.random().toString(36).slice(2)}`, file, title, artist, status: "idle", progress: null };
     });
     setItems((prev) => [...prev, ...newItems]);
     newItems.forEach((it) => {
-      probeFile(it.file).catch(() => null).then((p) => {
-        if (p?.duration) setItems((prev) => prev.map((x) => (x.id === it.id ? { ...x, durationMs: Math.round(p.duration!) } : x)));
-      });
-      // What the file itself says beats the filename guess — and the first
-      // file's tags can answer the shared album/genre/year fields too, so
-      // those only need typing when no file knows them.
-      void readAudioTags(it.file).catch(() => ({} as AudioTags)).then((tags) => {
+      void (async () => {
+        const [tags, probed] = await Promise.all([
+          readAudioTags(it.file).catch(() => ({} as AudioTags)),
+          probeFile(it.file).catch(() => null),
+        ]);
+        const durationMs = probed?.duration ? Math.round(probed.duration) : null;
+        // What the file itself says beats the filename guess — junk names are
+        // skipped rather than copied, and the first file's tags can answer the
+        // shared album/genre/year fields too, so those only need typing when no
+        // file knows them.
+        const tTitle = tags.title && isUsableName(tags.title) ? tags.title.trim() : undefined;
+        const tArtist = tags.artist && isUsableName(tags.artist) ? tags.artist.trim() : undefined;
+        const tAlbum = tags.album && isUsableName(tags.album) ? tags.album.trim() : undefined;
         setItems((prev) => prev.map((x) => {
           if (x.id !== it.id) return x;
           return {
             ...x,
-            title: tags.title && !x.titleEdited ? tags.title : x.title,
-            titleFromTags: tags.title && !x.titleEdited ? true : x.titleFromTags,
-            artist: tags.artist && !x.artistEdited ? tags.artist : x.artist,
-            artistFromTags: tags.artist && !x.artistEdited ? true : x.artistFromTags,
-            album: tags.album ?? x.album,
+            title: tTitle && !x.titleEdited ? tTitle : x.title,
+            titleSource: tTitle && !x.titleEdited ? ("file" as const) : x.titleSource,
+            artist: tArtist && !x.artistEdited ? tArtist : x.artist,
+            artistSource: tArtist && !x.artistEdited ? ("file" as const) : x.artistSource,
+            album: tAlbum ?? x.album,
             coverFile: tags.cover ? coverTagToFile(tags.cover) : x.coverFile,
+            durationMs: durationMs ?? x.durationMs,
             tagsRead: true,
           };
         }));
-        const take = (key: keyof LastMeta, value: string | undefined) => {
-          if (!value || sharedTouched.current.has(key) || sharedDetected.current.has(key)) return;
-          sharedDetected.current.add(key);
-          return value;
+        const takeShared = (key: keyof LastMeta, value: string | undefined, source: "file" | "online", realName: boolean): string | undefined => {
+          if (!value || sharedTouched.current.has(key) || sharedDetected.current.has(key)) return undefined;
+          const s = value.trim();
+          if (!s || (realName && !isUsableName(s))) return undefined;
+          sharedDetected.current.set(key, source);
+          return s;
         };
-        const sArtist = take("artist", tags.artist);
-        const sAlbum = take("album", tags.album);
-        const sGenre = take("genre", tags.genre);
-        const sYear = take("year", tags.year);
-        if (sArtist || sAlbum || sGenre || sYear) {
-          setShared((prev) => ({
-            artist: sArtist ?? prev.artist,
-            album: sAlbum ?? prev.album,
-            genre: sGenre ?? prev.genre,
-            year: sYear ?? prev.year,
-          }));
-          setSharedDetectedView(new Set(sharedDetected.current));
+        const sArtist = takeShared("artist", tArtist, "file", true);
+        const sAlbum = takeShared("album", tAlbum, "file", true);
+        const sGenre = takeShared("genre", tags.genre, "file", false);
+        const sYear = takeShared("year", tags.year, "file", false);
+        const applyShared = (extra?: { artist?: string; album?: string }) => {
+          const a = extra?.artist ?? sArtist;
+          const b = extra?.album ?? sAlbum;
+          if (a || b || sGenre || sYear) {
+            setShared((prev) => ({ artist: a ?? prev.artist, album: b ?? prev.album, genre: sGenre ?? prev.genre, year: sYear ?? prev.year }));
+            setSharedDetectedView(new Map(sharedDetected.current));
+          }
+        };
+        applyShared();
+
+        // Junk or missing names → search for the real ones, per track (the same
+        // confidence rules as the single-song form; failures just leave the row
+        // asking the uploader).
+        const effTitle = it.titleEdited ? it.title : (tTitle ?? it.title);
+        const effArtist = it.artistEdited ? it.artist : (tArtist ?? it.artist);
+        const effAlbum = tAlbum ?? it.album ?? "";
+        const needs =
+          (!it.titleEdited && !effTitle.trim()) ||
+          (!it.artistEdited && !effArtist.trim()) ||
+          !effAlbum.trim();
+        const anchors = {
+          title: isUsableName(effTitle) ? effTitle.trim() : undefined,
+          artist: isUsableName(effArtist) ? effArtist.trim() : undefined,
+          album: isUsableName(effAlbum) ? effAlbum.trim() : undefined,
+        };
+        if (needs && (anchors.title || anchors.artist || anchors.album)) {
+          try {
+            const match = await identifyTrack({ ...anchors, durationMs: durationMs ?? undefined });
+            if (!match) return;
+            setItems((prev) => prev.map((x) => {
+              if (x.id !== it.id) return x;
+              const next = { ...x };
+              if (!x.titleEdited && !next.title.trim() && isUsableName(match.title)) { next.title = match.title.trim(); next.titleSource = "online"; }
+              if (!x.artistEdited && !next.artist.trim() && isUsableName(match.artist)) { next.artist = match.artist.trim(); next.artistSource = "online"; }
+              if (!(x.album ?? "").trim() && isUsableName(match.album)) next.album = match.album.trim();
+              return next;
+            }));
+            // Online answers can fill shared gaps too (first file to know wins).
+            const a2 = takeShared("artist", match.artist, "online", true);
+            const b2 = takeShared("album", match.album, "online", true);
+            if (a2 || b2) applyShared({ artist: a2, album: b2 });
+          } catch {
+            // Provider unavailable — the row simply asks the uploader.
+          }
         }
-      });
+      })();
     });
   }, []);
 
@@ -164,6 +215,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
   // everything, the shared fields never need typing.
   const pending = items.filter((item) => item.status !== "done" && item.status !== "uncertain");
   const canUpload = pending.length > 0 && !busy
+    && pending.every((i) => i.title.trim())
     && pending.every((i) => i.artist.trim() || shared.artist.trim())
     && pending.every((i) => (i.album ?? "").trim() || shared.album.trim())
     && pending.every((i) => cover || i.coverFile);
@@ -222,7 +274,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
         // Per-file values win; the shared fields fill only what the file didn't say.
         const artKey = !cover && it.coverKey ? it.coverKey : cover!.key;
         return {
-          title: it.title.trim() || titleFromFilename(it.file.name) || "Untitled",
+          title: it.title.trim(),
           artist: (it.artist.trim() || shared.artist.trim()) || "Unknown",
           album: (it.album ?? "").trim() || shared.album.trim(),
           ...(shared.genre.trim() ? { genre: shared.genre.trim() } : {}),
@@ -300,18 +352,25 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
 
   const field = "mc-input w-full";
   const label = "mb-1 block text-[12px] font-semibold text-mist";
-  const sharedBadge = (key: keyof LastMeta) =>
-    sharedDetectedView.has(key) ? (
-      <span className="ms-1 rounded-full bg-accent/10 px-1.5 py-0.5 align-middle text-[9px] font-semibold text-accent"><PersianText text="from file" /></span>
-    ) : null;
-  const itemBadge = (
-    <span className="shrink-0 rounded-full bg-accent/10 px-1.5 py-0.5 text-[9px] font-semibold text-accent"><PersianText text="from file" /></span>
+  const sharedBadge = (key: keyof LastMeta) => {
+    const source = sharedDetectedView.get(key);
+    if (!source) return null;
+    return (
+      <span className="ms-1 rounded-full bg-accent/10 px-1.5 py-0.5 align-middle text-[9px] font-semibold text-accent">
+        {source === "online" ? <PersianText text="found online" /> : <PersianText text="from file" />}
+      </span>
+    );
+  };
+  const itemBadgeFor = (source: "file" | "online") => (
+    <span className="shrink-0 rounded-full bg-accent/10 px-1.5 py-0.5 text-[9px] font-semibold text-accent">
+      {source === "online" ? <PersianText text="found online" /> : <PersianText text="from file" />}
+    </span>
   );
   const artGaps = pending.filter((i) => !cover && !i.coverFile && i.tagsRead).length;
 
   return (
     <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
-      <p className="text-[11px] text-fog"><PersianText text="Bulk add: each file's own tags fill title, artist, album and cover. The shared fields only need typing when no file knows them." /></p>
+      <p className="text-[11px] text-fog"><PersianText text="Bulk add: each file's own tags fill title, artist, album and cover — junk names are searched online. The shared fields only need typing when no file knows them." /></p>
       <div className="grid grid-cols-2 gap-2.5">
         <div><label className={label}><PersianText text={"Artist * (shared)"} /> {sharedBadge("artist")}</label><input className={field} value={shared.artist} onChange={(e) => setSharedField("artist", e.target.value)} placeholder={translateStaticLabel("Artist for all")} maxLength={200} /></div>
         <div><label className={label}><PersianText text={"Album * (shared)"} /> {sharedBadge("album")}</label><input className={field} value={shared.album} onChange={(e) => setSharedField("album", e.target.value)} placeholder={translateStaticLabel("Album for all")} maxLength={200} /></div>
@@ -341,12 +400,12 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
               <div className="flex items-center gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1">
-                    <input aria-label={`Title for ${it.file.name}`} disabled={busy} className="w-full bg-transparent text-[12px] font-medium text-ink outline-none" value={it.title} onChange={(e) => updateItem(it.id, { title: e.target.value, titleEdited: true, titleFromTags: false })} placeholder={translateStaticLabel("Title")} />
-                    {it.titleFromTags && it.title ? itemBadge : null}
+                    <input aria-label={`Title for ${it.file.name}`} disabled={busy} className="w-full bg-transparent text-[12px] font-medium text-ink outline-none" value={it.title} onChange={(e) => updateItem(it.id, { title: e.target.value, titleEdited: true, titleSource: undefined })} placeholder={translateStaticLabel(it.tagsRead && !it.title ? "Title — not found, type it" : "Title")} />
+                    {it.titleSource && it.title ? itemBadgeFor(it.titleSource) : null}
                   </div>
                   <div className="flex items-center gap-1">
-                    <input aria-label={`Artist for ${it.file.name}`} disabled={busy} className="w-full bg-transparent text-[11px] text-mist outline-none" value={it.artist} onChange={(e) => updateItem(it.id, { artist: e.target.value, artistEdited: true, artistFromTags: false })} placeholder={translateStaticLabel("Artist — not found, type it")} />
-                    {it.artistFromTags && it.artist ? itemBadge : null}
+                    <input aria-label={`Artist for ${it.file.name}`} disabled={busy} className="w-full bg-transparent text-[11px] text-mist outline-none" value={it.artist} onChange={(e) => updateItem(it.id, { artist: e.target.value, artistEdited: true, artistSource: undefined })} placeholder={translateStaticLabel("Artist — not found, type it")} />
+                    {it.artistSource && it.artist ? itemBadgeFor(it.artistSource) : null}
                   </div>
                   <div className="flex gap-1 text-[10px] text-mist"><span className="truncate">{it.file.name} · {formatBytes(it.file.size)}</span>{it.durationMs ? <span>· {formatDuration(it.durationMs)}</span> : null}</div>
                   {it.status === "uploading" && it.progress != null && <div className="mt-1 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full bg-accent" style={{ width: `${Math.round(it.progress * 100)}%` }} /></div>}

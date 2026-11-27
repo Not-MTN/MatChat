@@ -105,11 +105,22 @@ setting.
   genre, year, BPM and key; the **embedded cover art is extracted and uploaded
   as the song's artwork** too. Detected fields are badged "from file" and the
   form only asks for what the file does not answer (filename heuristics and
-  remembered metadata fill the same gaps). **Bulk add** works the same way per
-  track: each file's embedded cover is used when there is no shared cover, and
-  the shared artist/album fields only need typing when no file knows them.
+  remembered metadata fill the same gaps). **Junk names are caught, not
+  copied**: `lib/music/name-quality.ts` treats `ekxoo91`, "Untitled",
+  "track01" and other file residue as *not found* — real names are never
+  second-guessed ("blink-182", "M83", "Untitled (How Does It Feel)" all pass).
+  When a name is missing or junk, the form searches LRCLIB for the real one
+  (`lib/music/track-lookup.ts` via `GET /api/music/identify` — staff-only,
+  `musicIdentify` rate bucket, same fixed-host/size-capped hardening as the
+  lyrics provider) using whatever trustworthy anchors exist plus the measured
+  duration, and accepts only a duration-confirmed (±3s) match — never a guess.
+  Matches are badged "found online"; if the search fails or the provider is
+  down, the fields simply ask the uploader. **Bulk add** runs the same pipeline
+  per track: each file's embedded cover is used when there is no shared cover,
+  and the shared artist/album fields only need typing when no file knows them.
   `npm run verify:audio-tags` parses synthetic tagged files byte-by-byte to
-  prove every container above is read correctly.
+  prove every container above is read correctly; `npm run verify:track-lookup`
+  pins the junk detector and the lookup's no-guess confidence rules.
 - **New playlist dialog** — "Build with AI" from a mood prompt (with
   suggestion chips) or "Start empty".
 

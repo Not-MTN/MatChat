@@ -1,0 +1,28 @@
+appId: com.matchat.app
+productName: MatChat
+copyright: © Not-MTN
+directories:
+  buildResources: build
+  output: dist
+files:
+  - src/**/*
+  - offline.html
+  - build/icon.ico
+  - build/icon.png
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+  artifactName: MatChat-Setup-${version}.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: MatChat
+publish:
+  provider: github
+  owner: Not-MTN
+  repo: MatChat

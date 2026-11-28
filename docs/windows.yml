@@ -51,7 +51,13 @@ jobs:
       # exactly as it installs on a real machine.
       - name: Packaged smoke test (app.asar, real install form)
         working-directory: desktop
-        run: npm run smoke:packaged
+        run: |
+          $out = npm run smoke:packaged 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::packaged smoke failed — $($out.Substring(0, [Math]::Min(2200, $out.Length)))"
+            exit 1
+          }
 
       - name: Collect artifacts
         run: |

@@ -95,7 +95,7 @@ jobs:
           fi
           export BUBBLEWRAP_KEY_PASSWORD="$BUBBLEWRAP_KEYSTORE_PASSWORD"
           npx @bubblewrap/cli build 2>&1 | tee "$RUNNER_TEMP/bubblewrap-build.log" || {
-            echo "::error::bubblewrap build failed — tail: $(tail -c 3000 "$RUNNER_TEMP/bubblewrap-build.log" | tr '\n' '|' | sed 's/|/ · /g')"
+            echo "::error::bubblewrap build failed — reason: $(grep -A 12 'What went wrong\|FAILURE:' "$RUNNER_TEMP/bubblewrap-build.log" | head -c 3000 | tr '\n' '|' | sed 's/|/ · /g')"
             exit 1
           }
 

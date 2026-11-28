@@ -613,6 +613,13 @@ export interface MessageAttachment {
   /** Playback length in milliseconds (audio/video). */
   duration: number | null;
   /**
+   * Generated thumbnail URL and dominant colour (DESIGN_BACKLOG 6.5) — rows
+   * render the thumb over the colour instead of downloading the original.
+   * Null on legacy rows and non-images: render falls back to `url`.
+   */
+  thumbUrl: string | null;
+  dominantColor: string | null;
+  /**
    * End-to-end encryption marker: present (and required) on a secret chat's
    * attachment, null everywhere else. It carries the nonce and the ciphertext
    * length a recipient needs in order to download and decrypt the bytes — see

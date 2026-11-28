@@ -1,8 +1,8 @@
 "use client";
-import { useT as useUiText } from "@/lib/i18n";
+import { useFormat, useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText } from "@/lib/i18n";
 import React, { useEffect, useState } from "react";
-import { toast } from "sonner";
+import { toastBad } from "@/lib/ui-toast";
 import { pollRefFromMessage, type MessageRow } from "@/lib/chat-format";
 import { usePoll, usePollClose, usePollVote } from "@/lib/chat-queries";
 import { CheckMini, Spinner } from "./icons";
@@ -33,6 +33,7 @@ import { CheckMini, Spinner } from "./icons";
  */
 export function PollBubble({ message, mine }: { message: MessageRow; mine: boolean }) {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   // The row's own copy of the poll; null means this is not a poll we can draw
   // (a malformed metadata object renders nothing rather than a broken bubble).
   const ref = pollRefFromMessage(message);
@@ -94,7 +95,7 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
         onSuccess: () => setPending(null),
         onError: (err) => {
           setPending(null);
-          toast.error(err instanceof Error ? err.message : "Couldn't record your vote");
+          toastBad(err instanceof Error ? err.message : "Couldn't record your vote");
         },
       }
     );
@@ -219,7 +220,7 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
       ) : null}
 
       {poll?.anonymous && <span className="text-[11px] text-mist"><PersianText text="Anonymous to other members" /></span>}
-      {poll?.closesAt && !closed && <span className="text-[11px] text-mist"><PersianText text="Closes" /> {new Date(poll.closesAt).toLocaleString()}</span>}
+      {poll?.closesAt && !closed && <span className="text-[11px] text-mist"><PersianText text="Closes" /> {fmt.dateTime(poll.closesAt)}</span>}
       <div className="flex items-center gap-2 text-[11px] leading-none">
         <span className={mine ? "text-out-meta" : "text-mist/80"} data-poll-voters="">
           {!ready && query.isLoading ? (
@@ -253,7 +254,7 @@ export function PollBubble({ message, mine }: { message: MessageRow; mine: boole
             onClick={() =>
               close.mutate(ref.pollId, {
                 onError: (err) =>
-                  toast.error(err instanceof Error ? err.message : "Couldn't close the poll"),
+                  toastBad(err instanceof Error ? err.message : "Couldn't close the poll"),
               })
             }
             disabled={close.isPending}

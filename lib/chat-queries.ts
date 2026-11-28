@@ -885,6 +885,9 @@ export type AttachmentPayload = {
   width?: number | null;
   height?: number | null;
   duration?: number | null;
+  /** Generated image variants (from the upload's thumbnail pass). */
+  thumbUrl?: string | null;
+  dominantColor?: string | null;
   /**
    * A secret chat's attachment arrives sealed; this is the marker that says so
    * (nonce + ciphertext length). Ordinary attachments leave it off entirely.
@@ -1291,6 +1294,8 @@ export function useSendMessage(
           width: a.width ?? null,
           height: a.height ?? null,
           duration: a.duration ?? null,
+          thumbUrl: a.thumbUrl ?? null,
+          dominantColor: a.dominantColor ?? null,
           // The marker travels with the optimistic row: without it the sender's
           // own bubble would hand the ciphertext to an <img> and show a broken
           // tile until the server row landed.

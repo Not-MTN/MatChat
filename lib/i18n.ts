@@ -1,5 +1,5 @@
 "use client";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { EXTRA_FA } from "@/lib/i18n-extra";
 import { usePrefs } from "@/components/providers";
 
@@ -42,14 +42,40 @@ export function Trans({ text }: { text: string }) { return useT()(text); }
 
 /** Locale-aware formatting for explicit UI values, never for user-authored text. */
 export type UiLanguage = "en" | "fa";
+/*
+ * Intl constructors resolve locale data and patterns — expensive enough that
+ * building one per rendered value (every bubble clock, every date) shows up in
+ * profiles. Formatters are cached by language+options and reused.
+ */
+const numberFormatters = new Map<string, Intl.NumberFormat>();
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+const relativeFormatters = new Map<string, Intl.RelativeTimeFormat>();
+
 export function formatNumber(language: UiLanguage, value: number, options?: Intl.NumberFormatOptions): string {
-  return new Intl.NumberFormat(language, options).format(value);
+  const key = `${language}|${JSON.stringify(options ?? null)}`;
+  let f = numberFormatters.get(key);
+  if (!f) {
+    f = new Intl.NumberFormat(language, options);
+    numberFormatters.set(key, f);
+  }
+  return f.format(value);
 }
-export function formatDate(language: UiLanguage, value: Date | number, options?: Intl.DateTimeFormatOptions): string {
-  return new Intl.DateTimeFormat(language, options).format(value);
+export function formatDate(language: UiLanguage, value: Date | number | string, options?: Intl.DateTimeFormatOptions): string {
+  const key = `${language}|${JSON.stringify(options ?? null)}`;
+  let f = dateFormatters.get(key);
+  if (!f) {
+    f = new Intl.DateTimeFormat(language, options);
+    dateFormatters.set(key, f);
+  }
+  return f.format(typeof value === "string" ? new Date(value) : value);
 }
 export function formatRelativeTime(language: UiLanguage, value: number, unit: Intl.RelativeTimeFormatUnit): string {
-  return new Intl.RelativeTimeFormat(language, { numeric: "auto" }).format(value, unit);
+  let f = relativeFormatters.get(language);
+  if (!f) {
+    f = new Intl.RelativeTimeFormat(language, { numeric: "auto" });
+    relativeFormatters.set(language, f);
+  }
+  return f.format(value, unit);
 }
 
 const PLURALS = {
@@ -81,3 +107,36 @@ export function usePlural() {
   const { prefs } = usePrefs();
   return useCallback((key: PluralKey, count: number) => translatePlural(prefs.language, key, count), [prefs.language]);
 }
+
+/**
+ * Locale-bound formatting for UI values — the call-site form of the helpers
+ * above. Dates, times, numbers and counts rendered anywhere in components
+ * should go through this hook (verify:i18n rejects raw toLocale* calls), so
+ * a fa reader sees Persian digits and Persian date patterns everywhere.
+ */
+export function useFormat() {
+  const { prefs } = usePrefs();
+  const language = prefs.language;
+  return useMemo(
+    () => ({
+      /** The active UI language — for pure helpers that format outside hooks. */
+      language,
+      /** e.g. 1,234 — digits and separators follow the locale. */
+      number: (value: number, options?: Intl.NumberFormatOptions) => formatNumber(language, value, options),
+      /** Any explicit date style. */
+      date: (value: Date | number | string, options?: Intl.DateTimeFormatOptions) => formatDate(language, value, options),
+      /** The bubble clock — "10:20". */
+      time: (value: Date | number | string) => formatDate(language, value, { hour: "2-digit", minute: "2-digit" }),
+      /** Date + time for lists and histories. */
+      dateTime: (value: Date | number | string) =>
+        formatDate(language, value, { dateStyle: "medium", timeStyle: "short" }),
+      /** Medium date without a time. */
+      day: (value: Date | number | string) => formatDate(language, value, { dateStyle: "medium" }),
+      relative: (value: number, unit: Intl.RelativeTimeFormatUnit) => formatRelativeTime(language, value, unit),
+    }),
+    [language],
+  );
+}
+
+/** The shape returned by useFormat — for pure helpers that take formatting in. */
+export type UiFormat = ReturnType<typeof useFormat>;

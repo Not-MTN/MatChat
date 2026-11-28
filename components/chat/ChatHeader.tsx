@@ -1,5 +1,6 @@
 "use client";
-import { memo } from "react";
+import { memo, useRef } from "react";
+import { captureHeroFrom, useHeroFlight, type HeroFrom } from "@/components/motion/hero";
 import type { ChatSummary } from "@/lib/chat-format";
 import { lastSeenText } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
@@ -37,7 +38,7 @@ type ChatHeaderProps = {
   title: string;
   subtitle: { text: string; online: boolean } | null;
   onBack?: () => void;
-  onOpenProfile?: () => void;
+  onOpenProfile?: (heroFrom?: HeroFrom | null) => void;
   onNotAvailable: (what: string) => void;
   /** Open the in-chat search panel under this header. */
   onSearchInChat?: () => void;
@@ -45,6 +46,8 @@ type ChatHeaderProps = {
   searching?: boolean;
   focusMode?: boolean;
   onToggleFocus?: () => void;
+  /** The tapped row's avatar rect — this header avatar grows out of it (7.3). */
+  heroFrom?: HeroFrom | null;
 };
 
 function ChatHeaderView({
@@ -57,7 +60,11 @@ function ChatHeaderView({
   searching,
   focusMode,
   onToggleFocus,
+  heroFrom = null,
 }: ChatHeaderProps) {
+  // The row → conversation transition lands here, on the header avatar.
+  const headerAvatarRef = useRef<HTMLSpanElement>(null);
+  useHeroFlight(headerAvatarRef, heroFrom);
   /*
    * The header no longer publishes `--mc-topbar-h` itself. The mini player has
    * to dock beneath everything that sits above the messages — topics, pinned
@@ -77,7 +84,7 @@ function ChatHeaderView({
       )}
 
       <button
-        onClick={onOpenProfile}
+        onClick={(e) => onOpenProfile?.(captureHeroFrom(headerAvatarRef.current ?? e.currentTarget))}
         className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1 py-1 text-start transition-colors hover:bg-hover sm:gap-3 sm:px-1.5"
       >
         {chat?.type === "saved" ? (
@@ -85,7 +92,9 @@ function ChatHeaderView({
             <BookmarkIcon />
           </span>
         ) : (
-          <Avatar label={title} src={chat?.peer?.image} size={38} online={chat?.peer?.isOnline} />
+          <span ref={headerAvatarRef} className="shrink-0">
+            <Avatar label={title} src={chat?.peer?.image} size={38} online={chat?.peer?.isOnline} />
+          </span>
         )}
         <span className="min-w-0">
           <span className="flex min-w-0 items-center gap-1">
@@ -211,7 +220,7 @@ function ChatHeaderView({
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></svg>
         </button>
       )}
-      <IconButton label="Chat info" onClick={onOpenProfile}>
+      <IconButton label="Chat info" onClick={() => onOpenProfile?.()}>
         <MoreVert />
       </IconButton>
     </header>
@@ -225,6 +234,8 @@ export const ChatHeader = memo(ChatHeaderView, (a, b) =>
   a.subtitle?.online === b.subtitle?.online &&
   a.onBack === b.onBack &&
   a.onOpenProfile === b.onOpenProfile &&
+  // Reference identity is the right test: a new tap captures a new rect.
+  a.heroFrom === b.heroFrom &&
   a.onNotAvailable === b.onNotAvailable &&
   a.onSearchInChat === b.onSearchInChat &&
   a.searching === b.searching &&

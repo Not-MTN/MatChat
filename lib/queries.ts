@@ -113,6 +113,7 @@ import {
   SYSTEM_MESSAGE_TTL_MS,
 } from "@/lib/constants";
 import { deleteObject, errorChainText, objectKeyUploader, servingUrlFor } from "@/lib/storage";
+import { parentKeyOfThumb, thumbKeyFor } from "@/lib/media/thumb";
 import { isAvatarKey } from "@/lib/blob-stores";
 import { escapeLikePattern } from "@/lib/like";
 import { computeSafetyNumber } from "@/lib/secret-fingerprint";
@@ -2230,6 +2231,8 @@ type RawAttachment = {
   width: number | null;
   height: number | null;
   duration: number | null;
+  thumbUrl: string | null;
+  dominantColor: string | null;
   /**
    * Secret-chat encryption marker, as stored: the nonce, the ciphertext size, and
    * (on a version-2 marker) where in the sender's ratchet the file's key sits.
@@ -2260,6 +2263,9 @@ function toAttachmentRow(a: RawAttachment): MessageRow["attachments"][number] {
    * authorized route, so a genuinely public store keeps its CDN URL.
    */
   rest.url = servingUrlFor(a.key, a.url);
+  // Same re-derivation for the generated thumbnail: a stale stored store-URL
+  // would 404 while the object sits intact behind our own route.
+  rest.thumbUrl = a.thumbUrl != null ? servingUrlFor(a.key ? thumbKeyFor(a.key) : null, a.thumbUrl) : null;
   if (encIv == null || encLen == null) return { ...rest, enc: null };
   const enc =
     encEpoch != null && encN != null
@@ -2445,6 +2451,8 @@ async function hydrateMessages(
         width: attachments.width,
         height: attachments.height,
         duration: attachments.duration,
+        thumbUrl: attachments.thumbUrl,
+        dominantColor: attachments.dominantColor,
         encIv: attachments.encIv,
         encLen: attachments.encLen,
         encEpoch: attachments.encEpoch,
@@ -2904,6 +2912,9 @@ export type NewAttachment = {
   width?: number | null;
   height?: number | null;
   duration?: number | null;
+  /** Generated image variants (shared with the original row on forwards). */
+  thumbUrl?: string | null;
+  dominantColor?: string | null;
   /**
    * A secret chat's attachment arrives already encrypted; this is the marker the
    * server stores so it can tell that from a plaintext upload. Null elsewhere.
@@ -3040,6 +3051,8 @@ export async function createMessage(
         width: a.width ?? null,
         height: a.height ?? null,
         duration: a.duration ?? null,
+        thumbUrl: a.thumbUrl ?? null,
+        dominantColor: a.dominantColor ?? null,
         encIv: a.enc?.iv ?? null,
         encLen: a.enc?.len ?? null,
         encEpoch: a.enc?.e ?? null,
@@ -3814,6 +3827,9 @@ export async function canReadObjectKey(
   viewerId: string,
   key: string
 ): Promise<boolean> {
+  // A generated thumbnail is authorized exactly like its original: the derived
+  // object carries no rights of its own (DESIGN_BACKLOG 6.5).
+  key = parentKeyOfThumb(key) ?? key;
   if (isAvatarKey(key)) return true;
   // Public pack art is shared intentionally, but only when the pack creator is
   // also the object's uploader. A forged pack cannot publish another user's key.
@@ -4920,6 +4936,8 @@ export async function forwardMessage(
             width: a.width ?? null,
             height: a.height ?? null,
             duration: a.duration ?? null,
+            thumbUrl: a.thumbUrl ?? null,
+            dominantColor: a.dominantColor ?? null,
           }))
         : undefined,
       // Snapshot copy without re-resolve (forwardedFromName precedent): the

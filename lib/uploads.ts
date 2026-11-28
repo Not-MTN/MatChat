@@ -9,12 +9,14 @@ import {
   activeBackend,
   chooseBlobStore,
   deleteObject,
+  getObject,
   isValidObjectKey,
   maxObjectBytes,
   newObjectKey,
   noteBlobStoreFailure,
   objectUrl,
   poolConfigured,
+  putObject,
   poolForKind,
   recordBlobWrite,
   songsBlobConfigured,
@@ -33,6 +35,7 @@ import {
   type PresignedUpload,
 } from "./upload-direct";
 import { hasCapability } from "./permissions";
+import { deriveThumb, isThumbableImage, thumbKeyFor } from "./media/thumb";
 import { logger } from "./log";
 
 /**
@@ -451,6 +454,11 @@ export async function completeUpload(params: {
     });
   }
 
+  // The flip to `completed` is the one moment a derived thumbnail is made: the
+  // bytes are confirmed and in the store, and the colour it yields is written
+  // with the flip so retries stay pure row reads.
+  const dominantColor = await ensureImageVariants(intent.objectKey, contentType);
+
   const now = new Date();
   const [updated] = await db
     .update(uploadIntents)
@@ -458,6 +466,7 @@ export async function completeUpload(params: {
       status: "completed",
       actualSize: stat.size,
       detectedType: contentType,
+      dominantColor,
       expiresAt: new Date(now.getTime() + COMPLETED_UPLOAD_TTL_MS),
       updatedAt: now,
     })
@@ -471,7 +480,7 @@ export async function completeUpload(params: {
   // declared). Advisory: the response does not wait on it.
   if (updated && backend === "blob") void recordBlobWrite(storeRefForKey(intent.objectKey), stat.size, db);
 
-  return metadataFor(updated ?? { ...intent, status: "completed", actualSize: stat.size, detectedType: contentType }, contentType);
+  return metadataFor(updated ?? { ...intent, status: "completed", actualSize: stat.size, detectedType: contentType, dominantColor }, contentType);
 }
 
 export type CompletedUpload = ReturnType<typeof metadataFor>;
@@ -573,7 +582,41 @@ function metadataFor(intent: UploadIntentRow, contentType: string) {
     size: intent.actualSize ?? 0,
     mimeType: contentType,
     storage: intent.storage as StorageBackend,
+    /** Generated image variants — null for non-images and legacy rows. */
+    thumbUrl: (intent.objectKey && isThumbableImage(contentType) ? objectUrl(thumbKeyFor(intent.objectKey)) : null) as string | null,
+    dominantColor: intent.dominantColor ?? null,
   };
+}
+
+/**
+ * Generate (once) the derived thumbnail of an image upload and return its
+ * dominant colour (DESIGN_BACKLOG 6.5). Called at the moment the upload flips
+ * to `completed` — never on the retry path, where completion is a pure row
+ * read (the colour lives on the intent row precisely so retries need not
+ * re-measure anything). A missing thumb at serve time is not fatal either —
+ * /api/files derives on demand — so this never blocks or fails a completion;
+ * at worst a row shows the original until it does.
+ */
+async function ensureImageVariants(
+  objectKey: string,
+  contentType: string,
+): Promise<string | null> {
+  if (!isThumbableImage(contentType)) return null;
+  const thumbKey = thumbKeyFor(objectKey);
+  try {
+    const original = await getObject(objectKey);
+    if (!original) return null;
+    const derived = await deriveThumb(original.body);
+    if (!derived) return null;
+    await putObject({ key: thumbKey, body: new Uint8Array(derived.webp), contentType: "image/webp" });
+    return derived.dominantColor;
+  } catch (err) {
+    logger.warn("thumbnail derivation failed — rows fall back to the original", {
+      code: "thumb_derive_failed",
+      err,
+    });
+    return null;
+  }
 }
 
 const INTENT_KIND_RE = new RegExp(`^${KEY_PREFIX_PATTERN}\\/([a-z_]+)\\/`);
@@ -596,6 +639,9 @@ export async function recordProxiedUpload(params: {
 }): Promise<void> {
   const { db } = { db: params.db };
   const now = new Date();
+  // Same flip-time variant pass as the direct path (see completeUpload): the
+  // thumb is derived once, now, and its colour is written with the flip.
+  const dominantColor = await ensureImageVariants(params.objectKey, params.contentType);
   if (params.intentId) {
     const completed = await db
       .update(uploadIntents)
@@ -603,6 +649,7 @@ export async function recordProxiedUpload(params: {
         status: "completed",
         actualSize: params.size,
         detectedType: params.contentType,
+        dominantColor,
         expiresAt: new Date(now.getTime() + COMPLETED_UPLOAD_TTL_MS),
         updatedAt: now,
       })
@@ -630,6 +677,7 @@ export async function recordProxiedUpload(params: {
       status: "completed",
       actualSize: params.size,
       detectedType: params.contentType,
+      dominantColor,
       storage: storeForKey(params.objectKey) === "songs" ? "songs" : (await activeStorageName()),
       expiresAt: new Date(now.getTime() + COMPLETED_UPLOAD_TTL_MS),
       updatedAt: now,

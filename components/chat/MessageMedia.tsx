@@ -2,7 +2,8 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { captureHeroFrom, type HeroFrom } from "@/components/motion/hero";
+import { toastInfo } from "@/lib/ui-toast";
 import type { MessageAttachment } from "@/lib/chat-format";
 import {
   matchatTrackFromAttachment,
@@ -69,6 +70,8 @@ export function MessageAttachments({
   const [idx, setIdx] = useState(0);
   /** Index currently open in the viewer, or null when it is closed. */
   const [viewing, setViewing] = useState<number | null>(null);
+  /** The tapped tile's rect — the viewer grows out of it (7.3). */
+  const [heroFrom, setHeroFrom] = useState<HeroFrom | null>(null);
 
   // Only photos and videos are viewable; audio and documents keep their own
   // affordances. The viewer pages through THIS message's viewable items, so the
@@ -80,9 +83,12 @@ export function MessageAttachments({
       a.type === "video_message" ||
       a.type === "gif"
   );
-  const openViewer = (a: MessageAttachment) => {
+  const openViewer = (a: MessageAttachment, from?: HeroFrom | null) => {
     const at = viewable.findIndex((v) => v.id === a.id);
-    if (at >= 0) setViewing(at);
+    if (at >= 0) {
+      setHeroFrom(from ?? null);
+      setViewing(at);
+    }
   };
 
   if (attachments.length === 0) return null;
@@ -96,6 +102,7 @@ export function MessageAttachments({
         onClose={() => setViewing(null)}
         caption={caption}
         protectedView={timed}
+        heroFrom={heroFrom}
       />
     ) : null;
 
@@ -184,7 +191,7 @@ function AttachmentView({
 }: {
   a: MessageAttachment;
   mine: boolean;
-  onOpen?: (a: MessageAttachment) => void;
+  onOpen?: (a: MessageAttachment, heroFrom?: HeroFrom | null) => void;
   timed?: boolean;
   caption?: string | null;
 }) {
@@ -210,7 +217,7 @@ function AttachmentView({
         <div className="mt-1.5">
           <button
             type="button"
-            onClick={() => onOpen?.(a)}
+            onClick={(e) => onOpen?.(a, captureHeroFrom(e.currentTarget))}
             aria-label={translateStaticLabel("Open GIF")}
             className="media-ring relative block overflow-hidden rounded-[var(--radius-md)] bg-black/20 ring-1 ring-white/10"
             style={{ aspectRatio: String(ratio), width: "min(280px, 100%)" }}
@@ -382,7 +389,19 @@ function AttachmentImage({
   if (!encrypted) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
-      <img src={a.url} alt={alt} loading="lazy" draggable={false} className={className} />
+      <img
+        // The generated thumbnail is the row's preview (DESIGN_BACKLOG 6.5);
+        // the viewer alone loads the original. Legacy rows without variants
+        // fall back to the full image — the old behaviour, not a blank.
+        src={a.thumbUrl ?? a.url}
+        alt={alt}
+        loading="lazy"
+        draggable={false}
+        className={className}
+        // The dominant colour paints behind the thumb the instant the row
+        // renders — colour before even a few kilobytes arrive.
+        style={a.dominantColor ? { backgroundColor: a.dominantColor } : undefined}
+      />
     );
   }
   if (blobUrl) {
@@ -412,6 +431,17 @@ function AttachmentImage({
             }
           : undefined
       }
+      onKeyDown={
+        error
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                void load();
+              }
+            }
+          : undefined
+      }
     >
       {error ? "Couldn't open — tap to retry" : progress ? progressBytesLabel(progress) : "…"}
     </span>
@@ -437,7 +467,7 @@ function PhotoBubble({
 }: {
   a: MessageAttachment;
   timed: boolean;
-  onOpen?: (a: MessageAttachment) => void;
+  onOpen?: (a: MessageAttachment, heroFrom?: HeroFrom | null) => void;
   caption?: string | null;
 }) {
   const translateStaticLabel = usePersianText();
@@ -452,13 +482,14 @@ function PhotoBubble({
     return (
       <div
         className="media-ring relative mt-1.5 select-none overflow-hidden rounded-xl ring-1 ring-white/10 no-print"
+        role="presentation"
         onContextMenu={(e) => e.preventDefault()}
         onDragStart={(e) => e.preventDefault()}
       >
         {blobUrl ? (
           <button
             type="button"
-            onClick={() => onOpen?.(a)}
+            onClick={(e) => onOpen?.(a, captureHeroFrom(e.currentTarget))}
             aria-label={`Open ${a.filename ?? "photo"}`}
             className="block"
           >
@@ -512,12 +543,12 @@ function PhotoBubble({
     <div className="mt-1.5">
       <button
         type="button"
-        onClick={() => {
+        onClick={(e) => {
           if (isSpoiler && !spoilerRevealed) {
             setSpoilerRevealed(true);
             return;
           }
-          onOpen?.(a);
+          onOpen?.(a, captureHeroFrom(e.currentTarget));
         }}
         aria-label={`Open ${a.filename ?? "photo"}`}
         className="media-ring relative block overflow-hidden rounded-xl ring-1 ring-white/10"
@@ -561,7 +592,7 @@ function VideoBubble({
 }: {
   a: MessageAttachment;
   timed: boolean;
-  onOpen?: (a: MessageAttachment) => void;
+  onOpen?: (a: MessageAttachment, heroFrom?: HeroFrom | null) => void;
 }) {
   const translateStaticLabel = usePersianText();
   const { blobUrl, progress, error, load } = useAttachmentMedia(a, { immediate: timed });
@@ -595,6 +626,7 @@ function VideoBubble({
       className={`media-ring relative mt-1.5 max-w-[320px] overflow-hidden rounded-xl ring-1 ring-white/10 ${
         timed ? "select-none no-print" : ""
       }`}
+      role="presentation"
       onContextMenu={timed ? (e) => e.preventDefault() : undefined}
       onDragStart={timed ? (e) => e.preventDefault() : undefined}
     >
@@ -643,7 +675,7 @@ function VideoBubble({
       {onOpen && (
         <button
           type="button"
-          onClick={() => onOpen(a)}
+          onClick={(e) => onOpen(a, captureHeroFrom(e.currentTarget.parentElement))}
           aria-label={translateStaticLabel("Open video full screen")}
           className="absolute end-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/50 text-white/85 transition-colors hover:bg-black/70 hover:text-white"
         >
@@ -669,7 +701,7 @@ function VideoMessageCircle({
 }: {
   a: MessageAttachment;
   timed: boolean;
-  onOpen?: (a: MessageAttachment) => void;
+  onOpen?: (a: MessageAttachment, heroFrom?: HeroFrom | null) => void;
 }) {
   const translateStaticLabel = usePersianText();
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -855,7 +887,7 @@ function VideoMessageCircle({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onOpen(a);
+              onOpen(a, captureHeroFrom(e.currentTarget.parentElement));
             }}
             aria-label={translateStaticLabel("Open video message full screen")}
             className="absolute -end-1.5 -top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-panel text-mist shadow-lg ring-1 ring-line transition-colors hover:text-ink"
@@ -1320,11 +1352,11 @@ function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
         // download; fall back to a real download so the file is never lost.
         if (!win) {
           saveLocal(local);
-          toast("File downloaded", { description: `${a.filename || "File"} — saved to your device.` });
+          toastInfo("File downloaded", { description: `${a.filename || "File"} — saved to your device.` });
         }
       } else {
         saveLocal(local);
-        toast("File downloaded", { description: `${a.filename || "File"} — saved to your device.` });
+        toastInfo("File downloaded", { description: `${a.filename || "File"} — saved to your device.` });
       }
     } finally {
       setOpening(false);

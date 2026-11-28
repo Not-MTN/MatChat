@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import "./globals.css";
 import { Providers } from "@/components/providers";
 import { ThemedToaster } from "@/components/ThemedToaster";
+import { LiveRegion } from "@/lib/announce";
 import { splashImages } from "@/lib/splash-images";
 import { PREFS_STORAGE_KEY } from "@/lib/app-prefs";
 
@@ -80,6 +81,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <Providers>
           {children}
           <ThemedToaster />
+          <LiveRegion />
         </Providers>
       </body>
     </html>

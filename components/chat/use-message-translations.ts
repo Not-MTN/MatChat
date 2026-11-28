@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useState } from "react";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import type { MessageRow } from "@/lib/chat-format";
 import { translateMessage } from "@/lib/on-device-translate";
 
@@ -42,7 +42,7 @@ export function useMessageTranslations(target: "en" | "fa") {
       const result = await translateMessage(body, target);
       setTranslatingId((current) => (current === message.id ? null : current));
       if (!result.ok) {
-        toast(
+        toastInfo(
           result.reason === "unsupported"
             ? "This browser can't translate on-device"
             : "Couldn't translate that message",

@@ -4,7 +4,7 @@ import { Trans as PersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toastInfo, toastOk } from "@/lib/ui-toast";
 import { useRedeemInvite } from "@/lib/chat-queries";
 import type { InvitePreview } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
@@ -52,13 +52,13 @@ export default function InvitePage() {
   const join = () => {
     redeem.mutate(code, {
       onSuccess: (result) => {
-        toast.success(result.already ? "You're already in this group" : "Joined the group");
+        toastOk(result.already ? "You're already in this group" : "Joined the group");
         router.push(`/?chat=${encodeURIComponent(result.chatId)}`);
       },
       onError: (err) => {
         const message = (err as Error)?.message || "Couldn't join this group";
         setJoinError(message);
-        toast(message);
+        toastInfo(message);
       },
     });
   };

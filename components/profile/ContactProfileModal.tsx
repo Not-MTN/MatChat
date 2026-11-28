@@ -1,8 +1,8 @@
 "use client";
-import { Trans as PersianText, useT as usePersianText, useT as useUiText } from "@/lib/i18n";
-import React, { useState } from "react";
+import { Trans as PersianText, useFormat, useT as usePersianText, useT as useUiText } from "@/lib/i18n";
+import React, { useRef, useState } from "react";
 import { ReportForm } from "@/components/chat/ReportForm";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import {
   useAddContact,
   useContacts,
@@ -27,6 +27,7 @@ import { Modal } from "@/components/ui/Modal";
 import { VerifiedTick } from "@/components/ui/VerifiedTick";
 import { useOfficialCheck } from "@/lib/staff";
 import { EmojiStatusBadge } from "@/components/chat/CustomEmoji";
+import { useHeroFlight, type HeroFrom } from "@/components/motion/hero";
 import {
   DiscordActivityList,
   DiscordBadgeRow,
@@ -63,6 +64,7 @@ export function ContactProfileModal({
   onStartSecretChat,
   onSelectUser,
   onEditSelfProfile,
+  heroFrom = null,
 }: {
   open: boolean;
   onClose: () => void;
@@ -74,9 +76,15 @@ export function ContactProfileModal({
   onSelectUser?: (userId: string) => void;
   /** Open EditProfileModal when viewing your own full profile. */
   onEditSelfProfile?: () => void;
+  /** The tapped avatar's rect — the hero grows out of it (7.3). */
+  heroFrom?: HeroFrom | null;
 }) {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   const translateStaticLabel = usePersianText();
+  // The open transition: the hero avatar grows out of the tapped avatar (7.3).
+  const heroAvatarRef = useRef<HTMLDivElement>(null);
+  useHeroFlight(heroAvatarRef, heroFrom, open && !!userId);
   const [activeTab, setActiveTab] = useState<ProfileTab>("about");
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [reporting, setReporting] = useState(false);
@@ -133,13 +141,13 @@ export function ContactProfileModal({
     if (!userId) return;
     if (isSaved) {
       removeContact.mutate(userId, {
-        onSuccess: () => toast.success("Removed from contacts"),
-        onError: (err) => toast((err as Error)?.message || "Couldn't remove this contact"),
+        onSuccess: () => toastOk("Removed from contacts"),
+        onError: (err) => toastInfo((err as Error)?.message || "Couldn't remove this contact"),
       });
     } else {
       addContact.mutate(userId, {
-        onSuccess: () => toast.success("Added to contacts"),
-        onError: (err) => toast((err as Error)?.message || "Couldn't add this contact"),
+        onSuccess: () => toastOk("Added to contacts"),
+        onError: (err) => toastInfo((err as Error)?.message || "Couldn't add this contact"),
       });
     }
   };
@@ -151,7 +159,7 @@ export function ContactProfileModal({
         window.dispatchEvent(new CustomEvent("matchat:open-chat", { detail: { chatId: id } }));
         onClose();
       },
-      onError: (err) => toast.error((err as Error)?.message || "Couldn't open chat"),
+      onError: (err) => toastBad((err as Error)?.message || "Couldn't open chat"),
     });
   };
 
@@ -184,7 +192,7 @@ export function ContactProfileModal({
       <div
         data-discord-full-modal=""
         data-card-frame={pStyle?.cardFrame && pStyle.cardFrame !== "none" ? pStyle.cardFrame : undefined}
-        className={`relative rounded-2xl ${theme.hasCustomTheme ? "text-[#f2f3f5]" : "text-ink"} ${
+        className={`relative rounded-2xl ${theme.hasCustomTheme ? "text-custom-ink" : "text-ink"} ${
           theme.frame?.className ?? ""
         }`}
         style={{
@@ -229,7 +237,7 @@ export function ContactProfileModal({
                     <DotsHorizontal />
                   </button>
                   {moreMenuOpen && (
-                    <div className="absolute end-0 top-11 z-40 w-48 overflow-hidden rounded-xl border border-white/15 bg-[#111214] p-1 text-white shadow-2xl">
+                    <div className="absolute end-0 top-11 z-40 w-48 overflow-hidden rounded-xl border border-white/15 bg-popout-dark p-1 text-white shadow-2xl">
                       {canCopyLook && (
                         <button
                           type="button"
@@ -254,9 +262,9 @@ export function ContactProfileModal({
                             { userId, blocked: blocking },
                             {
                               onSuccess: () =>
-                                toast.success(blocking ? "Blocked" : "Unblocked"),
+                                toastOk(blocking ? "Blocked" : "Unblocked"),
                               onError: (err) =>
-                                toast.error((err as Error)?.message || "Couldn't update block"),
+                                toastBad((err as Error)?.message || "Couldn't update block"),
                             }
                           );
                         }}
@@ -300,6 +308,7 @@ export function ContactProfileModal({
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="-mt-12 flex min-w-0 flex-wrap items-end gap-3">
                 <div
+                  ref={heroAvatarRef}
                   className="shrink-0 p-[6px]"
                   style={{
                     backgroundColor: cutout,
@@ -573,11 +582,7 @@ export function ContactProfileModal({
                         label={localizedUi("Member Since")}
                         icon={<CalendarIcon />}
                       >
-                        {new Date(profile.createdAt).toLocaleDateString(undefined, {
-                          month: "long",
-                          day: "numeric",
-                          year: "numeric",
-                        })}
+                        {fmt.date(profile.createdAt, { month: "long", day: "numeric", year: "numeric" })}
                       </MetaItem>
 
                       {profile.location ? (
@@ -639,7 +644,7 @@ export function ContactProfileModal({
                             !profile.isSelf
                               ? () => {
                                   handleOpenDm();
-                                  toast.success("Opened DM — launch your game challenge from the + bar!");
+                                  toastOk("Opened DM — launch your game challenge from the + bar!");
                                 }
                               : undefined
                           }

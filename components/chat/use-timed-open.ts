@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import type { MessageRow } from "@/lib/chat-format";
 import { chatKeys, prepareTimedMessage, useOpenTimedMessage } from "@/lib/chat-queries";
@@ -119,14 +119,14 @@ export function useTimedOpen(
           if (transform) {
             // Streaming is not a fallback here: the URL serves ciphertext, and a
             // player pointed at it would show noise rather than the file.
-            toast("Couldn't open this file", {
+            toastInfo("Couldn't open this file", {
               description: (err as Error)?.message ?? "This device can't decrypt it.",
             });
             return;
           }
           // Pre-download impossible — degrade honestly to streaming.
           allowStreamFallback(attachment.url);
-          toast("Slow connection", {
+          toastInfo("Slow connection", {
             description: "Opening without pre-downloading — playback may buffer.",
           });
         }
@@ -142,7 +142,7 @@ export function useTimedOpen(
           // device): drop it and let the sweep finish the job.
           expireTimedLocally();
         } else {
-          toast("Couldn't open this message", {
+          toastInfo("Couldn't open this message", {
             description: (err as Error)?.message,
           });
         }

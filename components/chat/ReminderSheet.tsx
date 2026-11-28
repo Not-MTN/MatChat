@@ -1,6 +1,6 @@
 "use client";
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastOk } from "@/lib/ui-toast";
 import { Modal } from "@/components/ui/Modal";
 import { Trans, useT } from "@/lib/i18n";
 
@@ -21,7 +21,7 @@ export function ReminderSheet({ messageId, onClose }: { messageId: string | null
         body: JSON.stringify({ messageId, remindAt: at.toISOString() }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || t("Could not save reminder."));
-      toast.success(t("Reminder saved")); onClose();
+      toastOk("Reminder saved"); onClose();
     } catch (e) { setError(e instanceof Error ? e.message : t("Could not save reminder.")); }
     finally { setBusy(false); }
   };

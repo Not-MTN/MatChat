@@ -1,7 +1,7 @@
 "use client";
 import { Trans as PersianText } from "@/lib/i18n";
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastInfo } from "@/lib/ui-toast";
 import { Modal } from "@/components/ui/Modal";
 import { userLabel, type ChatSummary } from "@/lib/chat-format";
 import { GAME_KINDS, engineFor, kindIcon, kindLabel, seatRangeOf } from "@/lib/games";
@@ -131,12 +131,12 @@ function Body({
             );
           }
           if (result.existed) {
-            toast("That invite was already sent — here it is.");
+            toastInfo("That invite was already sent — here it is.");
           }
         },
         onError: (err) => {
           setPicked(null);
-          toast.error(err instanceof Error ? err.message : "Couldn't send the invite");
+          toastBad(err instanceof Error ? err.message : "Couldn't send the invite");
         },
       }
     );

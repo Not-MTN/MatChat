@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { useT } from "@/lib/i18n";
-import { toast } from "sonner";
+import { toastBad, toastInfo } from "@/lib/ui-toast";
 
 /**
  * "Cached media — 84 MB — Clear" (4.31).
@@ -68,13 +68,13 @@ export function CachedMediaRow() {
         }
       }
       await read();
-      toast(t("Cleared what MatChat was holding"));
+      toastInfo("Cleared what MatChat was holding");
     } catch {
-      toast.error(t("Couldn't clear cached media"));
+      toastBad("Couldn't clear cached media");
     } finally {
       setBusy(false);
     }
-  }, [read, t]);
+  }, [read]);
 
   const size =
     usage == null

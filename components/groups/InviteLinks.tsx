@@ -2,7 +2,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText } from "@/lib/i18n";
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastInfo, toastOk } from "@/lib/ui-toast";
 import {
   useChannelInvites,
   useCreateChannelInvite,
@@ -63,11 +63,11 @@ export function InviteLinks({ chatId, kind }: { chatId: string; kind: "group" | 
     const url = linkFor(code);
     try {
       await navigator.clipboard.writeText(url);
-      toast.success("Invite link copied");
+      toastOk("Invite link copied");
     } catch {
       // Clipboard access can be denied; showing the link still lets the user
       // copy it by hand rather than leaving them with a dead button.
-      toast(url);
+      toastInfo(url);
     }
   };
 

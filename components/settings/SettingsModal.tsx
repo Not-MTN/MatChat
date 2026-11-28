@@ -7,7 +7,7 @@ import { UsageRow } from "./UsageRow";
 import React, { startTransition, useCallback, useEffect, useMemo, useState } from "react";
 import { parseQuietHours } from "@/lib/quiet-hours";
 import { PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH } from "@/lib/validation";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { useMe, useUpdateMe, useUpdateSettings, useSessions, useRevokeSession, useChats, useChangeEmail } from "@/lib/chat-queries";
 import { userLabel, type PrivacyScope, PRIVACY_LABELS, DEFAULT_PRIVACY } from "@/lib/chat-format";
 import { signOutAndLeave } from "@/lib/auth-client";
@@ -488,24 +488,24 @@ function AccountForm({
       fields.username = username.trim();
     }
     update.mutate(fields, {
-      onSuccess: () => toast.success("Account updated"),
-      onError: (err) => toast.error((err as Error).message || "Couldn't save"),
+      onSuccess: () => toastOk("Account updated"),
+      onError: (err) => toastBad((err as Error).message || "Couldn't save"),
     });
   };
 
   const setChannel = (id: string | null) => {
     update.mutate({ personalChannelId: id } as Parameters<typeof update.mutate>[0], {
-      onSuccess: () => toast.success(id ? "Personal channel linked" : "Personal channel removed"),
+      onSuccess: () => toastOk(id ? "Personal channel linked" : "Personal channel removed"),
     });
   };
 
   const startAddAccount = async () => {
     if (accounts.length >= MAX_SAVED_ACCOUNTS) {
-      toast.error("You can have at most 3 accounts on this device");
+      toastBad("You can have at most 3 accounts on this device");
       return;
     }
     if (!newUser || !newEmail) {
-      toast.error("Enter a username and email to check availability");
+      toastBad("Enter a username and email to check availability");
       return;
     }
     const res = await fetch(
@@ -516,7 +516,7 @@ function AccountForm({
     const eOk = body?.email?.available !== false;
     setAvail({ username: uOk, email: eOk });
     if (!uOk || !eOk) {
-      toast.error(!uOk && !eOk ? "Username and email are already in use" : !uOk ? "That username is already in use" : "That email is already in use");
+      toastBad(!uOk && !eOk ? "Username and email are already in use" : !uOk ? "That username is already in use" : "That email is already in use");
       return;
     }
     await signOutAndLeave(
@@ -531,7 +531,7 @@ function AccountForm({
     if (id === me?.id) {
       void signOutAndLeave();
     } else {
-      toast.success("Account removed from this device");
+      toastOk("Account removed from this device");
     }
   };
 
@@ -673,7 +673,7 @@ function AccountForm({
           <button
             onClick={() => {
               if (accounts.length >= MAX_SAVED_ACCOUNTS) {
-                toast.error("Maximum of 3 accounts reached");
+                toastBad("Maximum of 3 accounts reached");
                 return;
               }
               setAddOpen(true);
@@ -1053,11 +1053,11 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
       >
         <div className="relative h-[84px] w-full p-2.5" style={{ background: palette.canvas }}>
           <span
-            className="absolute start-2.5 top-2.5 block h-5 w-[58%] rounded-[10px] rounded-se-[4px]"
+            className="absolute start-2.5 top-2.5 block h-5 w-[58%] rounded-sm rounded-se-[4px]"
             style={{ background: palette.inBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
           />
           <span
-            className="absolute end-2.5 top-[34px] block h-5 w-[50%] rounded-[10px] rounded-ee-[4px]"
+            className="absolute end-2.5 top-[34px] block h-5 w-[50%] rounded-sm rounded-ee-[4px]"
             style={{ background: palette.outBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
           />
           <span
@@ -1155,7 +1155,7 @@ function ThemesPage({ onAdvanced }: { onAdvanced: () => void }) {
         (patch as Record<string, unknown>)[key] = DEFAULT_CHAT_PREFS[key];
       }
       setPrefs(patch);
-      toast.success("Appearance reset");
+      toastOk("Appearance reset");
     };
     return (
       <div className="space-y-3">
@@ -1280,7 +1280,7 @@ function LoginEmailSection({ email }: { email: string }) {
           setAvail(null);
         },
         onError: (err) => {
-          toast.error((err as Error)?.message || "Couldn't start the email change");
+          toastBad((err as Error)?.message || "Couldn't start the email change");
         },
       }
     );
@@ -1453,7 +1453,7 @@ function PrivacyPage({
       }
       setPrefs({ twoStep: enable });
       closeTwoStep();
-      toast.success(`Two-step verification ${enable ? "enabled" : "disabled"}`);
+      toastOk(`Two-step verification ${enable ? "enabled" : "disabled"}`);
       void refetch();
     } catch {
       setTwoStepError("Couldn't reach the server. Please try again.");
@@ -1663,7 +1663,7 @@ function DevicesPage() {
               onClick={() =>
                 revoke.mutate(s.id, {
                   onSuccess: () => {
-                    toast.success("Device signed out");
+                    toastOk("Device signed out");
                     void refetch();
                   },
                 })
@@ -1756,12 +1756,12 @@ function NotificationsPage() {
         const ok = await enablePush();
         setSubscribed(ok);
         setPermission(permissionState());
-        if (!ok) toast.error("Couldn't enable background notifications");
-        else toast.success("Background notifications on");
+        if (!ok) toastBad("Couldn't enable background notifications");
+        else toastOk("Background notifications on");
       } else {
         await disablePush();
         setSubscribed(false);
-        toast.success("Background notifications off");
+        toastOk("Background notifications off");
       }
     } finally {
       setBusy(false);
@@ -1771,7 +1771,7 @@ function NotificationsPage() {
   const askPermission = async () => {
     const next = await requestPermission();
     setPermission(next);
-    if (next === "denied") toast.error("Notifications are blocked in your browser settings");
+    if (next === "denied") toastBad("Notifications are blocked in your browser settings");
   };
 
   return (

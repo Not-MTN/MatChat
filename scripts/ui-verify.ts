@@ -18970,17 +18970,17 @@ async function main() {
     );
 
     /*
-     * 8.4 — jsx-a11y is on, with the hard rules as errors and the "this div is
-     * interactive" rules pinned at a warning budget. Without the budget a new
-     * unlabelled div slips in silently; with it as an error the 61 existing
-     * pointer affordances would have to be rewritten in one commit.
+     * 8.4 — jsx-a11y is on, with the hard rules as errors and the whole warning
+     * budget pinned at zero: the pointer-affordance debt this used to allow has
+     * been rewritten (roles, keyboard handlers, sliders), and the cap is the
+     * ratchet that keeps a new unlabelled div from slipping in silently.
      */
     const eslint = read("eslint.config.mjs");
     check(eslint.includes('"jsx-a11y/alt-text": "error"'), "jsx-a11y is enabled");
     check(eslint.includes('"jsx-a11y/aria-role": "error"'), "…with the rules that catch real bugs as errors");
     check(
-      read("package.json").includes('"lint": "eslint --max-warnings 61"'),
-      "…and a warning budget, so the count can fall but never rise"
+      read("package.json").includes('"lint": "eslint --max-warnings 0"'),
+      "…and a warning budget of zero, so the debt cannot come back"
     );
 
     /*
@@ -19124,7 +19124,7 @@ async function main() {
     );
     const hooks = read("components/chat/use-chat-uploads.ts");
     check(
-      hooks.includes("uploadAbortRef") && hooks.includes('toast("Upload cancelled")'),
+      hooks.includes("uploadAbortRef") && hooks.includes('toastInfo("Upload cancelled")'),
       "…and a cancel is reported as a decision, not as 'Upload failed'"
     );
 
@@ -19158,7 +19158,7 @@ async function main() {
       "…and a snooze goes through the same optimistic flag patch as mute, sharing one quiet predicate"
     );
     check(
-      list.includes("Snoozed until {when}") && list.includes("toLocaleTimeString"),
+      list.includes("Snoozed until {when}") && list.includes("fmt.time"),
       "a snoozed row says when it wakes, in the reader's clock, instead of a bare 'Muted'"
     );
 
@@ -19763,7 +19763,7 @@ async function main() {
     const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/music/ListeningBridge.tsx"), "utf8");
     check(src.includes('data-party-panel=""') && src.includes('data-party-listeners=""'), "party panel shows its listeners");
     check(src.includes("aria-expanded={drawerOpen}") && src.includes("aria-pressed={voted}"), "party panel and votes expose their state");
-    check(src.includes('toast.error(t("Could not update the listening party"))'), "failed party actions do not silently disappear");
+    check(src.includes('toastBad("Could not update the listening party")'), "failed party actions do not silently disappear");
     check(src.includes('action: "react"') && src.includes('action: "enqueue"') && src.includes('action: "popNext"'), "reactions, shared queue and host playback reach the party API");
   }
 
@@ -21441,6 +21441,246 @@ async function main() {
       popSrc.includes('data-popout-avatar=""') && popSrc.includes('data-avatar-flight=""') &&
       popSrc.includes("prefers-reduced-motion: reduce") && popSrc.includes("window.innerWidth < 640"),
       "the tapped avatar travels to the card, except on phone layouts and under reduced motion");
+  }
+
+  // ══ 64x. Dynamic accessibility: focus behaviour and silent-state announcements ════
+  section("64x. Dynamic accessibility — focus returns, dialogs named, silent flips announced");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+    const modal = read("components/ui/Modal.tsx");
+    check(
+      modal.includes("previouslyFocused") && modal.includes("FOCUSABLE"),
+      "the Modal traps Tab and hands focus back to the trigger on close"
+    );
+    check(
+      modal.includes('aria-modal="true"') && modal.includes("aria-labelledby"),
+      "…and every dialog is named and marked modal for screen readers"
+    );
+    const hook = read("components/use-dialog-focus.ts");
+    check(
+      hook.includes("previouslyFocused") && hook.includes("el.focus()"),
+      "overlays outside the Modal share one focus contract (useDialogFocus)"
+    );
+    for (const sheet of [
+      "components/music/FullPlayerSheet.tsx",
+      "components/music/QueueSheet.tsx",
+      "components/music/PlaylistSheet.tsx",
+      "components/music/MusicShareSheet.tsx",
+    ]) {
+      check(read(sheet).includes("useDialogFocus("), `${sheet.split("/").pop()} moves focus in and restores it on close`);
+    }
+    const share = read("components/music/MusicShareSheet.tsx");
+    check(
+      share.includes('role="dialog"') && share.includes('aria-modal="true"'),
+      "the share sheet is a named dialog, not a bare overlay"
+    );
+    const announceMod = read("lib/announce.tsx");
+    check(
+      announceMod.includes('aria-live="polite"') && announceMod.includes('role="status"'),
+      "one polite live region carries silent status changes"
+    );
+    const layout = read("app/layout.tsx");
+    check(layout.includes("<LiveRegion />"), "…and it is mounted in the app shell");
+    const list = read("components/chat/MessageList.tsx");
+    check(
+      list.includes("announce(localize(\"Still unsent\"))") && list.includes("announce(localize(\"Sent\"))"),
+      "a delivery mark that flips in place is announced — pending→sent and failures"
+    );
+  }
+
+  // ══ 65x. Media thumbnails in the rows (DESIGN_BACKLOG 6.5) ═════════════════
+  section("65x. Message rows preview thumbnails over the dominant colour, not originals");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const media = read("components/chat/MessageMedia.tsx");
+    check(
+      media.includes("a.thumbUrl ?? a.url"),
+      "a photo row renders the generated thumbnail, falling back to the original for legacy rows"
+    );
+    check(
+      media.includes("backgroundColor: a.dominantColor"),
+      "…over the dominant colour, so the row is coloured before any bytes arrive"
+    );
+    check(
+      media.includes("case \"gif\"") && media.split("src={a.url}").length > 2,
+      "animated GIFs and stickers keep their originals — their preview IS the animation"
+    );
+    const viewer = read("components/chat/MediaViewer.tsx");
+    check(
+      !viewer.includes("thumbUrl"),
+      "the media viewer alone loads the full original"
+    );
+  }
+
+  // ══ 66x. The Activity panel (notification centre, DESIGN_BACKLOG 5.3) ══════
+  section("66x. Activity centre deep-links, marks read, badges the menu row");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const sheet = read("components/ActivitySheet.tsx");
+    check(sheet.includes('data-testid="activity-item"'), "activity rows carry a testid");
+    check(
+      sheet.includes("onOpenMessage(item.chatId, item.messageId)"),
+      "opening a mention/reply/reaction deep-links to the message that produced it"
+    );
+    check(
+      sheet.includes("markAll") && sheet.includes("Mark all as read"),
+      "the panel can clear the batch in one gesture"
+    );
+    const menu = read("components/chat/MenuDrawer.tsx");
+    check(
+      menu.includes("activityUnread") && menu.includes("badge"),
+      "the menu row shows the unread count as a badge"
+    );
+    const page = read("app/(app)/page.tsx");
+    check(page.includes("useActivityUnread") && page.includes("<ActivityPanel"), "the centre is mounted and feeds the badge");
+  }
+
+  // ══ 67x. The token audit gate (DESIGN_BACKLOG 3.8) ═════════════════════════
+  section("67x. No raw design values outside the pinned, deliberate set");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+
+    // Walk every source file the way the bundle check does — the gate is
+    // about NEW escapes anywhere, not about one known directory.
+    const sources: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "scripts") continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(ts|tsx)$/.test(entry.name)) sources.push(full);
+      }
+    };
+    walk(path.join(root, "components"));
+    walk(path.join(root, "app"));
+    walk(path.join(root, "lib"));
+
+    const hexRe = /(text|bg|border|ring|from|to|via)-\[#[0-9a-fA-F]{3,8}\]/g;
+    const radiusRe = /rounded[a-z-]*-\[[0-9]+px\]/g;
+    const shadowRe = /shadow-\[/g;
+
+    // Hex classes are DONE: every repeated value is a named token in
+    // globals.css now. One literal hex in a class is one too many — a colour
+    // belongs in the theme where day mode can answer it.
+    const hexOffenders = sources.flatMap((f) => {
+      const text = fs.readFileSync(f, "utf8");
+      return [...text.matchAll(hexRe)].map((m) => `${path.relative(root, f)}: ${m[0]}`);
+    });
+    check(hexOffenders.length === 0, "no raw hex classes anywhere — colours live in the theme", hexOffenders[0] ?? "");
+
+    // Radii and coloured glows: deliberate one-off ART (logo shapes, artwork
+    // frames, the game table's lighting). Pinned by count per file so the set
+    // cannot quietly grow.
+    const allowedRadius: Record<string, number> = {
+      "components/auth/AuthShell.tsx": 2,
+      "components/chat/CustomEmoji.tsx": 1,
+      "components/music/FullPlayerSheet.tsx": 5,
+      "components/settings/SettingsModal.tsx": 2,
+      "app/(app)/page.tsx": 2,
+    };
+    const allowedShadow: Record<string, number> = {
+      "components/games/EightBallBoard.tsx": 5,
+      "components/groups/GroupVoiceLounge.tsx": 2,
+      "components/music/FullPlayerSheet.tsx": 4,
+      "components/music/PlayerScrubber.tsx": 2,
+      "components/profile/DiscordProfilePrimitives.tsx": 1,
+    };
+    const audit = (re: RegExp, allowed: Record<string, number>, label: string) => {
+      const offenders: string[] = [];
+      for (const f of sources) {
+        const rel = path.relative(root, f).replaceAll(path.sep, "/");
+        const count = (fs.readFileSync(f, "utf8").match(re) ?? []).length;
+        if (count === 0) continue;
+        if (allowed[rel] !== count) offenders.push(`${rel}: ${count} (allowed ${allowed[rel] ?? 0})`);
+      }
+      check(offenders.length === 0, `raw ${label} values stay inside their pinned allowance`, offenders[0] ?? "");
+    };
+    audit(radiusRe, allowedRadius, "radius");
+    audit(shadowRe, allowedShadow, "shadow");
+
+    // Settings is the screen people live in: not one raw value is allowed to
+    // hide in the IA — everything routes through the theme and the form kit.
+    for (const dir of ["components/settings", "app/settings"]) {
+      const base = path.join(root, dir);
+      if (!fs.existsSync(base)) continue;
+      const raw = sources
+        .filter((f) => f.startsWith(base))
+        .flatMap((f) => [...fs.readFileSync(f, "utf8").matchAll(new RegExp(`${hexRe.source}|${shadowRe.source}`, "g"))].map((m) => `${path.relative(root, f)}: ${m[0]}`));
+      check(raw.length === 0, `${dir} has zero raw colour/shadow values — the theme and form kit only`, raw[0] ?? "");
+    }
+  }
+
+  // ══ 68x. Shared-element transitions (DESIGN_BACKLOG 7.3) ═══════════════════
+  section("68x. Hero flights are WAAPI + reduced-motion aware; framer stays pinned");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const hero = read("components/motion/hero.ts");
+    check(hero.includes("el.animate("), "the flight is a Web Animations tween, not a runtime dependency");
+    check(
+      hero.includes("prefers-reduced-motion"),
+      "…and reduced motion renders the target in place — the transition is an enhancement"
+    );
+    check(
+      !/from\s+["']framer-motion["']/.test(hero),
+      "…the hero module itself never imports framer-motion (6.7's isolation)"
+    );
+
+    // The three families of 7.3, each wired end to end.
+    const viewer = read("components/chat/MediaViewer.tsx");
+    check(
+      viewer.includes("useHeroFlight(stageRef, heroFrom)"),
+      "tile → viewer: the media stage grows out of the tapped tile"
+    );
+    const profile = read("components/profile/ContactProfileModal.tsx");
+    check(
+      profile.includes("useHeroFlight(heroAvatarRef, heroFrom"),
+      "avatar → profile: the hero avatar grows out of the tapped avatar"
+    );
+    const header = read("components/chat/ChatHeader.tsx");
+    check(
+      header.includes("useHeroFlight(headerAvatarRef, heroFrom)"),
+      "row → conversation: the header avatar grows out of the tapped row"
+    );
+
+    // 6.7's isolation, now tree-wide: framer-motion is the drag runtime of
+    // PinnedReorderGroup and nothing else. A shared-element transition is a
+    // transform tween, not a reason to put a motion library in a chat chunk.
+    const offenders = ["components", "app", "lib"].flatMap((base) => {
+      const out: string[] = [];
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (
+            /\.(ts|tsx)$/.test(entry.name) &&
+            full !== path.join(root, "components/chat/PinnedReorderGroup.tsx") &&
+            /from\s+["']framer-motion["']/.test(fs.readFileSync(full, "utf8"))
+          )
+            out.push(path.relative(root, full));
+        }
+      };
+      if (fs.existsSync(path.join(root, base))) walk(path.join(root, base));
+      return out;
+    });
+    check(offenders.length === 0, "framer-motion is imported by PinnedReorderGroup alone", offenders[0] ?? "");
   }
 
   // ══ RESULT ═══════════════════════════════════════════════════════════════════

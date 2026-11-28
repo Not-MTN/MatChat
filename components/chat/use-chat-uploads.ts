@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import { maxBytesFor } from "@/lib/constants";
 import { establishSecretSession, sealSecretFileForUpload } from "@/lib/secret-chat";
 import {
@@ -114,7 +114,7 @@ export function useChatUploads({
         : "document");
       const limit = limits[effective] ?? maxBytesFor(effective);
       if (file.size > limit) {
-        toast(`${file.name} is too large`, {
+        toastInfo(`${file.name} is too large`, {
           description: `Max ${formatLimit(limit)} for this type.`,
         });
         continue;
@@ -278,10 +278,10 @@ export function useChatUploads({
       // saying "Upload failed" to someone who just pressed Cancel would be the
       // app arguing with them.
       if (isUploadCancel(err)) {
-        toast("Upload cancelled");
+        toastInfo("Upload cancelled");
       } else {
         console.error(err);
-        toast("Upload failed", { description: (err as Error)?.message });
+        toastInfo("Upload failed", { description: (err as Error)?.message });
       }
     } finally {
       uploadAbortRef.current = null;
@@ -349,10 +349,10 @@ export function useChatUploads({
       setMediaProgress(null);
       owners.current.onSendMedia([meta], "", null, batch);
     } catch (err) {
-      if (isUploadCancel(err)) toast("Upload cancelled");
+      if (isUploadCancel(err)) toastInfo("Upload cancelled");
       else {
         console.error(err);
-        toast("Couldn't send your recording", { description: (err as Error)?.message });
+        toastInfo("Couldn't send your recording", { description: (err as Error)?.message });
       }
     } finally {
       uploadAbortRef.current = null;

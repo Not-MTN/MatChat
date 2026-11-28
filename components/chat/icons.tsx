@@ -18,7 +18,8 @@ export function BookmarkIcon() {
 
 /**
  * Stopwatch, for anything with a countdown on it: a timed tile, a
- * self-destructing secret message, the composer button that arms one.
+ * self-destructing secret message, the composer button that arms one,
+ * saved reminders and call history.
  */
 export function TimerIcon({ size = 12 }: { size?: number }) {
   return (
@@ -35,6 +36,26 @@ export function TimerIcon({ size = 12 }: { size?: number }) {
       <circle cx="12" cy="13" r="8" />
       <path d="M12 9v4l2.5 2.5" />
       <path d="M9 2h6" />
+    </svg>
+  );
+}
+
+/** Bell — the Activity (notification) surface. */
+export function BellIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M6 9a6 6 0 1 1 12 0c0 4 1.5 5.5 2 6H4c.5-.5 2-2 2-6" />
+      <path d="M10 19a2 2 0 0 0 4 0" />
     </svg>
   );
 }

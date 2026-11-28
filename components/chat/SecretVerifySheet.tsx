@@ -1,5 +1,5 @@
 "use client";
-import { useT as useUiText } from "@/lib/i18n";
+import { useFormat, useT as useUiText, type UiFormat } from "@/lib/i18n";
 import { Trans as PersianText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { Modal } from "@/components/ui/Modal";
@@ -67,6 +67,7 @@ function SecretVerifyContent({
   peerName: string;
 }) {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   // `fresh`: the numbers on this screen are about to be compared with another
   // person's, so they are read again every time it opens (see useSecretIdentity).
   // Until that read has come back the numbers are not shown at all: a cached one
@@ -276,7 +277,7 @@ function SecretVerifyContent({
               role="alert"
               className="mt-3 rounded-xl border border-danger/40 bg-danger/10 p-3 text-[13px] font-medium text-danger"
             >
-              <PersianText text={"The number you verified on"} /> {shortDate(data.trusted?.trustedAt)} <PersianText text={"is no longer the number this chat uses."} /> {peerName} <PersianText text={"may have moved to a new device — or someone may be intercepting. Check it again before trusting this chat."} />
+              <PersianText text={"The number you verified on"} /> {shortDate(data.trusted?.trustedAt, fmt)} <PersianText text={"is no longer the number this chat uses."} /> {peerName} <PersianText text={"may have moved to a new device — or someone may be intercepting. Check it again before trusting this chat."} />
             </p>
           )}
 
@@ -298,7 +299,7 @@ function SecretVerifyContent({
               <span className="text-mist">
                 <PersianText text={"Both halves of this chat are working from the same pair of keys."} />
                 {data.verified
-                  ? ` You trusted this number on ${shortDate(data.trusted?.trustedAt)}.`
+                  ? ` You trusted this number on ${shortDate(data.trusted?.trustedAt, fmt)}.`
                   : " Compare them out of band, then trust the number below."}
               </span>
             </p>
@@ -307,7 +308,7 @@ function SecretVerifyContent({
           <div className="mt-4 flex items-center gap-2">
             {data.verified && !data.changed ? (
               <p className="flex-1 text-[12px] text-online">
-                <PersianText text={"Verified on this device"} />{shortDate(data.trusted?.trustedAt) ? ` on ${shortDate(data.trusted?.trustedAt)}` : ""}.
+                <PersianText text={"Verified on this device"} />{shortDate(data.trusted?.trustedAt, fmt) ? ` on ${shortDate(data.trusted?.trustedAt, fmt)}` : ""}.
               </p>
             ) : (
               <button
@@ -346,9 +347,9 @@ function NumberHalf({ label, hint, groups }: { label: string; hint: string; grou
   );
 }
 
-function shortDate(iso: string | null | undefined): string {
+function shortDate(iso: string | null | undefined, fmt: UiFormat): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString(undefined, { dateStyle: "medium" });
+  return fmt.day(d);
 }

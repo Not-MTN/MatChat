@@ -16,7 +16,7 @@ import {
 } from "@/lib/player";
 import { playMusicTrack } from "@/lib/music/client";
 import { formatDuration } from "@/components/chat/uploads";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import {
   CassetteTapeIcon,
   GiftEnvelopeIcon,
@@ -381,7 +381,7 @@ function MusicCardInner({
             type="button"
             onClick={() => {
               const tr = asTrack();
-              toast(addToQueue(tr) ? "Added to queue" : "Already in queue");
+              toastInfo(addToQueue(tr) ? "Added to queue" : "Already in queue");
             }}
             aria-label={`Add ${share.title} to queue`}
             className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${

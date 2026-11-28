@@ -14,12 +14,18 @@ const songSchema = z.object({
   album: z.string().trim().min(1).max(200),
   genre: z.string().trim().min(1).max(60).optional(),
   year: z.coerce.number().int().min(1900).max(2100).optional(),
+  trackNumber: z.coerce.number().int().min(1).max(9999).optional(),
   audioUrl: z.string().trim().min(1).max(2000),
   audioKey: z.string().trim().min(1).max(300).optional(),
+  audioSha256: z.string().trim().regex(/^[0-9a-fA-F]{64}$/).optional(),
   artworkUrl: z.string().trim().min(1).max(2000),
   artworkKey: z.string().trim().min(1).max(300).optional(),
   audioMime: z.string().trim().min(1).max(100).optional(),
   durationMs: z.coerce.number().int().min(0).max(86_400_000).optional(),
+  bpm: z.coerce.number().int().min(40).max(240).optional(),
+  musicalKey: z.string().trim().max(16).optional(),
+  syncedLyrics: z.string().max(24_000).optional(),
+  waveformPeaks: z.array(z.number().min(0).max(1)).min(1).max(256).optional(),
 });
 
 const batchSchema = z.object({

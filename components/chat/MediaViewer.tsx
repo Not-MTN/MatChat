@@ -11,6 +11,7 @@ import {
   warmAttachment,
 } from "./secret-media";
 import { useScreenshotGuard } from "./screenshot-guard";
+import { useHeroFlight, type HeroFrom } from "@/components/motion/hero";
 
 /**
  * Full-screen viewer for photos and videos.
@@ -48,6 +49,7 @@ export function MediaViewer({
   onClose,
   caption,
   protectedView = false,
+  heroFrom = null,
 }: {
   items: MessageAttachment[];
   index: number;
@@ -57,6 +59,8 @@ export function MediaViewer({
   caption?: string | null;
   /** Timed/self-destructing media: block saving, conceal on capture attempts. */
   protectedView?: boolean;
+  /** Where the tapped tile was — the stage grows out of it (7.3). */
+  heroFrom?: HeroFrom | null;
 }) {
   const translateStaticLabel = usePersianText();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -64,6 +68,8 @@ export function MediaViewer({
   const [zoom, setZoom] = useState({ scale: 1, x: 0, y: 0 });
   const zoomRef = useRef(zoom);
   const stageRef = useRef<HTMLDivElement>(null);
+  // The open transition: the stage grows from the tapped tile's rect (7.3).
+  useHeroFlight(stageRef, heroFrom);
   const imageRef = useRef<HTMLImageElement>(null);
   const gesture = useRef<{ distance: number; scale: number; x: number; y: number; startX: number; startY: number; lastX: number; lastY: number; time: number; vx: number; vy: number; moved: boolean } | null>(null);
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null);
@@ -193,6 +199,15 @@ export function MediaViewer({
       aria-label={translateStaticLabel("Media viewer")}
       tabIndex={-1}
       onClick={onClose}
+      onKeyDown={(e) => {
+        // Enter/Space on the viewer itself mirrors click-to-close; keys aimed
+        // at the toolbar or media belong to those controls.
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
       onContextMenu={protectedView ? (e) => e.preventDefault() : undefined}
       className="fade-in fixed inset-0 z-[100] flex flex-col bg-black/92 outline-none backdrop-blur-sm"
     >
@@ -200,6 +215,8 @@ export function MediaViewer({
       <div
         className="flex items-center gap-2 px-3 py-2 text-white/90"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+        role="presentation"
       >
         <span className="min-w-0 flex-1 truncate text-[13px]">
           {current.filename || (isVideo ? "Video" : "Photo")}
@@ -365,6 +382,7 @@ export function MediaViewer({
             autoPlay
             playsInline
             onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
             onContextMenu={protectedView ? (e) => e.preventDefault() : undefined}
             // Chrome's overflow menu offers "Download" on any <video controls>;
             // for timed media that control is removed, PiP included.
@@ -379,6 +397,8 @@ export function MediaViewer({
             ref={imageRef}
             src={src}
             alt={current.filename ?? "Photo"}
+            role="button"
+            tabIndex={0}
             style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` }}
             onClick={(e) => {
               // Click-to-zoom, but the backdrop still closes: only the image
@@ -386,6 +406,14 @@ export function MediaViewer({
               e.stopPropagation();
               stopMomentum();
               applyZoom(zoomRef.current.scale > 1 ? 1 : 2, 0, 0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                stopMomentum();
+                applyZoom(zoomRef.current.scale > 1 ? 1 : 2, 0, 0);
+              }
             }}
             onContextMenu={protectedView ? (e) => e.preventDefault() : undefined}
             draggable={false}
@@ -421,6 +449,7 @@ export function MediaViewer({
       {caption ? (
         <p
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
           className={`max-h-[22vh] shrink-0 overflow-y-auto whitespace-pre-wrap break-words px-4 pb-4 text-center text-[14px] leading-snug ${
             protectedView ? "no-print select-none" : ""
           } text-white/85`}

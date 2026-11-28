@@ -1,8 +1,8 @@
 "use client";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { useT } from "@/lib/i18n";
+import { toastBad } from "@/lib/ui-toast";
+import { useFormat, useT } from "@/lib/i18n";
 import { lastSeenText, userLabel, type ProfileSummary } from "@/lib/chat-format";
 import {
   chatKeys,
@@ -82,6 +82,7 @@ export function DiscordProfileCardView({
   onClose?: () => void;
 }) {
   const t = useT();
+  const fmt = useFormat();
   const isOfficial = useOfficialCheck();
   const official = isOfficial(profile.id);
   const queryClient = useQueryClient();
@@ -167,7 +168,7 @@ export function DiscordProfileCardView({
       window.dispatchEvent(new CustomEvent("matchat:open-chat", { detail: { chatId } }));
       onClose?.();
     } catch (err) {
-      toast.error((err as Error)?.message || "Couldn't send message");
+      toastBad((err as Error)?.message || "Couldn't send message");
     } finally {
       setSendingMsg(false);
     }
@@ -267,11 +268,7 @@ export function DiscordProfileCardView({
                 {t("Member Since")}
               </div>
               <div className="mt-0.5 opacity-90">
-                {new Date(profile.createdAt).toLocaleDateString(undefined, {
-                  month: "short",
-                  day: "numeric",
-                  year: "numeric",
-                })}
+                {fmt.date(profile.createdAt, { month: "short", day: "numeric", year: "numeric" })}
               </div>
             </div>
             {!profile.isSelf && (profile.mutualGroupsCount || profile.mutualContactsCount) ? (
@@ -296,11 +293,12 @@ export function DiscordProfileCardView({
   return (
     <div
       data-discord-popout=""
+      role="presentation"
       onMouseEnter={handleHoverEnter}
       onMouseLeave={handleHoverLeave}
       data-card-frame={style?.cardFrame && style.cardFrame !== "none" ? style.cardFrame : undefined}
       className={`relative w-full max-w-[340px] shadow-2xl ${
-        theme.hasCustomTheme ? "text-[#f2f3f5]" : "border border-line/70 bg-panel text-ink"
+        theme.hasCustomTheme ? "text-custom-ink" : "border border-line/70 bg-panel text-ink"
       } ${theme.frame?.className ?? ""}`}
       style={{
         borderRadius: theme.outerFrameStyle.borderRadius,
@@ -670,6 +668,7 @@ export function DiscordProfilePopoutOverlay({
         ref={cardRef}
         style={posStyle}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
         className="modal-in max-h-[calc(100dvh-32px)] max-w-[calc(100vw-24px)] overflow-y-auto rounded-2xl"
         role="dialog"
         aria-label={t("User Profile Popout")}

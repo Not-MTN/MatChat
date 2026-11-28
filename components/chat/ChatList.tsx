@@ -1,10 +1,11 @@
 "use client";
-import { useT as usePersianText } from "@/lib/i18n";
+import { useFormat, useT as usePersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import type { ChatSummary } from "@/lib/chat-format";
+import { captureHeroFrom, type HeroFrom } from "@/components/motion/hero";
 import {
   chatTitle,
   formatWhen,
@@ -79,7 +80,7 @@ export function ChatList({
 }: {
   chats: ChatSummary[];
   activeId?: string;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, heroFrom?: HeroFrom | null) => void;
   onOpen: (chat: ChatSummary) => void;
   /**
    * Render the pinned chats as their own reorderable group above the list
@@ -174,8 +175,8 @@ export function ChatList({
       updateFlags.mutate(
         { chatId: chat.id, patch },
         {
-          onSuccess: () => toast.success(done),
-          onError: (err) => toast.error((err as Error)?.message ?? "Couldn't update this chat"),
+          onSuccess: () => toastOk(done),
+          onError: (err) => toastBad((err as Error)?.message ?? "Couldn't update this chat"),
         }
       );
     },
@@ -200,12 +201,12 @@ export function ChatList({
          */
         leaveChat.mutate(chat.id, {
           onSuccess: () => {
-            toast(`Removed ${chatTitle(chat)}`, {
+            toastInfo(`Removed ${chatTitle(chat)}`, {
               description: "It's out of your list — nothing was deleted.",
               action: { label: "Undo", onClick: () => restoreChat.mutate(chat.id) },
             });
           },
-          onError: (err) => toast.error((err as Error)?.message ?? "Couldn't remove this chat"),
+          onError: (err) => toastBad((err as Error)?.message ?? "Couldn't remove this chat"),
         });
       } else if (action === "archive") {
         patchChat(
@@ -245,7 +246,7 @@ export function ChatList({
   const commitPinnedOrder = useCallback(
     (orderedIds: string[]) => {
       reorderPinnedChats.mutate(orderedIds, {
-        onError: (err) => toast.error((err as Error)?.message ?? "Couldn't reorder chats"),
+        onError: (err) => toastBad((err as Error)?.message ?? "Couldn't reorder chats"),
       });
     },
     [reorderPinnedChats]
@@ -349,7 +350,7 @@ export function ChatList({
                   document.body.appendChild(a);
                   a.click();
                   a.remove();
-                  toast("Export started — check your downloads");
+                  toastInfo("Export started — check your downloads");
                 }}
                 className="w-full px-4 py-2 text-start text-[14px] text-ink transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none"
               >
@@ -498,7 +499,7 @@ const ChatRow = React.memo(function ChatRow({
   activity: ActivityPerson[] | undefined;
   three: boolean;
   swipeAction: SwipeAction;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, heroFrom?: HeroFrom | null) => void;
   onOpen: (chat: ChatSummary) => void;
   onAction: (chat: ChatSummary, action: SwipeAction) => void;
   onMenu: (chat: ChatSummary, anchor: RectLike, opener: HTMLElement | null) => void;
@@ -540,7 +541,7 @@ const ChatRow = React.memo(function ChatRow({
     >
       <div className="relative mx-1 flex items-stretch overflow-hidden rounded-xl">
         <button
-          onClick={() => onSelect(c.id)}
+          onClick={(e) => onSelect(c.id, captureHeroFrom(e.currentTarget.querySelector("[data-hero-avatar]")))}
           onDoubleClick={() => onOpen(c)}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -569,7 +570,7 @@ const ChatRow = React.memo(function ChatRow({
           }`}
           aria-pressed={active}
         >
-        <span className="relative shrink-0 ps-1">
+        <span data-hero-avatar className="relative shrink-0 ps-1">
           <Avatar
             label={title}
             src={c.peer?.image}
@@ -852,12 +853,13 @@ function PinnedGlyph() {
 
 function MutedGlyph({ until }: { until?: string | null }) {
   const translateStaticLabel = usePersianText();
+  const fmt = useFormat();
   // The label is the whole accessible difference between muted and snoozed;
   // the drawing stays identical so the row does not grow a second icon.
   const label = until
     ? translateStaticLabel("Snoozed until {when}").replace(
         "{when}",
-        new Date(until).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+        fmt.time(until)
       )
     : translateStaticLabel("Muted");
   return (

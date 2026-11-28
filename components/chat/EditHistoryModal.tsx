@@ -1,5 +1,5 @@
 "use client";
-import { Trans as PersianText } from "@/lib/i18n";
+import { Trans as PersianText, useFormat, type UiFormat } from "@/lib/i18n";
 import React from "react";
 import type { MessageRow } from "@/lib/chat-format";
 import { useMessageEdits, useRestoreEdit } from "@/lib/chat-queries";
@@ -23,6 +23,7 @@ export function EditHistoryModal({
   message: MessageRow | null;
   canRestore: boolean;
 }) {
+  const fmt = useFormat();
   const { data, isLoading } = useMessageEdits(open ? message?.id ?? null : null);
   const restore = useRestoreEdit(message?.chatId ?? null);
 
@@ -53,7 +54,7 @@ export function EditHistoryModal({
                 >
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <span className="text-[11px] font-medium uppercase tracking-wide text-mist">
-                      {row.current ? "Current" : row.at ? formatStamp(row.at) : ""}
+                      {row.current ? "Current" : row.at ? formatStamp(row.at, fmt) : ""}
                     </span>
                     {!row.current && canRestore && (
                       <button
@@ -84,9 +85,7 @@ export function EditHistoryModal({
   );
 }
 
-function formatStamp(iso: string): string {
+function formatStamp(iso: string, fmt: UiFormat): string {
   const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? ""
-    : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return Number.isNaN(d.getTime()) ? "" : fmt.dateTime(d);
 }

@@ -128,8 +128,13 @@ Demo sign-in (only when running on the demo database): `demo@matchat.app` / `dem
   auditable grant trail, an owner-only panel, an env-var bootstrap for the first
   owner, and a public **official tick** worn by the owner alone
   ([`docs/ADMIN_ROLES.md`](docs/ADMIN_ROLES.md))
-- **Music**: an **admin-curated catalog** — platform admins upload songs with
-  required name/artist/album/cover metadata, build playlists, and the **AI**
+- **Music**: an **admin-curated catalog** — platform admins upload songs whose
+  name/artist/album/cover are auto-detected from the file's own tags (typed in
+  only when the file can't answer; junk names like `ekxoo91.mp3` are caught
+  and looked up online, missing covers and synced lyrics are fetched online
+  too, duplicates are refused by content hash, BPM/key/track numbers are
+  analysed from the audio, and a Scan & fix tool cleans junk and duplicate
+  rows and backfills analysis on old ones), build playlists, and the **AI**
   (any OpenAI-compatible key, or a labelled offline fallback) generates mood
   playlists and a personalised "Made for you" shelf. Home / Search / Library
   tabs, a global player with queue, and **Liked Songs** + history that follow
@@ -226,6 +231,10 @@ Everything an operator needs, in `docs/`:
 | [`GIF_SETUP.md`](docs/GIF_SETUP.md) | Tenor/Giphy keys and the keyless fallback |
 | [`LYRICS.md`](docs/LYRICS.md) | LRCLIB lookup, synced lyrics, local caching, privacy and limitations |
 | [`MUSIC.md`](docs/MUSIC.md) | Free music player: providers, zero-cost rules, and what works on iOS / Android / desktop |
+| [`ANDROID.md`](docs/ANDROID.md) | The native Android app (Kotlin/Compose): screens, cold-start & reliability rules, the in-app updater, the CI pipeline, and the known gaps |
+| [`WINDOWS.md`](docs/WINDOWS.md) | The Windows desktop app (Electron): install, deep links, tray, downloads, the update feed, and the CI pipeline |
+| [`OVERHAUL.md`](docs/OVERHAUL.md) | The cross-platform overhaul final report: per-platform status, the honest support matrix, and everything unverified |
+| [`PLATFORM_AUDIT.md`](docs/PLATFORM_AUDIT.md) | The full audit of the native Android app, Windows app and release pipeline: findings, severities, fixes, and accepted risks |
 | [`GAMES.md`](docs/GAMES.md) | Turn-based games: the two-table model, one card per session, server-authoritative play, the No-Polling Rule, and the four touches that add a game |
 | [`ESTATES_PLAYABILITY_REVIEW.md`](docs/ESTATES_PLAYABILITY_REVIEW.md) | The Monopoly (Estates) playability pass: what was found and fixed across moves, races, dice, ownership, controls and context, and what still needs a deployed multi-device soak |
 | [`CALLS.md`](docs/CALLS.md) | WebRTC signalling, TURN, and the mesh limit |

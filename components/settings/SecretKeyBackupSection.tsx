@@ -2,7 +2,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { useState } from "react";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import {
   createSecretKeyBackup,
   describeSecretKeyBackup,
@@ -40,7 +40,7 @@ export function SecretKeyBackupSection() {
 
   const makeBackup = async () => {
     if (passphrase.length < 8) {
-      toast("Use at least 8 characters", {
+      toastInfo("Use at least 8 characters", {
         description: "This passphrase is the only thing protecting the copy.",
       });
       return;
@@ -52,7 +52,7 @@ export function SecretKeyBackupSection() {
       const { exportSecretKeyState } = await import("@/lib/secret-chat");
       const state = exportSecretKeyState();
       if (Object.keys(state.keys).length === 0) {
-        toast("Nothing to back up yet", {
+        toastInfo("Nothing to back up yet", {
           description: "Open a secret chat once so this device has a key for it.",
         });
         return;
@@ -60,7 +60,7 @@ export function SecretKeyBackupSection() {
       setBlob(await createSecretKeyBackup(state, passphrase));
       setPassphrase("");
     } catch (err) {
-      toast("Could not create the backup", { description: (err as Error)?.message });
+      toastInfo("Could not create the backup", { description: (err as Error)?.message });
     } finally {
       setBusy(false);
     }
@@ -71,7 +71,7 @@ export function SecretKeyBackupSection() {
     try {
       const state = await openSecretKeyBackup(restoreText, restorePass);
       if (!state) {
-        toast("That backup could not be opened", {
+        toastInfo("That backup could not be opened", {
           description: "Either the passphrase is wrong or the code was damaged copying it.",
         });
         return;
@@ -81,12 +81,12 @@ export function SecretKeyBackupSection() {
       setRestoreText("");
       setRestorePass("");
       setRestored(true);
-      toast("Keys restored on this device", {
+      toastInfo("Keys restored on this device", {
         description:
           "Verify identities again. Some older messages or files may remain unavailable if a peer's device key changed.",
       });
     } catch (err) {
-      toast("Could not restore the backup", { description: (err as Error)?.message });
+      toastInfo("Could not restore the backup", { description: (err as Error)?.message });
     } finally {
       setBusy(false);
     }
@@ -121,8 +121,8 @@ export function SecretKeyBackupSection() {
                 onClick={() => {
                   void navigator.clipboard
                     ?.writeText(blob)
-                    .then(() => toast("Copied"))
-                    .catch(() => toast("Copy failed — select the text and copy it manually"));
+                    .then(() => toastInfo("Copied"))
+                    .catch(() => toastInfo("Copy failed — select the text and copy it manually"));
                 }}
                 className="rounded-full bg-accent px-3 py-1.5 text-[12px] font-semibold text-white"
               >

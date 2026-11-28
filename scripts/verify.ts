@@ -11275,7 +11275,16 @@ async function main() {
       "scripts/e2e-uploads.sh",
       "scripts/e2e-recovery.sh",
     ]) {
-      check(ci.includes(step), `CI runs ${step.trim()}`, "a suite a workflow does not run is a suite nobody runs twice");
+      // Entries carrying a trailing newline pin an exact command (`npm run
+      // verify` must not be satisfied by `npm run verify:ui`); they match as a
+      // regex so a step may still pipe the suite into a log/tee — the contract
+      // is that the workflow RUNS the suite, not that the line is unpiped.
+      const pinned = step.endsWith("\n");
+      const escaped = step.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const ran = pinned
+        ? new RegExp(`${escaped}(?![\\w:-])`).test(ci)
+        : ci.includes(step);
+      check(ran, `CI runs ${step.trim()}`, "a suite a workflow does not run is a suite nobody runs twice");
     }
     const body = (text: string) => text.slice(text.indexOf("name: CI"));
     if (existsSync(join(ROOT, ".github/workflows/ci.yml"))) {
@@ -23189,6 +23198,102 @@ async function main() {
     const backfill = readFileSync(join(process.cwd(), "db", "migrations", "0054_calm_husk.sql"), "utf8");
     check(/UPDATE "polls" SET "anonymous" = true\s+WHERE "created_at" < '\d{4}-\d{2}-\d{2}T/.test(backfill),
       "the poll-anonymity backfill is bounded by a fixed cutoff, so a replayed migration cannot anonymise new polls");
+  }
+
+  // ══ THUMBNAILS (DESIGN_BACKLOG 6.5) ════════════════════════════════════════
+  section("Media thumbnails: derivation, key mapping, and the serve fallback");
+  {
+    const sharp = (await import("sharp")).default;
+    const { deriveThumb, thumbKeyFor, parentKeyOfThumb, isThumbableImage, THUMB_MAX_EDGE } =
+      await import("../lib/media/thumb");
+
+    // A real 900×600 solid teal frame: the thumb must shrink inside the box
+    // without enlarging and report the frame's colour as the placeholder.
+    const solid = await sharp({
+      create: { width: 900, height: 600, channels: 3, background: { r: 18, g: 140, b: 130 } },
+    })
+      .png()
+      .toBuffer();
+    const derived = await deriveThumb(solid);
+    check(!!derived, "an image derives a thumbnail + dominant colour");
+    const meta = derived ? await sharp(derived.webp).metadata() : null;
+    check(
+      !!meta && meta.format === "webp" && (meta.width ?? 0) <= THUMB_MAX_EDGE && (meta.height ?? 0) <= THUMB_MAX_EDGE && (meta.width ?? 0) === 480,
+      "the thumb is WebP bounded inside the box (480 wide for a 900×600 source)",
+      `format=${meta?.format} ${meta?.width}×${meta?.height}`
+    );
+    const dominant = derived?.dominantColor ?? "";
+    check(
+      /^#[0-9a-f]{6}$/.test(dominant) &&
+        Math.abs(parseInt(dominant.slice(1, 3), 16) - 18) < 20 &&
+        Math.abs(parseInt(dominant.slice(3, 5), 16) - 140) < 20 &&
+        Math.abs(parseInt(dominant.slice(5, 7), 16) - 130) < 20,
+      "the dominant colour is #rrggbb close to the frame's colour",
+      dominant
+    );
+    const tiny = await deriveThumb(Buffer.from([0x00, 0x01, 0x02]));
+    check(tiny === null, "garbage bytes derive nothing — a corrupt file is not a failed upload");
+
+    check(
+      parentKeyOfThumb(thumbKeyFor("attachments/photo/abc.jpg")) === "attachments/photo/abc.jpg" &&
+        parentKeyOfThumb("attachments/photo/abc.jpg") === null,
+      "thumb keys map back to their original, and originals are not thumbs"
+    );
+    check(
+      isThumbableImage("image/jpeg") && !isThumbableImage("image/gif") && !isThumbableImage("image/svg+xml") && !isThumbableImage("video/mp4"),
+      "still images get thumbs; animated GIFs and SVG keep their originals"
+    );
+
+    const route = readFileSync(join(process.cwd(), "app", "api", "files", "[...key]", "route.ts"), "utf8");
+    check(
+      route.includes("parentKeyOfThumb(joined)") && route.includes("deriveThumb"),
+      "the files route derives a missing thumb on demand and caches it — legacy rows get thumbs too"
+    );
+    const queries = readFileSync(join(process.cwd(), "lib", "queries.ts"), "utf8");
+    check(
+      queries.includes("parentKeyOfThumb(key) ?? key"),
+      "a thumbnail is authorized exactly like its original, never on its own"
+    );
+  }
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // ACTIVITY FEED (notification centre)
+  // ════════════════════════════════════════════════════════════════════════════
+  section("Activity feed: derived events, stable ids, read marks");
+
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
+
+    // The feed derives from source rows; read marks are the only stored state.
+    const feed = read("lib/activity-feed.ts");
+    check(feed.includes("fetchActivityFeed") && feed.includes("markActivityRead"),
+      "lib/activity-feed.ts exports the feed and the read-mark path");
+
+    // Stable item identities: re-deriving the feed must never resurrect a read
+    // item, so the ids are deterministic composites of source facts.
+    for (const [label, pin] of [
+      ["reply", "id: `reply:${r.id}`"],
+      ["reaction", "id: `reaction:${r.messageId}:${r.emoji}:${r.userId}`"],
+      ["mention", "id: `mention:${r.id}:${r.actor.id}`"],
+      ["join", "id: `join:${r.chatId}:${r.userId}:${r.joinedAt.toISOString()}`"],
+    ] as const) {
+      check(feed.includes(pin), `activity feed ${label} items use the stable id form`, pin);
+    }
+    // Mentions match the @username token with word boundaries — @alice must
+    // never fire for @alice2.
+    check(feed.includes("A-Za-z0-9_"), "mention matching is word-boundary aware");
+
+    const route = read("app/api/notifications/route.ts");
+    check(route.includes("requireUnlockedUser"), "/api/notifications gates on an unlocked user");
+    check(route.includes("readBody"), "/api/notifications parses bodies through the shared capped helper");
+    check(route.includes("enforceLimit"), "/api/notifications carries its own rate-limit bucket");
+    check(route.includes("markActivityRead") && route.includes("fetchActivityFeed"),
+      "GET serves the derived feed and POST marks items read");
+
+    const schema = read("db/schema.ts");
+    check(schema.includes("activity_reads"), "schema keeps activity_reads for per-user read marks");
   }
 
   // ══ SUMMARY ════════════════════════════════════════════════════════════════

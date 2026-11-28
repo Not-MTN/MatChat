@@ -1,4 +1,5 @@
-import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
+import { useT as usePersianText, Trans as PersianText, formatDate, translate, useFormat, type UiLanguage } from "@/lib/i18n";
+import { announce } from "@/lib/announce";
 /**
  * The message list and everything that renders inside it.
  *
@@ -64,6 +65,9 @@ import {
  * exactly one sender avatar at the bottom of each received cluster, and a small
  * centered pill whenever the date changes.
  */
+/** Stable no-op for row handlers that have no action to bind. */
+const NOOP = () => {};
+
 export const MessageGroup = React.memo(function MessageGroup({
   messages,
   currentUserId,
@@ -164,6 +168,7 @@ export const MessageGroup = React.memo(function MessageGroup({
    */
   onLongPressSelect?: (message: MessageRow) => void;
 }) {
+  "use no memo"; // virtualizer returns non-memoizable functions — compile skip is intentional
   const avatarSize = 30;
   const { openPopout } = useProfileCard();
 
@@ -174,6 +179,30 @@ export const MessageGroup = React.memo(function MessageGroup({
   const readByChatId = messages[0]?.chatId ?? null;
 
   const visibleMessages = useMemo(() => messages.filter((message) => !message.deletedAt), [messages]);
+  /*
+   * Stable per-row action bindings. Row-scoped closures (`() => onStartReply(m)`)
+   * get a fresh identity on every render, which defeats React.memo on Bubble and
+   * SwipeReplyRow and rebuilds every visible row on every parent update. These
+   * maps bind each message id to its action once per data change instead; the
+   * dispatchers read the latest callbacks through refs so a stale closure can
+   * never fire.
+   */
+  const replyRef = useRef(onStartReply);
+  const longPressRef = useRef(onLongPressSelect);
+  useEffect(() => {
+    replyRef.current = onStartReply;
+    longPressRef.current = onLongPressSelect;
+  });
+  const rowReply = useMemo(() => {
+    const map = new Map<string, () => void>();
+    for (const message of visibleMessages) map.set(message.id, () => replyRef.current?.(message));
+    return map;
+  }, [visibleMessages]);
+  const rowLongPress = useMemo(() => {
+    const map = new Map<string, () => void>();
+    for (const message of visibleMessages) map.set(message.id, () => longPressRef.current?.(message));
+    return map;
+  }, [visibleMessages]);
   const listRef = useRef<HTMLDivElement | null>(null);
   const [margin, setMargin] = useState(0);
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -182,6 +211,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   const pinned = useMemo(() => new Set([focusedId, readByMessageId, moreMenuFor, reactionPickerFor, ...playingIds].filter((id): id is string => !!id)),
     [focusedId, readByMessageId, moreMenuFor, reactionPickerFor, playingIds]);
   const indexById = useMemo(() => new Map(visibleMessages.map((message, index) => [message.id, index])), [visibleMessages]);
+  // eslint-disable-next-line react-hooks/incompatible-library -- @tanstack/react-virtual returns functions React cannot memoize; "use no memo" above opts this component out of compilation deliberately.
   const virtualizer = useVirtualizer({ count: visibleMessages.length, enabled, getScrollElement: () => scrollRef?.current ?? null,
     getItemKey: (index) => visibleMessages[index]?.id ?? index, estimateSize: (index) => visibleMessages[index]?.attachments?.length ? 220 : 76,
     overscan: 8, scrollMargin: margin,
@@ -284,8 +314,8 @@ export const MessageGroup = React.memo(function MessageGroup({
                */}
               <SwipeReplyRow
                 enabled={!!onStartReply && !selectable}
-                onReply={() => onStartReply?.(m)}
-                onLongPress={onLongPressSelect ? () => onLongPressSelect(m) : undefined}
+                onReply={rowReply.get(m.id) ?? NOOP}
+                onLongPress={onLongPressSelect ? rowLongPress.get(m.id) : undefined}
               >
               <div className={`flex w-full ${mine ? "justify-end" : "justify-start"}`}>
               {!mine && (
@@ -353,7 +383,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onStartTimed={onStartTimed}
                 timedOpening={timedOpening}
                 onShowReadBy={group ? setReadByMessageId : undefined}
-                onReply={onStartReply ? () => onStartReply(m) : undefined}
+                onReply={onStartReply ? rowReply.get(m.id) : undefined}
               />
               </div>
               </SwipeReplyRow>
@@ -388,14 +418,14 @@ export function dayKey(iso: string): string {
  * spellings of the same day in the same thread would be a bug you read rather
  * than a bug you see.
  */
-export function dayLabel(iso: string, now = Date.now()): string {
+export function dayLabel(iso: string, now = Date.now(), language: UiLanguage = "en"): string {
   const d = new Date(iso);
   const today = new Date(now);
-  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === today.toDateString()) return translate(language, "Today");
   const y = new Date(now - 86_400_000);
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  if (d.toDateString() === y.toDateString()) return translate(language, "Yesterday");
   const sameYear = d.getFullYear() === today.getFullYear();
-  return d.toLocaleDateString(undefined, {
+  return formatDate(language, d, {
     month: "long",
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),
@@ -432,7 +462,7 @@ export function TypingIndicator({
       ) : (
         <span className="me-1.5 w-[30px] shrink-0" aria-hidden="true" />
       )}
-      <div className="inline-flex max-w-[82%] items-end gap-2 sm:max-w-[70%]">
+      <div className="inline-flex max-w-[min(82%,560px)] items-end gap-2 sm:max-w-[min(70%,620px)]">
         <div
           className="bubble-in typing-dots relative flex items-center gap-1 px-3 py-2.5 shadow-sm"
           style={{ borderRadius: "var(--radius-bubble, 16px)" }}
@@ -466,10 +496,14 @@ export function formatViews(n: number): string {
 }
 
 function DayPill({ iso }: { iso: string }) {
+  const fmt = useFormat();
+  // "Today" is relative to when the pill mounted — Date.now() in render is
+  // impure (React may repeat a render), so the clock is sampled once.
+  const [now] = useState(() => Date.now());
   return (
     <div className="my-3 flex justify-center">
       <span className="rounded-full bg-panel/80 px-3.5 py-1 text-[11px] font-medium uppercase tracking-wide text-mist shadow-sm ring-1 ring-line/60 backdrop-blur-sm">
-        {dayLabel(iso)}
+        {dayLabel(iso, now, fmt.language)}
       </span>
     </div>
   );
@@ -1783,20 +1817,24 @@ function senderNameColor(id: string): string {
  * the same in every message.
  */
 export function ClockText({ iso }: { iso: string }) {
-  return <span dir="ltr">{formatTime(iso)}</span>;
+  const fmt = useFormat();
+  return <span dir="ltr">{formatTime(iso, fmt.language)}</span>;
 }
 
-let timeFormatter: Intl.DateTimeFormat | null = null;
+const timeFormatters = new Map<string, Intl.DateTimeFormat>();
 const timeCache = new Map<string, string>();
-export function formatTime(iso: string): string {
-  const hit = timeCache.get(iso);
+export function formatTime(iso: string, language: UiLanguage = "en"): string {
+  const key = `${language}|${iso}`;
+  const hit = timeCache.get(key);
   if (hit !== undefined) return hit;
+  let timeFormatter = timeFormatters.get(language);
   if (!timeFormatter) {
-    timeFormatter = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+    timeFormatter = new Intl.DateTimeFormat(language, { hour: "2-digit", minute: "2-digit" });
+    timeFormatters.set(language, timeFormatter);
   }
   const out = timeFormatter.format(new Date(iso));
   if (timeCache.size > 4000) timeCache.clear();
-  timeCache.set(iso, out);
+  timeCache.set(key, out);
   return out;
 }
 
@@ -1832,6 +1870,21 @@ export function TimeRow({
   /** False hides the delivery tick (a deleted message has nothing to deliver). */
   showMark?: boolean;
 }) {
+  /*
+   * Delivery flips happen silently: the tick changes shape in place and a
+   * screen reader hears nothing. Announce MY message settling — but only on a
+   * live transition, never on mount, so loading a thread does not read out
+   * its whole history.
+   */
+  const announced = useRef(status);
+  const localize = usePersianText();
+  useEffect(() => {
+    const prev = announced.current;
+    announced.current = status;
+    if (prev === status || !mine) return;
+    if (status === "failed") announce(localize("Still unsent"));
+    else if (status === "sent" && prev === "pending") announce(localize("Sent"));
+  }, [status, mine, localize]);
   return (
     <span
       className={`${

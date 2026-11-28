@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useT } from "@/lib/i18n";
-import { toast } from "sonner";
+import { toastInfo, toastOk } from "@/lib/ui-toast";
 import {
   playMusicBatch,
   playMusicTrack,
@@ -474,7 +474,7 @@ export function CrateDiggingModal({
                 type="button"
                 onClick={() => {
                   void toggleSave(currentTrack, !!savedQuery.data?.saved);
-                  toast.success(
+                  toastOk(
                     savedQuery.data?.saved ? "Removed from Liked" : "Saved to Liked Songs!"
                   );
                 }}
@@ -490,7 +490,7 @@ export function CrateDiggingModal({
                 type="button"
                 onClick={() => {
                   void playMusicTrack(currentTrack, "search", null);
-                  toast("Playing full track");
+                  toastInfo("Playing full track");
                 }}
                 className="rounded-full border border-accent/50 bg-accent/15 px-3.5 py-2 text-xs font-bold text-accent hover:bg-accent/25"
               >

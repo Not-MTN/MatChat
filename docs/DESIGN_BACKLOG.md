@@ -155,7 +155,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 3.5 | Replace 130 raw `shadow-lg/xl/2xl` with the four existing `--mc-shadow-*` tokens | **done** |
 | 3.6 | A visible focus ring on every interactive element | **done** |
 | 3.7 | `transition-all` → `transition-colors`/`transition-transform` — 0 left in components/app/lib (**done**) | **done** |
-| 3.8 | Full cross-file design-token cleanup: core radius, type, shadow and focus work shipped; remaining surface migration/audit is open | **partial** |
+| 3.8 | Full cross-file design-token cleanup: the nine repeated art values (wordmark teal, brand violet, custom-theme ink + popout, player surfaces, game-hub palette) promoted to named theme tokens, exact-match radii snapped to the scale (`rounded-sm/md` + a `--radius-sheet` for the sheet shape), zero raw hex classes left; the deliberate one-off art (logo shapes, artwork frames, coloured game lighting) is pinned by count per file in ui §67 so it cannot grow | **done** |
 
 ---
 
@@ -314,7 +314,7 @@ Ranked by likely impact.
 |---|---|---|
 | 7.1 | **Sound design** — four synthesised tones (no assets, no requests) in `lib/sounds.ts`, one Settings switch, off by default: send / receive / open / error (**done**) | **done** |
 | 7.2 | Haptics — one `lib/haptics` vocabulary (tap/success/warn/error), off by default, wired to the Vibration preference (**done**) | **done** |
-| 7.3 | **Shared-element transitions**: avatar → profile, tile → viewer, row → conversation (the one legitimate home for framer-motion) | AI |
+| 7.3 | **Shared-element transitions**: avatar → profile, tile → viewer, row → conversation — one FLIP engine on the Web Animations API (`components/motion/hero.ts`): sources capture the tapped element's rect, targets grow out of it in 280 ms, reduced motion renders in place. Deliberately NOT framer-motion: a transform tween doesn't need a motion runtime, so 6.7's isolation now holds tree-wide (ui §68x pins it) | **done** |
 | 7.4 | Desktop chat list supports a persisted, keyboard-accessible resizable sidebar, contextual menus and density settings | **done** |
 | 7.5 | `prefers-reduced-transparency` (every blurred pane goes solid) and `forced-colors` (gradients → Canvas, real borders, system focus ring) passes (**done**) | **done**
 | 7.6 | Install prompt uses real `beforeinstallprompt` or iOS instructions; Android has a 512px icon and iOS startup images cover common iPhone/iPad sizes in portrait and landscape. Browser theme colour follows chat vs immersive surfaces. Unlisted device sizes and real-device validation remain | **partial** |
@@ -336,7 +336,7 @@ Ranked by likely impact.
 | 8.1 | **No Persian font is loaded** — `--font-sans` has no Arabic-script family; some text still uses `Georgia, serif`. Add Vazirmatn (or Noto Naskh) via `next/font` | **done** |
 | 8.2 | Locale-aware plural, number, date and relative-time helpers added to the existing map; report counts use them. Remaining hard-coded counts and dates need migration | **partial** |
 | 8.3 | Accessible names on every control — the "~500 unnamed buttons" estimate was replaced by a measurement: `scripts/a11y-names.ts` walks the real JSX and found **seven**, all icon-only ✕ close buttons on panels (stories ×2, collaborator bar ×2, topics bar, listening party) plus the role pills in StaffPanel. All fixed, and the scanner runs inside `ui-verify` (§63q) so a new icon-only button fails the build. `focus-visible` is covered by the shared `:where(button, a, [role="button"])` ring, not per-call-site classes | **done** |
-| 8.4 | Add `jsx-a11y` lint rules so new code cannot regress — hard rules error, interaction rules on a pinned 61-warning budget (`eslint --max-warnings 61`) (**done**) | **done** |
+| 8.4 | Add `jsx-a11y` lint rules so new code cannot regress — hard rules error; the interaction rules' warning budget is now pinned at **zero** (`eslint --max-warnings 0`): every pointer affordance carries a role and a keyboard handler, and the debt cannot return (**done**) | **done** |
 | 8.5 | Day-mode core text, accent, status and danger tokens now have automated AA contrast checks on common surfaces; remaining custom colours and images need a screen-level audit | **partial** |
 | 8.6 | The "Text size" preference now scales more than message bodies — `--mc-text-xs` / `-sm` are ratios of `--mc-text-size` with a clamped ceiling, plus `mc-label` / `mc-meta` for adoption (**done**) | **done**
 | 8.7 | English first, Persian second; Persian copy review remains (8.2) | **decided** |

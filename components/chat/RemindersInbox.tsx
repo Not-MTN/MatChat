@@ -1,9 +1,9 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toastBad } from "@/lib/ui-toast";
 import { Modal } from "@/components/ui/Modal";
-import { Trans, useT } from "@/lib/i18n";
+import { Trans, useFormat, useT } from "@/lib/i18n";
 import { chatTitle, type ChatSummary } from "@/lib/chat-format";
 
 type Reminder = { id: string; chatId: string; messageId: string; remindAt: string };
@@ -22,6 +22,7 @@ export function RemindersInbox({ open, onClose, onOpenMessage, userId, chats, in
   userId: string | null; chats: ChatSummary[]; initialTab?: Tab; chatFilter?: string | null;
 }) {
   const t = useT();
+  const fmt = useFormat();
   const cache = useQueryClient();
   const [now, setNow] = useState(0);
   useEffect(() => { const tick = () => setNow(Date.now()); tick(); const timer = window.setInterval(tick, 10_000); return () => window.clearInterval(timer); }, []);
@@ -38,7 +39,7 @@ export function RemindersInbox({ open, onClose, onOpenMessage, userId, chats, in
       const res = await fetch("/api/reminders", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
       if (!res.ok) throw new Error();
       await cache.invalidateQueries({ queryKey: ["reminders", userId] });
-    } catch { toast.error(t("Could not remove reminder.")); }
+    } catch { toastBad("Could not remove reminder."); }
   };
   const openMessage = (chatId: string, messageId: string) => { onClose(); onOpenMessage(chatId, messageId); };
   const chatName = (id: string) => { const c = chats.find((item) => item.id === id); return c ? chatTitle(c) : t("Conversation"); };
@@ -58,11 +59,11 @@ export function RemindersInbox({ open, onClose, onOpenMessage, userId, chats, in
             <span className="block font-medium"><Trans text="Your turn" /> · {game.kind}</span><span className="text-xs text-mist">{chatName(game.chatId)}</span>
           </button>)}
           {calls.data?.calls.filter((call) => call.recipientId === userId && !call.answeredAt && !call.declinedAt && (call.endedAt || now - Date.parse(call.startedAt) >= 40_000)).slice(0, 15).map((call) => <button type="button" key={call.id} onClick={() => { setSelectedChat(call.chatId); setTab("calls"); }} className="block min-h-11 w-full border-b border-line py-2 text-start text-sm">
-            <span className="block font-medium"><Trans text="Unanswered call" /> · {call.callerDisplayName || call.callerName || call.callerUsername}</span><span className="text-xs text-mist">{new Date(call.startedAt).toLocaleString()}</span>
+            <span className="block font-medium"><Trans text="Unanswered call" /> · {call.callerDisplayName || call.callerName || call.callerUsername}</span><span className="text-xs text-mist">{fmt.dateTime(call.startedAt)}</span>
           </button>)}
           {activity.data?.messages.map((item) => <button type="button" key={item.id} onClick={() => openMessage(item.chatId, item.id)} className="block min-h-11 w-full border-b border-line py-2 text-start text-sm">
             <span className="block font-medium">{item.sender} · {t(item.mention && item.reply ? "Mention and reply" : item.mention ? "Mention" : "Reply")}</span>
-            <span className="text-xs text-mist">{chatName(item.chatId)} · {new Date(item.createdAt).toLocaleString()}</span>
+            <span className="text-xs text-mist">{chatName(item.chatId)} · {fmt.dateTime(item.createdAt)}</span>
           </button>)}
           {activity.data && !activity.data.messages.length && !activity.data.games.length && !calls.data?.calls.some((c) => c.recipientId === userId && !c.answeredAt && !c.declinedAt && (c.endedAt || now - Date.parse(c.startedAt) >= 40_000)) && <p className="py-4 text-sm text-mist"><Trans text="No recent activity." /></p>}
         </>}
@@ -79,7 +80,7 @@ export function RemindersInbox({ open, onClose, onOpenMessage, userId, chats, in
             const name = outgoing ? (call.recipientDisplayName || call.recipientName || call.recipientUsername) : (call.callerDisplayName || call.callerName || call.callerUsername);
             const status = call.answeredAt ? "Answered" : call.declinedAt ? "Declined" : call.endedAt || now - Date.parse(call.startedAt) >= 40_000 ? "Unanswered" : "Calling…";
             return <div key={call.id} className="flex items-center gap-2 border-b border-line py-2 text-sm">
-              <div className="min-w-0 flex-1"><span className="block truncate font-medium">{name} · {t(status)}</span><span className="text-xs text-mist">{t(outgoing ? "Outgoing" : "Incoming")} · {new Date(call.startedAt).toLocaleString()}</span></div>
+              <div className="min-w-0 flex-1"><span className="block truncate font-medium">{name} · {t(status)}</span><span className="text-xs text-mist">{t(outgoing ? "Outgoing" : "Incoming")} · {fmt.dateTime(call.startedAt)}</span></div>
               <button type="button" className="min-h-11 rounded-lg px-3 text-accent" onClick={() => { onClose(); window.dispatchEvent(new CustomEvent("matchat:start-call", { detail: { chatId: call.chatId, peerId, withVideo: call.withVideo } })); }}><Trans text="Call back" /></button>
             </div>;
           })}
@@ -90,7 +91,7 @@ export function RemindersInbox({ open, onClose, onOpenMessage, userId, chats, in
           {reminders.isError && <button type="button" onClick={() => void reminders.refetch()} className="min-h-11 text-sm text-danger"><Trans text="Could not load reminders. Try again." /></button>}
           {reminders.data?.reminders.length === 0 && <p className="py-4 text-sm text-mist"><Trans text="No reminders yet." /></p>}
           <ul>{reminders.data?.reminders.map((item) => <li key={item.id} className="flex items-center border-b border-line">
-            <button type="button" onClick={() => openMessage(item.chatId, item.messageId)} className="min-h-11 min-w-0 flex-1 py-3 text-start text-sm hover:text-accent"><span className="block">{chatName(item.chatId)} · {new Date(item.remindAt).toLocaleString()}</span><span className="text-xs text-mist">{new Date(item.remindAt).getTime() <= now ? t("Due") : t("Upcoming")}</span></button>
+            <button type="button" onClick={() => openMessage(item.chatId, item.messageId)} className="min-h-11 min-w-0 flex-1 py-3 text-start text-sm hover:text-accent"><span className="block">{chatName(item.chatId)} · {fmt.dateTime(item.remindAt)}</span><span className="text-xs text-mist">{new Date(item.remindAt).getTime() <= now ? t("Due") : t("Upcoming")}</span></button>
             <button type="button" onClick={() => void remove(item.id)} aria-label={t("Remove reminder")} className="min-h-11 min-w-11 text-mist hover:text-danger">×</button>
           </li>)}</ul>
         </>}

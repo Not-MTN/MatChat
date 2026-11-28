@@ -35,7 +35,7 @@ export function AuthShell({
             <div className="absolute inset-0 -z-10 scale-[1.8] rounded-[26px] bg-accent/8 blur-2xl" />
           </div>
           <h1 className="fade-up mt-5 text-[34px] font-black tracking-tight" style={{ animationDelay: "60ms" }}>
-            MatChat<span className="bg-gradient-to-r from-accent to-[#14B8A6] bg-clip-text text-transparent">.</span>
+            MatChat<span className="bg-gradient-to-r from-accent to-wordmark-end bg-clip-text text-transparent">.</span>
           </h1>
           <p className="fade-up mt-1.5 text-[15px] text-mist" style={{ animationDelay: "120ms" }}><PersianText text={"Better chats. Closer people."} /></p>
         </div>

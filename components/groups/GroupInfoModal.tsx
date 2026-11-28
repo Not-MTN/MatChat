@@ -2,7 +2,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import {
   useAddMembers,
   useDeleteChat,
@@ -121,11 +121,11 @@ function Body({
       onSuccess: () => {
         setEditingName(false);
         setNameSaving(false);
-        toast.success("Group renamed");
+        toastOk("Group renamed");
       },
       onError: (err) => {
         setNameSaving(false);
-        toast((err as Error)?.message || "Couldn't rename the group");
+        toastInfo((err as Error)?.message || "Couldn't rename the group");
       },
     });
   };
@@ -145,11 +145,11 @@ function Body({
         onSuccess: () => {
           setDescSaving(false);
           setEditingDesc(false);
-          toast.success("Description updated");
+          toastOk("Description updated");
         },
         onError: (err) => {
           setDescSaving(false);
-          toast((err as Error)?.message || "Couldn't update the description");
+          toastInfo((err as Error)?.message || "Couldn't update the description");
         },
       }
     );
@@ -158,25 +158,25 @@ function Body({
   const togglePermission = (field: "onlyAdminsPost" | "allowMembersEdit", value: boolean) => {
     updateGroup.mutate(
       { [field]: value },
-      { onError: (err) => toast((err as Error)?.message || "Couldn't change that setting") }
+      { onError: (err) => toastInfo((err as Error)?.message || "Couldn't change that setting") }
     );
   };
 
   const doRemove = (memberId: string, memberName: string) => {
     removeMember.mutate(memberId, {
-      onSuccess: () => toast.success(`${memberName} removed`),
-      onError: (err) => toast((err as Error)?.message || "Couldn't remove that member"),
+      onSuccess: () => toastOk(`${memberName} removed`),
+      onError: (err) => toastInfo((err as Error)?.message || "Couldn't remove that member"),
     });
   };
 
   const doAdd = (u: { id: string; username: string; name: string | null; displayName: string | null; image: string | null }) => {
     if (maxOthers <= 0) {
-      toast(`This group is full (${MAX_GROUP_MEMBERS} people)`);
+      toastInfo(`This group is full (${MAX_GROUP_MEMBERS} people)`);
       return;
     }
     addMembers.mutate([u.id], {
-      onSuccess: () => toast.success(`${userLabel(u)} added`),
-      onError: (err) => toast((err as Error)?.message || "Couldn't add that person"),
+      onSuccess: () => toastOk(`${userLabel(u)} added`),
+      onError: (err) => toastInfo((err as Error)?.message || "Couldn't add that person"),
     });
   };
 
@@ -186,12 +186,12 @@ function Body({
     removeMember.mutate(myId, {
       onSuccess: () => {
         onLeft(group.id);
-        toast(`Left ${name}`, {
+        toastInfo(`Left ${name}`, {
           description: "You'll stop seeing its messages.",
           action: { label: "Undo", onClick: () => rejoin.mutate(group.id) },
         });
       },
-      onError: (err) => toast((err as Error)?.message || "Couldn't leave the group"),
+      onError: (err) => toastInfo((err as Error)?.message || "Couldn't leave the group"),
     });
   };
 
@@ -200,8 +200,8 @@ function Body({
       { memberId, role },
       {
         onSuccess: () =>
-          toast.success(role === "admin" ? `${memberName} is now an admin` : `${memberName} is no longer an admin`),
-        onError: (err) => toast((err as Error)?.message || "Couldn't change that role"),
+          toastOk(role === "admin" ? `${memberName} is now an admin` : `${memberName} is no longer an admin`),
+        onError: (err) => toastInfo((err as Error)?.message || "Couldn't change that role"),
       }
     );
   };
@@ -210,10 +210,10 @@ function Body({
     if (!group) return;
     deleteChat.mutate(group.id, {
       onSuccess: () => {
-        toast.success("Group deleted");
+        toastOk("Group deleted");
         onLeft(group.id);
       },
-      onError: (err) => toast.error((err as Error)?.message || "Couldn't delete the group"),
+      onError: (err) => toastBad((err as Error)?.message || "Couldn't delete the group"),
     });
   };
 

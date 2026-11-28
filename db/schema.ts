@@ -561,6 +561,20 @@ export const attachments = pgTable("attachments", {
   /** Intrinsic image/video dimensions, when known. */
   width: integer("width"),
   height: integer("height"),
+  /**
+   * Generated thumbnail URL (DESIGN_BACKLOG 6.5) — a bounded WebP derived at
+   * upload time from the original. Rows load THIS instead of the original so
+   * scrolling a chat no longer downloads full-size media; the viewer alone
+   * touches the original. Null on legacy rows and non-images: render falls
+   * back to `url`.
+   */
+  thumbUrl: text("thumb_url"),
+  /**
+   * `#rrggbb` dominant colour of the image, sampled when the thumbnail is
+   * derived. Paints as the row's placeholder background — colour before even
+   * the thumb arrives. Cosmetic; null renders the neutral skeleton.
+   */
+  dominantColor: text("dominant_color"),
   /** Playback length in milliseconds for audio/video attachments. */
   duration: integer("duration"),
   /**
@@ -636,6 +650,29 @@ export const reactions = pgTable("reactions", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => ({
   unique: uniqueIndex("reactions_unique").on(table.messageId, table.userId, table.emoji),
+}));
+
+/**
+ * Read marks for the Activity panel (DESIGN_BACKLOG 5.3).
+ *
+ * The feed itself is DERIVED at read time from replies, reactions, mentions and
+ * joins — the sources of truth are the message and membership tables, and an
+ * event that predates this panel is still in the feed. What needs its own
+ * store is the one thing that has no other home: whether THIS user has seen an
+ * item. `itemKey` is the derived item's stable identity ("reply:<messageId>",
+ * "reaction:<messageId>:<emoji>:<actorId>", "mention:<messageId>:<actorId>",
+ * "join:<chatId>:<userId>:<joinedAt>"), so re-deriving the feed never
+ * resurrects a read item.
+ */
+export const activityReads = pgTable("activity_reads", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  /** Stable identity of one derived feed item — see the table note. */
+  itemKey: text("item_key").notNull(),
+  readAt: timestamp("read_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  pk: primaryKey({ columns: [table.userId, table.itemKey] }),
+  /** The unread check: one user's marks, keyed. The PK prefix serves it. */
+  userKeyIdx: index("activity_reads_user_idx").on(table.userId),
 }));
 
 /**
@@ -920,6 +957,12 @@ export const uploadIntents = pgTable("upload_intents", {
   actualSize: bigint("actual_size", { mode: "number" }),
   /** Real content type after sniffing the stored bytes. */
   detectedType: text("detected_type"),
+  /**
+   * `#rrggbb` dominant colour computed when the thumbnail variant was derived
+   * (DESIGN_BACKLOG 6.5). Stored on the intent so a retried completion is a
+   * pure row read — an idempotent ack, not a re-measure of the bytes.
+   */
+  dominantColor: text("dominant_color"),
   /** Which store the bytes went to, so completion reads from the same place. */
   storage: text("storage").default("blob").notNull(),
   /** Set when an attachment row consumes it; orphans keep `attachedAt` null. */
@@ -1544,8 +1587,12 @@ export const musicSongs = pgTable(
     /** Optional extras — enrich search and AI mixes, never required. */
     genre: text("genre"),
     year: integer("year"),
+    /** Track number within its album — albums sort and play in this order. */
+    trackNumber: integer("track_number"),
     /** Object-storage key for the audio (null when audioUrl is a static asset). */
     audioKey: text("audio_key"),
+    /** SHA-256 of the audio bytes — identical-file detection at upload time. */
+    audioSha256: text("audio_sha256"),
     /** Browser-loadable playback URL (/api/music/files/<key> or same-origin /…). */
     audioUrl: text("audio_url").notNull(),
     /** Cover art — REQUIRED, same pairing as the audio. */
@@ -1572,6 +1619,9 @@ export const musicSongs = pgTable(
   (table) => ({
     /** A file can only ever back one catalog row. */
     audioKeyUnique: uniqueIndex("music_songs_audio_key_idx").on(table.audioKey),
+    /** …and identical bytes can only ever BE one catalog row — UNIQUE, so the
+     * concurrent-batch race cannot slip a twin through the pre-check. */
+    audioShaIdx: uniqueIndex("music_songs_audio_sha_idx").on(table.audioSha256),
     artistIdx: index("music_songs_artist_idx").on(table.artist),
     titleIdx: index("music_songs_title_idx").on(table.title),
     createdIdx: index("music_songs_created_idx").on(table.createdAt.desc()),

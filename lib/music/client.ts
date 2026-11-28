@@ -331,7 +331,15 @@ export function usePlaylistSongsOp() {
 export function useUpdateSongMetadata() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, ...body }: { id: string; title: string; artist: string; album: string; genre: string | null; year: number | null }) =>
+    mutationFn: ({ id, ...body }: {
+      id: string; title: string; artist: string; album: string; genre: string | null; year: number | null;
+      trackNumber?: number | null;
+      /** Enrichment (analysis backfill, lyrics) — derived metadata. */
+      bpm?: number | null; musicalKey?: string | null; syncedLyrics?: string | null;
+      waveformPeaks?: number[] | null; audioSha256?: string | null;
+      /** Verified cover replacement (upload pipeline first, PATCH re-checks it). */
+      artworkUrl?: string; artworkKey?: string;
+    }) =>
       json<{ song: CatalogSong }>(`/api/music/songs/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: musicKeys.all }); },
   });

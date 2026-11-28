@@ -89,6 +89,13 @@ const attachmentMetaSchema = z.object({
     .refine(isSafeMediaUrl, "Attachment URL must be http(s) or same-origin"),
   filename: z.string().max(255).nullable().optional(),
   mimeType: z.string().max(120).nullable().optional(),
+  /** Generated thumbnail URL + dominant colour (from the upload's variant pass). */
+  thumbUrl: z.string().max(2000).nullable().optional(),
+  dominantColor: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/, "dominantColor must be #rrggbb")
+    .nullable()
+    .optional(),
   size: z.number().int().min(0).nullable().optional(),
   width: z.number().int().min(1).max(20000).nullable().optional(),
   height: z.number().int().min(1).max(20000).nullable().optional(),

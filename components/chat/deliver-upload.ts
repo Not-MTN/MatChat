@@ -1,5 +1,5 @@
 "use client";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import { appendDraftAttachments, type SendMessageInput } from "@/lib/chat-queries";
 import { encryptSecretText } from "@/lib/secret-chat";
 import type { UploadMeta } from "./uploads";
@@ -74,11 +74,11 @@ export async function parkUploadInOwnerChat(
 ): Promise<void> {
   try {
     await appendDraftAttachments(batch.chatId, attachments, caption);
-    toast("Upload finished in the background", {
+    toastInfo("Upload finished in the background", {
       description: "The file is waiting in that chat's draft, where you started it.",
     });
   } catch (err) {
-    toast("Couldn't save that upload", { description: (err as Error)?.message });
+    toastInfo("Couldn't save that upload", { description: (err as Error)?.message });
   }
 }
 
@@ -116,9 +116,9 @@ export async function sendUploadToOwnerChat(params: {
       ...(timedSeconds != null ? { timedSeconds } : {}),
       clientKey: crypto.randomUUID(),
     });
-    toast("Sent to the chat you started it in");
+    toastInfo("Sent to the chat you started it in");
   } catch (err) {
     console.error("cross-chat media send failed:", err);
-    toast("Couldn't send that", { description: (err as Error)?.message });
+    toastInfo("Couldn't send that", { description: (err as Error)?.message });
   }
 }

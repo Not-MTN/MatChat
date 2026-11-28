@@ -162,6 +162,7 @@ export function SwipeReplyRow({
     <div
       ref={rootRef}
       className="relative w-full touch-pan-y"
+      role="presentation"
       onTouchStart={(e) => {
         const t = e.touches[0];
         if (!t) return;

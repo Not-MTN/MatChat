@@ -1,8 +1,8 @@
 "use client";
-import { useT as useUiText } from "@/lib/i18n";
+import { useFormat, useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import { useCancelScheduled, useScheduleMessage, useScheduledMessages } from "@/lib/chat-queries";
 import { TimerIcon, XMini } from "./icons";
 
@@ -98,6 +98,7 @@ export function ScheduledSend({
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>;
 }) {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   const translateStaticLabel = usePersianText();
   const [open, setOpen] = useState(false);
   const [when, setWhen] = useState("");
@@ -144,17 +145,17 @@ export function ScheduledSend({
   const queue = async () => {
     const content = getDraft().trim();
     if (!content) {
-      toast("Type the message first");
+      toastInfo("Type the message first");
       return;
     }
     if (!when) {
-      toast("Pick a time");
+      toastInfo("Pick a time");
       inputRef.current?.focus();
       return;
     }
     const at = localDateTimeToDate(when);
     if (!at) {
-      toast("That time could not be read — pick it again");
+      toastInfo("That time could not be read — pick it again");
       inputRef.current?.focus();
       return;
     }
@@ -162,7 +163,7 @@ export function ScheduledSend({
     // bounced back as "Invalid request body": the rule is about the time the
     // person just picked, so it belongs next to the field they picked it in.
     if (at.getTime() - Date.now() < MIN_LEAD_MS) {
-      toast(`Pick a time at least ${MIN_LEAD_MS / 1000} seconds from now`);
+      toastInfo(`Pick a time at least ${MIN_LEAD_MS / 1000} seconds from now`);
       inputRef.current?.focus();
       return;
     }
@@ -172,9 +173,9 @@ export function ScheduledSend({
       setWhen("");
       setOpen(false);
       onScheduled();
-      toast("Scheduled", { description: "It will be sent at the time you picked, give or take a minute." });
+      toastInfo("Scheduled", { description: "It will be sent at the time you picked, give or take a minute." });
     } catch (err) {
-      toast("Could not schedule that", { description: (err as Error)?.message });
+      toastInfo("Could not schedule that", { description: (err as Error)?.message });
     } finally {
       setConfirming(false);
     }
@@ -255,18 +256,15 @@ export function ScheduledSend({
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[12px] text-ink">{entry.content}</p>
                     <p className="text-[11px] text-mist">
-                      {new Date(entry.scheduledAt).toLocaleString(undefined, {
-                        dateStyle: "medium",
-                        timeStyle: "short",
-                      })}
+                      {fmt.dateTime(entry.scheduledAt)}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() =>
                       cancel.mutate(entry.id, {
-                        onSuccess: () => toast("Cancelled — nothing was sent"),
-                        onError: (err) => toast("Could not cancel", { description: (err as Error)?.message }),
+                        onSuccess: () => toastInfo("Cancelled — nothing was sent"),
+                        onError: (err) => toastInfo("Could not cancel", { description: (err as Error)?.message }),
                       })
                     }
                     aria-label={translateStaticLabel("Cancel this scheduled message")}

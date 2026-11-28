@@ -1,6 +1,6 @@
 "use client";
 import { useCallback } from "react";
-import { toast } from "sonner";
+import { toastBad, toastInfo } from "@/lib/ui-toast";
 import type { MusicTrack } from "@/lib/player";
 import type { GifPick, StickerPick } from "./StickerGifPanels";
 import type { UploadMeta } from "./uploads";
@@ -35,7 +35,7 @@ export function useComposerMediaSend(args: {
   const { isSecret, sendMedia, sendMessage, replyToId, onSent } = args;
 
   const refuseHosted = useCallback(() => {
-    toast("Secret chats can't send hosted stickers or GIFs");
+    toastInfo("Secret chats can't send hosted stickers or GIFs");
   }, []);
 
   const sendSticker = useCallback(
@@ -79,12 +79,12 @@ export function useComposerMediaSend(args: {
   const sendMusicTrack = useCallback(
     (track: MusicTrack) => {
       if (isSecret) {
-        toast(SECRET_MUSIC_REFUSE);
+        toastInfo(SECRET_MUSIC_REFUSE);
         return;
       }
       sendMessage.mutate(musicSharePayload(track, { replyToId }), {
         onSuccess: onSent,
-        onError: (err: Error) => toast.error(err?.message || "Couldn't share that track"),
+        onError: (err: Error) => toastBad(err?.message || "Couldn't share that track"),
       });
     },
     [sendMessage, replyToId, isSecret, onSent]

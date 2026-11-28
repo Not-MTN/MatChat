@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.matchat.app",
+      "sha256_cert_fingerprints": [
+        "B0:F7:CE:24:C4:12:9F:E6:BC:22:90:80:C5:D4:84:CA:2E:BA:EF:36:34:97:F8:2F:DC:7B:CA:5C:CD:A3:46:18"
+      ]
+    }
+  }
+]

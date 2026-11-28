@@ -3,7 +3,7 @@ import { useT as useUiText } from "@/lib/i18n";
 import { LineSkeletonList } from "@/components/ui/RowSkeleton";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { formatWhen, userLabel } from "@/lib/chat-format";
 import { useMe } from "@/lib/chat-queries";
 import {
@@ -107,7 +107,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
         note: note.trim() || undefined,
       });
       const who = `@${target}`;
-      toast.success(
+      toastOk(
         res.changed
           ? next === "member"
             ? `Revoked ${who}'s platform role.`
@@ -121,13 +121,23 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
     } catch (err) {
       // The server's own sentence, not a generic "something went wrong": every
       // refusal here is a rule the operator needs to read.
-      toast.error((err as Error)?.message || "Couldn't change that role.");
+      toastBad((err as Error)?.message || "Couldn't change that role.");
     }
   };
 
   return (
     <div className="fixed inset-0 z-[60]" data-staff-panel="">
-      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
+      <div
+        className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]"
+        onClick={onClose}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        role="presentation"
+      />
       <div
         role="dialog"
         aria-modal="true"
@@ -290,7 +300,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
                       disabled={!canFlipFlags || setFlag.isPending}
                       onClick={() =>
                         void setFlag.mutateAsync({ key: f.key, enabled: !f.enabled }).catch((err) => {
-                          toast.error((err as Error)?.message || "Couldn't change that flag.");
+                          toastBad((err as Error)?.message || "Couldn't change that flag.");
                         })
                       }
                       data-feature-switch={f.key}
@@ -359,7 +369,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
   async function submitFor(row: StaffRow, next: PlatformRole) {
     try {
       const res = await grant.mutateAsync({ username: row.username, role: next });
-      toast.success(
+      toastOk(
         res.changed
           ? next === "member"
             ? `Revoked @${row.username}'s role.`
@@ -367,7 +377,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
           : `@${row.username} already held that role.`
       );
     } catch (err) {
-      toast.error((err as Error)?.message || "Couldn't change that role.");
+      toastBad((err as Error)?.message || "Couldn't change that role.");
     }
   }
 
@@ -378,7 +388,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
   async function setNicknameFor(row: StaffRow, nickname: string) {
     try {
       const res = await setNickname.mutateAsync({ username: row.username, nickname });
-      toast.success(
+      toastOk(
         res.changed
           ? nickname.trim()
             ? `@${row.username} is now credited as “${nickname.trim()}”.`
@@ -387,7 +397,7 @@ export function StaffPanel({ open, onClose }: { open: boolean; onClose: () => vo
       );
     } catch (err) {
       // The server's sentence: "only the owner…", "already in use", etc.
-      toast.error((err as Error)?.message || "Couldn't set that nickname.");
+      toastBad((err as Error)?.message || "Couldn't set that nickname.");
     }
   }
 }

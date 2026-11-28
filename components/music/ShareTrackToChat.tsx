@@ -7,7 +7,7 @@ function isCatalogSource(url: string | undefined): boolean {
   return !!url && (url.startsWith("/api/music/files/") || url.startsWith("/demo-audio/"));
 }
 import React, { useMemo, useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastInfo } from "@/lib/ui-toast";
 import {
   canPostInChat,
   chatTitle,
@@ -92,7 +92,7 @@ export function ShareTrackToChat({
 
   const toggle = (chat: ChatSummary) => {
     if (chat.type === SECRET_CHAT_TYPE) {
-      toast(SECRET_MUSIC_REFUSE);
+      toastInfo(SECRET_MUSIC_REFUSE);
       return;
     }
     setSelected((prev) => {
@@ -100,7 +100,7 @@ export function ShareTrackToChat({
       if (next.has(chat.id)) next.delete(chat.id);
       else if (listenInvite) { next.clear(); next.add(chat.id); }
       else if (next.size < MAX_FORWARD_TARGETS) next.add(chat.id);
-      else toast(`You can share to at most ${MAX_FORWARD_TARGETS} chats at once`);
+      else toastInfo(`You can share to at most ${MAX_FORWARD_TARGETS} chats at once`);
       return next;
     });
   };
@@ -111,7 +111,7 @@ export function ShareTrackToChat({
     // (title/artist/art/sourceUrl) travels with the message and any recipient
     // can play them. Loose chat files still don't: they stay with their chat.
     if (track.provider === "matchat" && !isCatalogSource(track.sourceUrl)) {
-      toast("Shared files stay with their chat — open that chat to forward the file");
+      toastInfo("Shared files stay with their chat — open that chat to forward the file");
       return;
     }
     const chatIds = [...selected];
@@ -148,7 +148,7 @@ export function ShareTrackToChat({
           lastError = data?.error || `Couldn't share (${res.status})`;
           // Secret refuse from the server is expected if a stale list slipped through.
           if (res.status === 400 && lastError.toLowerCase().includes("secret")) {
-            toast(SECRET_MUSIC_REFUSE);
+            toastInfo(SECRET_MUSIC_REFUSE);
           }
           continue;
         }
@@ -160,12 +160,12 @@ export function ShareTrackToChat({
     }
     setPending(false);
     if (ok === 0) {
-      toast.error(lastError || "Couldn't share that track");
+      toastBad(lastError || "Couldn't share that track");
       return;
     }
     if (listenInvite && delivered[0]) window.dispatchEvent(new CustomEvent("matchat:listen-host", { detail: { chatId: delivered[0] } }));
     const verb = listenInvite ? "Invited" : "Shared";
-    toast(
+    toastInfo(
       ok === chatIds.length
         ? `${verb} in ${ok} ${ok === 1 ? "chat" : "chats"}`
         : `${verb} in ${ok} of ${chatIds.length} chats`

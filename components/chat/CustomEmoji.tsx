@@ -201,41 +201,58 @@ export function CustomEmojiInline({
    * unused on the same object. There is one renderer now, it animates, and its
    * fallbacks end at the system glyph rather than at a shape that means nothing.
    */
+  const art = def.imageUrl && !def.isBuiltin ? (
+    <CustomEmojiImage
+      url={def.imageUrl}
+      glyph={def.glyph}
+      size={size}
+      label={def.label}
+      className="rounded-[3px]"
+    />
+  ) : (
+    <AnimatedEmoji
+      emoji={def.glyph || "✨"}
+      size={size}
+      jumbo={jumbo}
+      variant={def.family === "fluent" ? "fluent" : "noto"}
+      title={def.label}
+    />
+  );
+  const title = `:${def.shortcode}: · ${def.packTitle ?? "Premium Free"}`;
+  const className = `mx-0.5 inline-flex shrink-0 items-center justify-center align-text-bottom ${
+    onInspect ? "cursor-pointer transition-transform hover:scale-110" : ""
+  }`;
+  const style = { width: size, height: size };
+  // A chip with an inspect action is a real button; without one it is just
+  // inline artwork and must not pretend to be interactive (roles and handlers
+  // are split across two renders so neither case over-promises).
+  if (onInspect) {
+    return (
+      <span
+        role="button"
+        tabIndex={0}
+        title={title}
+        className={className}
+        style={style}
+        onClick={(e) => {
+          e.stopPropagation();
+          onInspect(def);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            e.stopPropagation();
+            onInspect(def);
+          }
+        }}
+      >
+        {art}
+      </span>
+    );
+  }
   return (
-    <span
-      role={onInspect ? "button" : undefined}
-      tabIndex={onInspect ? 0 : undefined}
-      onClick={
-        onInspect
-          ? (e) => {
-              e.stopPropagation();
-              onInspect(def);
-            }
-          : undefined
-      }
-      title={`:${def.shortcode}: · ${def.packTitle ?? "Premium Free"}`}
-      className={`mx-0.5 inline-flex shrink-0 items-center justify-center align-text-bottom ${
-        onInspect ? "cursor-pointer transition-transform hover:scale-110" : ""
-      }`}
-      style={{ width: size, height: size }}
-    >
-      {def.imageUrl && !def.isBuiltin ? (
-        <CustomEmojiImage
-          url={def.imageUrl}
-          glyph={def.glyph}
-          size={size}
-          label={def.label}
-          className="rounded-[3px]"
-        />
-      ) : (
-        <AnimatedEmoji
-          emoji={def.glyph || "✨"}
-          size={size}
-          jumbo={jumbo}
-          variant={def.family === "fluent" ? "fluent" : "noto"}
-          title={def.label}
-        />
-      )}
+    <span title={title} className={className} style={style}>
+      {art}
     </span>
   );
 }
@@ -391,10 +408,20 @@ export function AddPackPopover({
     <div
       className="fixed inset-0 z-[90] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
       onClick={onClose}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+      role="presentation"
     >
       <div
         className="w-full max-w-sm rounded-2xl border border-line bg-panel p-4 text-ink shadow-2xl"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+        role="presentation"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -613,10 +640,19 @@ export function PackMakerModal({
     <div
       className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
       onClick={onClose}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+      role="presentation"
     >
       <form
         onSubmit={submit}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
         className="max-h-[86vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-line bg-panel p-5 text-ink shadow-2xl"
       >
         <div className="flex items-center justify-between">

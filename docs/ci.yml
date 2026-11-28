@@ -65,7 +65,12 @@ jobs:
 
       # ── the behavioural harnesses (no network, no server) ──
       - name: Unit + data-layer assertions (in-memory Postgres)
-        run: npm run verify
+        run: |
+          set -o pipefail
+          npm run verify 2>&1 | tee "$RUNNER_TEMP/verify.log" || {
+            echo "::error::verify failed — $(grep -B4 '❌' "$RUNNER_TEMP/verify.log" | head -c 3000 | tr '\n' '|' | sed 's/|/ · /g')"
+            exit 1
+          }
       - name: Moderation and session enforcement assertions
         run: npm run verify:moderation
       - name: Lyrics parser and provider assertions
@@ -182,7 +187,18 @@ jobs:
       - name: Cross-tab upload lock in real Chromium
         run: npm run verify:upload-lock-browser
       - name: Browser suite
-        run: npm run verify:e2e
+        run: |
+          set -o pipefail
+          npm run verify:e2e 2>&1 | tee "$RUNNER_TEMP/e2e.log"
+
+      - name: Upload the browser failure log and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failure
+          path: |
+            ${{ runner.temp }}/e2e.log
+            test-results/
       - name: Server log when anything failed
         if: failure()
         run: cat /tmp/browser-server.log

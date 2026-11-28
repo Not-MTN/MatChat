@@ -52,6 +52,8 @@ const DiscoverChannelsModal = dynamic(
 import { CommandPaletteHost } from "@/components/chat/CommandPalette";
 import { ShortcutsHost } from "@/components/ShortcutsSheet";
 import { GlobalSearchHost } from "@/components/GlobalSearchSheet";
+import { ActivityPanel, useActivityUnread } from "@/components/ActivitySheet";
+import type { HeroFrom } from "@/components/motion/hero";
 import { OnboardingCoach } from "@/components/OnboardingCoach";
 import { InstallPrompt } from "@/components/InstallPrompt";
 import { PerfHud } from "@/components/dev/PerfHud";
@@ -65,7 +67,7 @@ import {
   useRecoverTwoStep,
   useSecretKeyPublisher,
 } from "@/lib/chat-queries";
-import { toast } from "sonner";
+import { toastBad } from "@/lib/ui-toast";
 import { syncPushRegistration } from "@/lib/notifications";
 import { useCurrentUserId } from "@/lib/current-user";
 import { useMainPaneBack } from "@/components/use-back-navigation";
@@ -141,6 +143,12 @@ export default function ChatApp() {
   const [channelInfoChatId, setChannelInfoChatId] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const activityUnread = useActivityUnread();
+  // Shared-element transitions (7.3): the tapped source's rect, consumed by
+  // the target that mounts next (header avatar, profile hero, media stage).
+  const [chatHeroFrom, setChatHeroFrom] = useState<HeroFrom | null>(null);
+  const [profileHeroFrom, setProfileHeroFrom] = useState<HeroFrom | null>(null);
   const [activityChat, setActivityChat] = useState<string | null>(null);
   const [pendingCall, setPendingCall] = useState<{ chatId: string; peerId: string; withVideo: boolean } | null>(null);
   const [contactsOpen, setContactsOpen] = useState(false);
@@ -198,6 +206,7 @@ export default function ChatApp() {
       setGamesOpen(false);
       setInitialGameId(null);
       setInChatGameId(null);
+      setChatHeroFrom(null);
       setActiveChatId(chatId);
     };
     const onOpenGame = (e: Event) => {
@@ -313,10 +322,11 @@ export default function ChatApp() {
   const startSecretChat = (userId: string) => {
     createSecretChat.mutate(userId, {
       onSuccess: ({ id }) => {
+        setChatHeroFrom(null);
         setActiveChatId(id);
         void refetch();
       },
-      onError: (err) => toast.error((err as Error)?.message || "Couldn't start a secret chat"),
+      onError: (err) => toastBad((err as Error)?.message || "Couldn't start a secret chat"),
     });
   };
 
@@ -400,6 +410,7 @@ export default function ChatApp() {
     // would cascade a second render pass.
     if (chats.some((c) => c.id === wanted)) {
       queueMicrotask(() => {
+        setChatHeroFrom(null);
         setActiveChatId(wanted);
         if (wantedMessage) {
           setJumpRequest({ chatId: wanted, messageId: wantedMessage, token: Date.now() });
@@ -457,7 +468,7 @@ export default function ChatApp() {
 
   return (
     <ProfileCardProvider
-      onOpenFullProfile={(uid) => setProfileUserId(uid)}
+      onOpenFullProfile={(uid) => { setProfileHeroFrom(null); setProfileUserId(uid); }}
       onEditSelfProfile={() => setEditProfile(true)}
     >
       <div
@@ -467,23 +478,25 @@ export default function ChatApp() {
         <ChatListSidebar
           chats={chats}
           activeId={activeChatId ?? undefined}
-          onSelect={(id) => {
+          onSelect={(id, heroFrom) => {
             setMusicOpen(false);
             setGamesOpen(false);
+            setChatHeroFrom(heroFrom ?? null);
             setActiveChatId(id);
           }}
-          onOpen={(c) => c.peer && setProfileUserId(c.peer.id)}
+          onOpen={(c) => { if (c.peer) { setProfileHeroFrom(null); setProfileUserId(c.peer.id); } }}
           onNewChat={() => setShowNew(true)}
           onMenu={() => setMenuOpen(true)}
           onMyProfile={() => setEditProfile(true)}
           onOpenSettings={() => router.push("/settings")}
-          onViewSelfProfile={(uid) => setProfileUserId(uid)}
+          onViewSelfProfile={(uid) => { setProfileHeroFrom(null); setProfileUserId(uid); }}
           loading={isLoading}
           searchTerm={searchTerm}
           onSearchTermChange={setSearchTerm}
           onOpenHit={(chatId, messageId) => {
             setMusicOpen(false);
             setGamesOpen(false);
+            setChatHeroFrom(null);
             setActiveChatId(chatId);
             // A fresh token every time: tapping the same result twice has to
             // scroll to it twice.
@@ -544,6 +557,7 @@ export default function ChatApp() {
                   <ChatWindow
                     chatId={activeChat.id}
                     chat={activeChat}
+                    heroFrom={chatHeroFrom}
                     focusMode={focusActive}
                     onToggleFocus={() => setFocusMode((value) => !value)}
                     focusComposerToken={focusRequest?.chatId === activeChat.id ? focusRequest.token : 0}
@@ -560,13 +574,14 @@ export default function ChatApp() {
                       setFocusMode(false);
                       setActiveChatId(null);
                     }}
-                    onOpenProfile={() => {
+                    onOpenProfile={(heroFrom) => {
+                      setProfileHeroFrom(heroFrom ?? null);
                       if (activeChat.peer) setProfileUserId(activeChat.peer.id);
                       else if (activeChat.type === "channel") setChannelInfoChatId(activeChat.id);
                       else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
                       else setEditProfile(true);
                     }}
-                    onOpenMemberProfile={(userId) => setProfileUserId(userId)}
+                    onOpenMemberProfile={(userId) => { setProfileHeroFrom(null); setProfileUserId(userId); }}
                     onSearch={(term) => {
                       setSearchTerm(term);
                       // On a phone the thread covers the sidebar; show the results.
@@ -623,11 +638,20 @@ export default function ChatApp() {
                     <div
                       className="fixed inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-[2px] lg:hidden"
                       onClick={() => setGroupSidebarOpen(false)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setGroupSidebarOpen(false);
+                        }
+                      }}
                       role="presentation"
                     >
                       <div
                         className="h-full max-w-[85vw]"
                         onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        role="presentation"
                       >
                         <GroupMemberSidebar
                           chatId={activeChat.id}
@@ -654,6 +678,7 @@ export default function ChatApp() {
         onAcceptOpenChat={(cid: string) => {
           setMusicOpen(false);
           setGamesOpen(false);
+          setChatHeroFrom(null);
           setActiveChatId(cid);
           setVoiceLoungeExpanded(true);
         }}
@@ -677,6 +702,7 @@ export default function ChatApp() {
         onOpenChat={(chatId, messageId) => {
           setMusicOpen(false);
           setGamesOpen(false);
+          setChatHeroFrom(null);
           setActiveChatId(chatId);
           if (messageId) setJumpRequest({ chatId, messageId, token: Date.now() });
         }}
@@ -688,6 +714,7 @@ export default function ChatApp() {
         open={showNew}
         onClose={() => setShowNew(false)}
         onChatCreated={(id) => {
+          setChatHeroFrom(null);
           setActiveChatId(id);
           setShowNew(false);
         }}
@@ -716,28 +743,42 @@ export default function ChatApp() {
         }}
         onOpenStaff={() => setStaffOpen(true)}
         onOpenReminders={() => { setActivityChat(null); setRemindersOpen(true); }}
+        onOpenActivity={() => setActivityOpen(true)}
+        activityUnread={activityUnread}
       />
 
       {pendingCall && <CallPreflight open initialVideo={pendingCall.withVideo} onClose={() => setPendingCall(null)} onConfirm={(withVideo) => {
         const call = pendingCall; setPendingCall(null);
         if (!currentUserId) return;
-        setMusicOpen(false); setGamesOpen(false); setActiveChatId(call.chatId); setVoiceLoungeExpanded(true);
+        setMusicOpen(false); setGamesOpen(false); setChatHeroFrom(null); setActiveChatId(call.chatId); setVoiceLoungeExpanded(true);
         const self = meRef.current;
         void startDirectCall({ chatId: call.chatId, currentUserId, peerUserId: call.peerId,
           callerName: self ? userLabel(self) : "Caller", callerImage: self?.image ?? null, withVideo,
-        }).then((ok) => { if (!ok) toast.error("Could not start call. Check your microphone and connection, then try again."); })
-          .catch((err) => toast.error(err instanceof Error ? err.message : "Could not start call"));
+        }).then((ok) => { if (!ok) toastBad("Could not start call. Check your microphone and connection, then try again."); })
+          .catch((err) => toastBad(err instanceof Error ? err.message : "Could not start call"));
       }} />}
       {remindersOpen && <RemindersInbox open userId={currentUserId} chats={chats} initialTab={activityChat ? "calls" : "activity"} chatFilter={activityChat} onClose={() => setRemindersOpen(false)} onOpenMessage={(chatId, messageId) => {
-        setMusicOpen(false); setGamesOpen(false); setActiveChatId(chatId);
+        setMusicOpen(false); setGamesOpen(false); setChatHeroFrom(null); setActiveChatId(chatId);
         setJumpRequest({ chatId, messageId, token: Date.now() });
       }} />}
+      <ActivityPanel
+        open={activityOpen}
+        onClose={() => setActivityOpen(false)}
+        onOpenMessage={(chatId, messageId) => {
+          setMusicOpen(false); setGamesOpen(false); setChatHeroFrom(null); setActiveChatId(chatId);
+          setJumpRequest({ chatId, messageId, token: Date.now() });
+        }}
+        onOpenChat={(chatId) => {
+          setMusicOpen(false); setGamesOpen(false); setChatHeroFrom(null); setActiveChatId(chatId);
+        }}
+      />
       <StaffPanel open={staffOpen} onClose={() => setStaffOpen(false)} />
 
       <NewGroupModal
         open={showNewGroup}
         onClose={() => setShowNewGroup(false)}
         onCreated={(id) => {
+          setChatHeroFrom(null);
           setActiveChatId(id);
           setShowNewGroup(false);
         }}
@@ -749,6 +790,7 @@ export default function ChatApp() {
         onClose={() => setGroupInfoChatId(null)}
         onOpenProfile={(userId) => {
           setGroupInfoChatId(null);
+          setProfileHeroFrom(null);
           setProfileUserId(userId);
         }}
         onLeft={(id) => {
@@ -763,6 +805,7 @@ export default function ChatApp() {
         onClose={() => setChannelInfoChatId(null)}
         onOpenProfile={(userId) => {
           setChannelInfoChatId(null);
+          setProfileHeroFrom(null);
           setProfileUserId(userId);
         }}
         onLeft={(id) => {
@@ -786,7 +829,8 @@ export default function ChatApp() {
         open={!!profileUserId}
         onClose={() => setProfileUserId(null)}
         userId={profileUserId}
-        onSelectUser={(uid) => setProfileUserId(uid)}
+        heroFrom={profileHeroFrom}
+        onSelectUser={(uid) => { setProfileHeroFrom(null); setProfileUserId(uid); }}
         onEditSelfProfile={() => setEditProfile(true)}
         onOpenChannel={(id) => {
           setProfileUserId(null);
@@ -1031,7 +1075,7 @@ function EmptyState({ hasError }: { hasError?: boolean }) {
 
       {/* Title */}
       <h2 className="fade-up mt-8 text-3xl font-black tracking-tight text-ink" style={{ animationDelay: "80ms" }}>
-        <PersianText text={"Welcome to"} /> <span className="bg-gradient-to-r from-accent to-[#14B8A6] bg-clip-text text-transparent">MatChat</span>
+        <PersianText text={"Welcome to"} /> <span className="bg-gradient-to-r from-accent to-wordmark-end bg-clip-text text-transparent">MatChat</span>
       </h2>
       <p className="fade-up mt-3 max-w-sm text-[15px] leading-relaxed text-mist" style={{ animationDelay: "160ms" }}>
         <PersianText text={"Better chats. Closer people. Pick a conversation from the sidebar and start messaging."} />

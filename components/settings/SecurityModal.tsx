@@ -1,9 +1,9 @@
 "use client";
-import { useT as useUiText } from "@/lib/i18n";
+import { useFormat, useT as useUiText, type UiFormat } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
 import React, { useCallback, useEffect, useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import {
   useChangePassword,
   useDeleteAccount,
@@ -88,10 +88,10 @@ function ChangePasswordSection() {
           setCurrent("");
           setNext("");
           setConfirm("");
-          toast.success("Password changed");
+          toastOk("Password changed");
         },
         onError: (err) => {
-          toast.error((err as Error)?.message || "Couldn't change your password");
+          toastBad((err as Error)?.message || "Couldn't change your password");
         },
       }
     );
@@ -191,6 +191,7 @@ type PasskeyRow = {
  */
 function PasskeysSection() {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   const [passkeys, setPasskeys] = useState<PasskeyRow[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -227,13 +228,13 @@ function PasskeysSection() {
           (res.error as { message?: string }).message ||
           (res.error as { code?: string }).code ||
           "Couldn't add the passkey.";
-        toast.error(message);
+        toastBad(message);
       } else {
-        toast.success("Passkey added");
+        toastOk("Passkey added");
         load();
       }
     } catch {
-      toast.error("Couldn't add the passkey.");
+      toastBad("Couldn't add the passkey.");
     } finally {
       setBusy(false);
     }
@@ -249,13 +250,13 @@ function PasskeysSection() {
       .deletePasskey({ id })
       .then((res) => {
         if (res.error) {
-          toast.error((res.error as { message?: string }).message ?? "Couldn't remove that passkey.");
+          toastBad((res.error as { message?: string }).message ?? "Couldn't remove that passkey.");
         } else {
-          toast.success("Passkey removed");
+          toastOk("Passkey removed");
           load();
         }
       })
-      .catch(() => toast.error("Couldn't remove that passkey."));
+      .catch(() => toastBad("Couldn't remove that passkey."));
   };
 
   return (
@@ -279,7 +280,7 @@ function PasskeysSection() {
                   <div className="truncate text-sm font-medium text-ink">{pk.name || localizedUi("Passkey")}</div>
                   <div className="truncate text-xs text-fog">
                     {pk.deviceType === "singleDevice" ? localizedUi("Device-bound") : localizedUi("Synced")}
-                    {pk.createdAt ? ` · ${new Date(pk.createdAt).toLocaleDateString()}` : ""}
+                    {pk.createdAt ? ` · ${fmt.day(pk.createdAt)}` : ""}
                   </div>
                 </div>
                 <button
@@ -313,6 +314,7 @@ function PasskeysSection() {
 
 function ActiveSessionsSection() {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   const { data, isLoading, isError, refetch } = useSessions();
   const revoke = useRevokeSession();
   const revokeOthers = useRevokeOtherSessions();
@@ -330,8 +332,8 @@ function ActiveSessionsSection() {
     }
     setConfirmId(null);
     revoke.mutate(session.id, {
-      onSuccess: () => toast.success("Session signed out"),
-      onError: (err) => toast.error((err as Error)?.message || "Couldn't sign out that session"),
+      onSuccess: () => toastOk("Session signed out"),
+      onError: (err) => toastBad((err as Error)?.message || "Couldn't sign out that session"),
     });
   };
 
@@ -344,12 +346,12 @@ function ActiveSessionsSection() {
     setConfirmAll(false);
     revokeOthers.mutate(undefined, {
       onSuccess: (res) =>
-        toast.success(
+        toastOk(
           res.revokedCount > 0
             ? `Signed out ${res.revokedCount} other device${res.revokedCount === 1 ? "" : "s"}`
             : "No other active sessions"
         ),
-      onError: (err) => toast.error((err as Error)?.message || "Couldn't sign out other devices"),
+      onError: (err) => toastBad((err as Error)?.message || "Couldn't sign out other devices"),
     });
   };
 
@@ -391,7 +393,7 @@ function ActiveSessionsSection() {
                       )}
                     </span>
                     <span className="mt-0.5 block text-xs text-fog">
-                      {formatDate(new Date(session.createdAt))}
+                      {formatWhen(new Date(session.createdAt), fmt)}
                       {session.ipAddress ? ` · ${session.ipAddress}` : ""}
                     </span>
                   </span>
@@ -437,15 +439,9 @@ function ActiveSessionsSection() {
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
-function formatDate(d: Date): string {
+function formatWhen(d: Date, fmt: UiFormat): string {
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return fmt.date(d, { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 function describeDevice(ua: string | null): { os: string; browser: string } {
@@ -488,6 +484,7 @@ function LoginHistorySection() {
   const { data, isLoading, isError, refetch } = useLoginHistory();
   const events = data ?? [];
 
+  const fmt = useFormat();
   return (
     <section className="mb-5">
       <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
@@ -519,7 +516,7 @@ function LoginHistorySection() {
                       {methodLabel(e.method)} · {sessionLabel(browser, os)}
                     </span>
                     <span className="mt-0.5 block truncate text-xs text-fog">
-                      {formatDate(new Date(e.createdAt))}
+                      {formatWhen(new Date(e.createdAt), fmt)}
                       {e.ipAddress ? ` · ${e.ipAddress}` : ""}
                     </span>
                   </span>
@@ -561,7 +558,7 @@ function DeleteAccountSection() {
         onSuccess: () => signOutAndLeave(),
         onError: (err) => {
           setArm(false);
-          toast.error((err as Error)?.message || "Couldn't delete your account");
+          toastBad((err as Error)?.message || "Couldn't delete your account");
         },
       }
     );

@@ -7,7 +7,7 @@ import { userLabel } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { can, normalizeRole } from "@/lib/platform-roles";
-import { GameIcon, TimerIcon } from "./icons";
+import { BellIcon, GameIcon, TimerIcon } from "./icons";
 
 /**
  * The "main menu" drawer opened from the hamburger button — Telegram-style:
@@ -28,6 +28,8 @@ export function MenuDrawer({
   onOpenGames,
   onOpenStaff,
   onOpenReminders,
+  onOpenActivity,
+  activityUnread,
 }: {
   open: boolean;
   onClose: () => void;
@@ -44,6 +46,10 @@ export function MenuDrawer({
   /** Staff & permissions. Offered only to accounts that may read the roster. */
   onOpenStaff?: () => void;
   onOpenReminders?: () => void;
+  /** The notification centre (mentions, replies, reactions, joins). */
+  onOpenActivity?: () => void;
+  /** Unread count shown as a badge on the Activity row. */
+  activityUnread?: number;
 }) {
   const t = useT();
   const { data: me } = useMe();
@@ -83,7 +89,17 @@ export function MenuDrawer({
 
   return (
     <div className="fixed inset-0 z-50">
-      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
+      <div
+        className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]"
+        onClick={onClose}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        role="presentation"
+      />
 
       <aside
         ref={asideRef}
@@ -146,6 +162,7 @@ export function MenuDrawer({
             <MenuRow onClick={() => { onOpenGames(); onClose(); }} icon={<GameIcon />} label="Games" hint="Challenges & your record" />
           )}
           {onOpenReminders && <MenuRow onClick={() => { onOpenReminders(); onClose(); }} icon={<TimerIcon size={20} />} label="Activity" hint="Mentions, calls and reminders" />}
+          {onOpenActivity && <MenuRow onClick={() => { onOpenActivity(); onClose(); }} icon={<BellIcon size={20} />} label="Notifications" hint="Mentions, replies and reactions" badge={activityUnread} />}
           <MenuRow onClick={() => { onEditProfile(); onClose(); }} icon={<PencilIcon />} label="Edit profile" hint="Name, bio and photo" />
           {onOpenSettings && (
             <MenuRow onClick={() => { onOpenSettings(); onClose(); }} icon={<SettingsIcon />} label="Settings" hint="Privacy, security & notifications" />
@@ -212,12 +229,15 @@ function MenuRow({
   hint,
   onClick,
   danger,
+  badge,
 }: {
   icon: React.ReactNode;
   label: string;
   hint?: string;
   onClick: () => void;
   danger?: boolean;
+  /** Unread count for the row — shown as a pill, 0/undefined shows nothing. */
+  badge?: number;
 }) {
   const t = useT();
   return (
@@ -236,6 +256,11 @@ function MenuRow({
         <span className={`block text-[15px] font-medium ${danger ? "text-danger" : "text-ink"}`}>{t(label)}</span>
         {hint && <span className="block text-xs text-fog">{t(hint)}</span>}
       </span>
+      {badge ? (
+        <span className="min-w-5 rounded-full bg-danger px-1.5 py-0.5 text-center text-[11px] font-bold text-white">
+          {badge > 99 ? "99+" : badge}
+        </span>
+      ) : null}
       <ChevronRight />
     </button>
   );

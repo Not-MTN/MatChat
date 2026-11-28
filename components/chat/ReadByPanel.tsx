@@ -1,5 +1,5 @@
 "use client";
-import { useT as useUiText } from "@/lib/i18n";
+import { useT as useUiText, useFormat, type UiFormat } from "@/lib/i18n";
 import { RowSkeletonList } from "@/components/ui/RowSkeleton";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React from "react";
@@ -39,6 +39,7 @@ export function ReadByPanel({
 }) {
   const localizedUi = useUiText();
   const translateStaticLabel = usePersianText();
+  const fmt = useFormat();
   const { openPopout } = useProfileCard();
   const { data, isLoading } = useReadBy(open ? chatId : null, open ? messageId : null);
 
@@ -63,6 +64,13 @@ export function ReadByPanel({
     <div
       className="mc-backdrop fade-in fixed inset-0 z-[80] flex flex-col overflow-y-auto p-4 backdrop-blur-[2px]"
       onClick={onClose}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
       role="presentation"
     >
       <div
@@ -71,6 +79,7 @@ export function ReadByPanel({
         aria-label={translateStaticLabel("Who has seen this message")}
         className="mc-modal mx-auto my-auto w-full max-w-sm overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-sm"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
       >
         <div className="p-4">
           <h2 className="text-sm font-semibold text-ink"><PersianText text={"Seen by"} /></h2>
@@ -124,7 +133,7 @@ export function ReadByPanel({
                         <span className="block truncate text-[13px] text-ink">{person.name}</span>
                         {person.readAt && (
                           <span className="block truncate text-[11px] text-mist">
-                            {formatSeen(person.readAt)}
+                            {formatSeen(person.readAt, fmt, localizedUi)}
                           </span>
                         )}
                       </button>
@@ -155,12 +164,11 @@ export function ReadByPanel({
 }
 
 /** "Seen 14:32" — inside a live chat the time matters more than the date. */
-function formatSeen(iso: string): string {
+function formatSeen(iso: string, fmt: UiFormat, t: (text: string) => string): string {
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "Seen";
+  if (Number.isNaN(d.getTime())) return t("Seen");
   const sameDay = d.toDateString() === new Date().toDateString();
-  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   return sameDay
-    ? `Seen ${time}`
-    : `Seen ${d.toLocaleDateString(undefined, { dateStyle: "medium" })} ${time}`;
+    ? `${t("Seen")} ${fmt.time(d)}`
+    : `${t("Seen")} ${fmt.day(d)} ${fmt.time(d)}`;
 }

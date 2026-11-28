@@ -3,7 +3,7 @@ import { useT as useUiText } from "@/lib/i18n";
 import { RowSkeletonList } from "@/components/ui/RowSkeleton";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import React, { useMemo, useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import type { MessageRow } from "@/lib/chat-format";
 import { canPostInChat, chatTitle } from "@/lib/chat-format";
 import { useChats, useForwardMessage } from "@/lib/chat-queries";
@@ -59,7 +59,7 @@ export function ForwardModal({
       const next = new Set(prev);
       if (next.has(chatId)) next.delete(chatId);
       else if (next.size < MAX_FORWARD_TARGETS) next.add(chatId);
-      else toast(`You can forward to at most ${MAX_FORWARD_TARGETS} chats at once`);
+      else toastInfo(`You can forward to at most ${MAX_FORWARD_TARGETS} chats at once`);
       return next;
     });
   };
@@ -78,7 +78,7 @@ export function ForwardModal({
     // filtering here means one sealed tile can't fail an otherwise-valid batch.
     const forwardable = messages.filter((m) => !m.timedSeconds && !m.deletedAt);
     if (forwardable.length === 0) {
-      toast("Timed media can't be forwarded");
+      toastInfo("Timed media can't be forwarded");
       return;
     }
 
@@ -89,7 +89,7 @@ export function ForwardModal({
         await forward.mutateAsync({ messageId: message.id, chatIds });
       }
       const n = forwardable.length;
-      toast.success(
+      toastOk(
         `Forwarded ${n > 1 ? `${n} messages` : "message"} to ${chatIds.length} ${
           chatIds.length === 1 ? "chat" : "chats"
         }`
@@ -97,7 +97,7 @@ export function ForwardModal({
       if (chatIds.length === 1) onForwarded?.(chatIds[0]);
       close();
     } catch (err) {
-      toast.error("Couldn't forward that", { description: (err as Error)?.message });
+      toastBad("Couldn't forward that", { description: (err as Error)?.message });
     }
   };
 

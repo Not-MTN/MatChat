@@ -9,7 +9,7 @@ there are no previews, no third-party catalogs, no licensing walls.
 
 | Piece | Where | Rule |
 | --- | --- | --- |
-| Songs | `music_songs` | `title`, `artist`, `album` + cover art + audio are **required** server-side — the library can never fill with `ekxoo91.mp3`. Genre/year optional. |
+| Songs | `music_songs` | `title`, `artist`, `album` + cover art + audio are **required** server-side — the library can never fill with `ekxoo91.mp3`. Genre/year/track number/BPM/key optional; `audio_sha256` fingerprints the bytes for duplicate detection. |
 | Uploads | `/api/uploads` → `/api/music/songs` | Bytes go through the standard pipeline (sniffed type, measured size, server-minted keys); the catalog write **verifies the upload intent completed and sniffs as the right kind** before referencing it. |
 | Serving | `/api/music/files/<key>` | Every signed-in user; the key must be referenced by a catalog row. Catalog media is shared library content — private chat attachments keep their own stricter route. |
 | Playlists | `music_playlists` + `music_playlist_songs` | Admin-curated, global, ordered; covers derive from the first song. |
@@ -99,6 +99,64 @@ setting.
   remove them, rename, delete.
 - **Manage sheet** (`AdminMusicSheet.tsx`, admins) — the add-song form
   (required metadata enforced client- AND server-side) and the delete list.
+  **Metadata is auto-detected**: picking an audio file reads its own tags
+  (`lib/music/audio-tags.ts` — ID3v2.2/2.3/2.4 + ID3v1, MP4 `ilst`, FLAC
+  Vorbis comments, OGG/Opus comment headers) and fills name, artist, album,
+  genre, year, BPM and key; the **embedded cover art is extracted and uploaded
+  as the song's artwork** too. Detected fields are badged "from file" and the
+  form only asks for what the file does not answer (filename heuristics and
+  remembered metadata fill the same gaps). Track numbers from the tags land in
+  the new **Track #** field, and when no tag carries BPM or key the form runs
+  a real analysis over the decoded audio (`lib/music/analyze.ts` — pure
+  FFT/chroma/tempo DSP, `lib/music/analyze-client.ts` decodes via
+  `OfflineAudioContext`) and fills them badged "analyzed" (bulk keeps tag
+  values only, by design). **Junk names are caught, not
+  copied**: `lib/music/name-quality.ts` treats `ekxoo91`, "Untitled",
+  "track01" and other file residue as *not found* — real names are never
+  second-guessed ("blink-182", "M83", "Untitled (How Does It Feel)" all pass).
+  When a name is missing or junk, the form searches LRCLIB for the real one
+  (`lib/music/track-lookup.ts` via `GET /api/music/identify` — staff-only,
+  `musicIdentify` rate bucket, same fixed-host/size-capped hardening as the
+  lyrics provider) using whatever trustworthy anchors exist plus the measured
+  duration, and accepts only a duration-confirmed (±3s) match — never a guess.
+  Matches are badged "found online"; if the search fails or the provider is
+  down, the fields simply ask the uploader. **Missing cover art is found
+  online too**: the same call (`art=1`) searches the iTunes catalog with the
+  same confidence rules, downloads the 600px art from Apple's CDN (fixed
+  `*.mzstatic.com` host, 2MB cap, sniffed image type) and stages it through
+  the normal verified upload pipeline — a picked cover always wins over an
+  automatic one. **Duplicates are refused at the door**: every create computes
+  the audio's SHA-256 and `lib/music/catalog.ts#findDuplicateSong` rejects
+  identical bytes or the same song under the same name (same album or
+  durations within 5s) with "Already in catalog: …" — per item in bulk.
+  **Synced lyrics come with the match**: the same verified LRCLIB row donates
+  its LRC text (`syncedLyrics`) when the song is created, so the karaoke lyric
+  view (`Lyrics.tsx`) works from the first play — never lyrics of a different
+  take, and "no lyrics online" is simply left empty. **Bulk add** runs the same
+  pipeline per track: each file's embedded cover is used when there is no
+  shared cover, and the shared artist/album fields only need typing when no
+  file knows them. Its **Album pass** button unifies slightly-off album/artist
+  spellings to the dominant variant of each name-group, lets the dominant tag
+  year answer the shared year, spreads the first cover over rows that have
+  none, and numbers tracks from filename leading digits where the tags were
+  silent. The **Catalog** list has a **Scan & fix** tool: a client-side junk
+  scan over the loaded rows (same name-quality rules) flags file residue, and
+  each row's **Fix** re-runs the lookup to pre-fill the edit form with the
+  real name (plus verified lyrics, and the online cover as a one-click,
+  verified replacement). The same scan flags **duplicate rows** — identical
+  audio hashes, or the findDuplicateSong name rule — in a panel with
+  one-click removal, and a **Missing analysis** panel offers per-row
+  **Analyze**: the stored audio is fetched and decoded client-side and real
+  BPM/key/waveform peaks/SHA-256 (plus tag track number and online lyrics)
+  fill only the gaps, never overwriting curated values; a hash that collides
+  with another row is refused with the same "already in the catalog" honesty.
+  Albums play
+  in **track-number order** (`AlbumSheet`). `npm run verify:audio-tags` parses
+  synthetic tagged files byte-by-byte to prove every container above is read
+  correctly; `npm run verify:track-lookup` pins the junk detector, the
+  lookup's no-guess confidence rules and the art-fetch hardening;
+  `npm run verify:audio-analyze` checks the DSP against synthetic signals
+  (120 BPM click, A-minor chord).
 - **New playlist dialog** — "Build with AI" from a mood prompt (with
   suggestion chips) or "Start empty".
 
@@ -140,7 +198,10 @@ storage, but support and approval vary. Browser storage can be evicted and
 is not a guarantee of offline cold launch. When playback encounters an evicted
 file, its stale download entry is removed and playback can fall back to the
 network; entries are not proactively checked until playback. Curators can edit song title, artist,
-album, genre and year without changing verified audio or artwork. Bulk uploads
+album, genre, year and track number, may replace the cover with another
+upload from the pipeline (re-verified server-side before it references
+anything), and may enrich rows with analysis values, the content hash and
+synced lyrics — verified audio is never editable. Bulk uploads
 reuse successfully uploaded files after known item failures; when a batch result
 is unknown, check the catalog before adding those items again to avoid duplicates.
 

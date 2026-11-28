@@ -242,11 +242,25 @@ export function PlayerScrubber({
       {peaks.length > 0 && dur > 0 ? (
         <div
           className="group relative flex h-12 w-full cursor-pointer items-center gap-[2.5px] px-0.5 select-none"
+          role="slider"
+          tabIndex={0}
+          aria-label="Waveform"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(dur)}
+          aria-valuenow={Math.round(effectivePos)}
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
             unlockAudio();
             seek(ratio * dur);
+          }}
+          onKeyDown={(e) => {
+            // Arrow keys seek 5s — keyboard parity for click-to-seek.
+            if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+              e.preventDefault();
+              unlockAudio();
+              seek(Math.max(0, Math.min(dur, effectivePos + (e.key === "ArrowRight" ? 5000 : -5000))));
+            }
           }}
         >
           {peaks.map((pk, idx) => {

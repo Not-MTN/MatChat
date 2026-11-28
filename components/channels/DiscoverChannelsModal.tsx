@@ -2,7 +2,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { useDiscoverChannels, useJoinChannel } from "@/lib/chat-queries";
 import { Avatar } from "@/components/ui/Avatar";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -32,11 +32,11 @@ export function DiscoverChannelsModal({
   const doJoin = (chatId: string) => {
     join.mutate(chatId, {
       onSuccess: () => {
-        toast.success("Joined channel");
+        toastOk("Joined channel");
         onJoined(chatId);
         onClose();
       },
-      onError: (err) => toast.error((err as Error)?.message || "Couldn't join that channel"),
+      onError: (err) => toastBad((err as Error)?.message || "Couldn't join that channel"),
     });
   };
 

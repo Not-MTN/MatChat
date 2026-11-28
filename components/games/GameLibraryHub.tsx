@@ -1,7 +1,7 @@
 "use client";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
-import React, { useMemo, useState } from "react";
-import { toast } from "sonner";
+import React, { useMemo, useRef, useState } from "react";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import { ArrowBack } from "@/components/chat/icons";
 import { Modal } from "@/components/ui/Modal";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -22,6 +22,7 @@ import {
   gameKeys,
   useGameChallenge,
   useGameHistory,
+  useGameRematch,
   useGameRespond,
   useMyGames,
 } from "@/lib/games/client";
@@ -118,7 +119,7 @@ export function GameLibraryHub({
 
   return (
     <div
-      className="relative flex h-full min-h-0 flex-1 flex-col bg-gradient-to-b from-[#0a0f1f] via-[#0c1225] to-[#0a0f1f] text-white"
+      className="relative flex h-full min-h-0 flex-1 flex-col bg-gradient-to-b from-game-hub-1 via-game-hub-2 to-game-hub-1 text-white"
       data-games-hub=""
     >
       {/* Decorative aurora */}
@@ -460,12 +461,8 @@ function aiSuffix(game: GameSummary): string {
 function Row({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
   const versus = summaryVersus(game);
   const resultTag = finishTag(game);
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="group flex w-full items-center gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2.5 text-start transition-colors hover:-translate-y-0.5 hover:border-white/15 hover:bg-white/[0.07]"
-    >
+  const body = (
+    <>
       <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/40 text-[22px] shadow-inner">
         {kindIcon(game.kind)}
       </span>
@@ -481,6 +478,77 @@ function Row({ game, onOpen }: { game: GameSummary; onOpen: () => void }) {
         </span>
       </span>
       {resultTag}
+    </>
+  );
+  if (game.status !== "finished") {
+    return (
+      <button
+        type="button"
+        onClick={onOpen}
+        className="group flex w-full items-center gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2.5 text-start transition-colors hover:-translate-y-0.5 hover:border-white/15 hover:bg-white/[0.07]"
+      >
+        {body}
+      </button>
+    );
+  }
+  /*
+   * A finished row is really two actions: open the board, and start the next
+   * match with the same players and settings. Nesting a button in a button is
+   * invalid, so the row splits into an open-button plus the rematch button —
+   * one click from the list to the fresh invite, no board load in between.
+   */
+  return (
+    <div className="group flex w-full items-center gap-2 rounded-xl border border-white/5 bg-white/[0.03] transition-colors hover:-translate-y-0.5 hover:border-white/15 hover:bg-white/[0.07]">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-start"
+      >
+        {body}
+      </button>
+      <RematchRowButton game={game} />
+    </div>
+  );
+}
+
+/**
+ * One-click rematch from the finished list: a NEW invite with the same players
+ * and config (seats swapped), reusing the card's `useGameRematch` machinery
+ * and its per-game clientKey replay guard.
+ */
+function RematchRowButton({ game }: { game: GameSummary }) {
+  const translateStaticLabel = usePersianText();
+  const rematch = useGameRematch();
+  // Same replay guard as the chat card's "Play again" (components/games/game-ui.ts):
+  // one clientKey per source game until the invite exists, so a double tap — or a
+  // tap racing the same button on the card — cannot land two invites.
+  const keyRef = useRef<{ gameId: string; key: string } | null>(null);
+  return (
+    <button
+      type="button"
+      data-testid="game-rematch-hub"
+      disabled={rematch.isPending}
+      onClick={() => {
+        if (keyRef.current?.gameId !== game.id) {
+          keyRef.current = { gameId: game.id, key: crypto.randomUUID() };
+        }
+        const clientKey = keyRef.current.key;
+        rematch.mutate(
+          { gameId: game.id, clientKey },
+          {
+            onSuccess: () => {
+              if (keyRef.current?.gameId === game.id) keyRef.current = null;
+              toastOk("Challenge sent!");
+            },
+            onError: (err) => {
+              toastBad(err instanceof Error ? err.message : "Couldn't propose a rematch");
+            },
+          },
+        );
+      }}
+      className="me-2 min-h-9 shrink-0 rounded-full border border-white/15 px-3 py-1 text-[11px] font-black text-white/80 transition-colors hover:border-white/30 hover:bg-white/10 disabled:opacity-60"
+    >
+      {rematch.isPending ? "…" : translateStaticLabel("Play again")}
     </button>
   );
 }
@@ -545,9 +613,9 @@ function InviteRow({ game, onOpen }: { game: GameSummary; onOpen: () => void }) 
     respond.mutate(
       { gameId: game.id, action: "decline" },
       {
-        onSuccess: () => toast.success("Invite cancelled"),
+        onSuccess: () => toastOk("Invite cancelled"),
         onError: (err) => {
-          toast.error(err instanceof Error ? err.message : "Couldn't cancel the invite");
+          toastBad(err instanceof Error ? err.message : "Couldn't cancel the invite");
         },
       }
     );
@@ -701,7 +769,7 @@ export function NewGameBody({
   const configFor = (ids: string[]): Record<string, unknown> | undefined => {
     if (!configDirty) return undefined;
     const { config: clean, dropped } = sanitizeConfigForSeats(configFields, config, ids.length + 1);
-    if (dropped.length > 0) toast(`Left at the default: ${dropped.join(", ")}.`);
+    if (dropped.length > 0) toastInfo(`Left at the default: ${dropped.join(", ")}.`);
     return Object.keys(clean).length > 0 ? clean : undefined;
   };
 
@@ -754,7 +822,7 @@ export function NewGameBody({
   const start = async (opponentIds: string[]) => {
     const ids = Array.from(new Set(opponentIds));
     if (ids.length < minOpponents || ids.length > maxOpponents) {
-      toast(
+      toastInfo(
         exactTable
           ? `Choose ${maxOpponents} ${maxOpponents === 1 ? "player" : "players"} for ${kindLabel(kind)}.`
           : `Choose ${minOpponents}–${maxOpponents} players for ${kindLabel(kind)}.`
@@ -768,13 +836,13 @@ export function NewGameBody({
           ? { opponentIds: ids, kind, config: payloadConfig }
           : { opponentId: ids[0]!, kind, config: payloadConfig }
       );
-      toast.success("Challenge sent!");
+      toastOk("Challenge sent!");
       window.dispatchEvent(
         new CustomEvent("matchat:open-chat", { detail: { chatId: res.chatId } })
       );
       onStarted(res.game.id);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Couldn't send invite");
+      toastBad(err instanceof Error ? err.message : "Couldn't send invite");
     }
   };
 
@@ -797,13 +865,13 @@ export function NewGameBody({
         // back to the default with the same toast).
         config: configFor([BOT_USER_ID]),
       });
-      toast.success(`Match started · ${BOT_MODE_LABEL[mode]}`);
+      toastOk(`Match started · ${BOT_MODE_LABEL[mode]}`);
       window.dispatchEvent(
         new CustomEvent("matchat:open-chat", { detail: { chatId: res.chatId } })
       );
       onStarted(res.game.id);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Couldn't start the match");
+      toastBad(err instanceof Error ? err.message : "Couldn't start the match");
     }
   };
 

@@ -1,9 +1,9 @@
 "use client";
 
 import React from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { Modal } from "@/components/ui/Modal";
-import { useT } from "@/lib/i18n";
+import { useFormat, useT } from "@/lib/i18n";
 import { songToTrack } from "@/lib/music/song-track";
 import {
   playMusicBatch,
@@ -24,6 +24,7 @@ export function ArtistSheet({
   onSelectArtist?: (artist: string) => void;
 }) {
   const t = useT();
+  const fmt = useFormat();
   const { data, isLoading } = useArtistProfile(artistName);
 
   if (!artistName) return null;
@@ -65,10 +66,10 @@ export function ArtistSheet({
             onClick={() => {
               void startSmartRadio({ artist: artistName }).then((ok) => {
                 if (ok) {
-                  toast.success(`${artistName} Radio started`);
+                  toastOk(`${artistName} Radio started`);
                   onClose();
                 } else {
-                  toast.error(t("No radio tracks available yet"));
+                  toastBad("No radio tracks available yet");
                 }
               });
             }}
@@ -109,7 +110,7 @@ export function ArtistSheet({
                 </span>
                 <span>·</span>
                 <span>
-                  {profile.totalPlays.toLocaleString()} {t("plays")}
+                  {fmt.number(profile.totalPlays)} {t("plays")}
                 </span>
                 {profile.genres.map((g) => (
                   <span
@@ -138,7 +139,7 @@ export function ArtistSheet({
                       artist: profile.artist,
                       genre: profile.genres[0],
                     }).then((ok) => {
-                      if (ok) toast.success(`${profile.artist} Radio started`);
+                      if (ok) toastOk(`${profile.artist} Radio started`);
                     });
                   }}
                   className="rounded-full border border-line bg-panel px-4 py-1.5 text-xs font-bold text-ink hover:bg-hover"
@@ -173,7 +174,7 @@ export function ArtistSheet({
                     <div className="truncate text-xs text-mist">{song.album}</div>
                   </div>
                   <span className="text-xs text-fog">
-                    {song.plays.toLocaleString()} {t("plays")}
+                    {fmt.number(song.plays)} {t("plays")}
                   </span>
                 </button>
               ))}

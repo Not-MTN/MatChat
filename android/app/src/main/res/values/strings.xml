@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MatChat</string>
+    <string name="update_channel">MatChat updates</string>
+    <string name="messages_channel">Messages</string>
+    <string name="update_available">Update available</string>
+</resources>

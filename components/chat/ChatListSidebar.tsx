@@ -5,6 +5,7 @@ import { Trans, useT } from "@/lib/i18n";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import type { ChatSummary, ContactSummary } from "@/lib/chat-format";
+import type { HeroFrom } from "@/components/motion/hero";
 import { chatTitle, presenceLabel, userLabel } from "@/lib/chat-format";
 import type { MessageSearchFilters } from "@/lib/chat-queries";
 import {
@@ -68,7 +69,7 @@ export function ChatListSidebar({
 }: {
   chats: ChatSummary[];
   activeId?: string;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, heroFrom?: HeroFrom | null) => void;
   onOpen: (chat: ChatSummary) => void;
   onNewChat: () => void;
   onMenu: () => void;
@@ -312,11 +313,11 @@ export function ChatListSidebar({
     chats.some((c) => c.isPinned) &&
     !chats.some((c) => c.isPinned && c.isArchived);
 
-  const openChat = (id: string) => {
+  const openChat = (id: string, heroFrom?: HeroFrom | null) => {
     // Return to the Chats list so the thread you just opened is highlighted.
     setTab("chats");
     setQuery("");
-    onSelect(id);
+    onSelect(id, heroFrom);
   };
 
   /** Open a search result on the message itself, not just on its chat. */
@@ -363,7 +364,7 @@ export function ChatListSidebar({
           <SquarePen />
         </IconButton></span>
         <span className="ms-auto flex items-center gap-1.5 px-2 text-[14px] font-bold tracking-tight">
-          <span className="bg-gradient-to-r from-accent to-[#14B8A6] bg-clip-text text-transparent">Mat</span>
+          <span className="bg-gradient-to-r from-accent to-wordmark-end bg-clip-text text-transparent">Mat</span>
           <span className="text-ink">Chat</span>
         </span>
       </div>

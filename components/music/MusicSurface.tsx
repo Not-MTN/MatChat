@@ -1,5 +1,5 @@
 "use client";
-import { useT as useUiText } from "@/lib/i18n";
+import { useFormat, useT as useUiText, type UiFormat } from "@/lib/i18n";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -30,7 +30,7 @@ import {
   usePlayerState,
   type MusicTrack,
 } from "@/lib/player";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import { formatBytes, formatDuration } from "@/components/chat/uploads";
 import { Artwork } from "./MiniPlayerBar";
 import { ArrowBack } from "@/components/chat/icons";
@@ -862,7 +862,7 @@ function CardTile({
             className="h-full w-full object-cover"
           />
         ) : (
-          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/25 to-[#a855f7]/20 text-accent/70">
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/25 to-brand-violet/20 text-accent/70">
             <MusicGlyph size={34} />
           </span>
         )}
@@ -918,7 +918,7 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
           // eslint-disable-next-line @next/next/no-img-element
           <img src={playlist.coverUrl} alt="" loading="lazy" className="h-full w-full object-cover" />
         ) : (
-          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/20 to-[#a855f7]/15 text-accent/60">
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/20 to-brand-violet/15 text-accent/60">
             <ListGlyph />
           </span>
         )}
@@ -1037,13 +1037,13 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
 
 /* ── Library ──────────────────────────────────────────────────────────────── */
 
-function timeAgo(iso: string): string {
+function timeAgo(iso: string, fmt: UiFormat): string {
   const s = Math.max(0, Date.now() - new Date(iso).getTime()) / 1000;
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  if (s < 86400 * 7) return `${Math.floor(s / 86400)}d ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  if (s < 60) return fmt.relative(0, "second");
+  if (s < 3600) return fmt.relative(-Math.floor(s / 60), "minute");
+  if (s < 86400) return fmt.relative(-Math.floor(s / 3600), "hour");
+  if (s < 86400 * 7) return fmt.relative(-Math.floor(s / 86400), "day");
+  return fmt.date(new Date(iso), { month: "short", day: "numeric" });
 }
 
 type SortMode = "recent" | "az" | "artist";
@@ -1068,6 +1068,7 @@ function LibraryTab({
   onNewPlaylist: () => void;
 }) {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   const translateStaticLabel = usePersianText();
   const saved = useSavedTracks();
   const history = usePlayHistory();
@@ -1207,7 +1208,7 @@ function LibraryTab({
               {localizedUi("Remove all")}
             </button>
           </div>
-          <p className="mb-2 px-1 text-[11px] text-fog">{localizedUi("The browser can remove downloads when storage is needed.")} <button type="button" className="text-accent underline" onClick={() => void requestOfflinePersistence().then((granted) => toast(granted === true ? localizedUi("Persistent storage granted, where supported.") : granted === false ? localizedUi("Persistent storage was not granted. Downloads may be removed.") : localizedUi("Persistent storage is unavailable in this browser.")))}>{localizedUi("Request persistent storage")}</button></p>
+          <p className="mb-2 px-1 text-[11px] text-fog">{localizedUi("The browser can remove downloads when storage is needed.")} <button type="button" className="text-accent underline" onClick={() => void requestOfflinePersistence().then((granted) => toastInfo(granted === true ? localizedUi("Persistent storage granted, where supported.") : granted === false ? localizedUi("Persistent storage was not granted. Downloads may be removed.") : localizedUi("Persistent storage is unavailable in this browser.")))}>{localizedUi("Request persistent storage")}</button></p>
           <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
             {offlineEntries.map((entry, idx) => (
               <li
@@ -1504,7 +1505,7 @@ function LibraryTab({
           <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
             {visibleHistory.map((r, i) => (
               <li key={r.id} className={i > 0 ? 'border-t border-line' : ''}>
-                <TrackRow track={r.track} source="library" onShare={onShare} meta={timeAgo(r.playedAt)} />
+                <TrackRow track={r.track} source="library" onShare={onShare} meta={timeAgo(r.playedAt, fmt)} />
               </li>
             ))}
           </ul>
@@ -1605,7 +1606,7 @@ function TrackRow({
 
   const onAddQueue = () => {
     const added = addToQueue(track);
-    toast(added ? "Added to queue" : "Already in queue");
+    toastInfo(added ? "Added to queue" : "Already in queue");
   };
 
   return (

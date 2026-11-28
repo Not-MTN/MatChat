@@ -2,9 +2,9 @@
 
 import React, { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { Modal } from "@/components/ui/Modal";
-import { useT } from "@/lib/i18n";
+import { useFormat, useT } from "@/lib/i18n";
 import { useChats } from "@/lib/chat-queries";
 import { chatTitle } from "@/lib/chat-format";
 import { playMusicTrack, useMusicStats } from "@/lib/music/client";
@@ -26,6 +26,7 @@ export function MusicStatsSheet({
   onOpenArtist?: (artist: string) => void;
 }) {
   const t = useT();
+  const fmt = useFormat();
   const qc = useQueryClient();
   const [range, setRange] = useState<"7d" | "30d" | "all">("30d");
   const [sharePickerOpen, setSharePickerOpen] = useState(false);
@@ -43,7 +44,7 @@ export function MusicStatsSheet({
     try {
       const topSong = stats.topTracks[0]?.track;
       const topArtist = stats.topArtists[0]?.artist;
-      const caption = `${stats.personality.title} · ${stats.estimatedMinutes.toLocaleString()} mins listened${
+      const caption = `${stats.personality.title} · ${stats.estimatedMinutes.toLocaleString()} mins listened${ // locale-exempt: outbound share caption is deliberately English
         topArtist ? ` · Top Artist: ${topArtist}` : ""
       }`;
       const res = await fetch("/api/stories", {
@@ -64,10 +65,10 @@ export function MusicStatsSheet({
         }),
       });
       if (!res.ok) {
-        toast.error(t("Could not publish Story"));
+        toastBad("Could not publish Story");
         return;
       }
-      toast.success(t("Sound Aura card posted to your 24h Story!"));
+      toastOk("Sound Aura card posted to your 24h Story!");
       void qc.invalidateQueries({ queryKey: ["stories"] });
     } finally {
       setSharingBusy(false);
@@ -83,7 +84,7 @@ export function MusicStatsSheet({
       const lines = [
         `**My MatChat Sound Aura (${range === "7d" ? "7 Days" : range === "30d" ? "30 Days" : "All Time"})**`,
         `> **${stats.personality.title}** — ${stats.personality.subtitle}`,
-        `• **${stats.estimatedMinutes.toLocaleString()}** mins · **${stats.totalPlays}** plays · **${stats.currentStreakDays}d** streak`,
+        `• **${stats.estimatedMinutes.toLocaleString()}** mins · **${stats.totalPlays}** plays · **${stats.currentStreakDays}d** streak`, // locale-exempt: outbound share caption is deliberately English
         ...(topArtist ? [`• #1 Artist: **${topArtist}**`] : []),
         ...(topSong ? [`• #1 Track: **${topSong.title}** — ${topSong.artist}`] : []),
       ];
@@ -96,10 +97,10 @@ export function MusicStatsSheet({
         }),
       });
       if (!res.ok) {
-        toast.error(t("Could not share card"));
+        toastBad("Could not share card");
         return;
       }
-      toast.success(t("Shared Sound Aura card to chat!"));
+      toastOk("Shared Sound Aura card to chat!");
       setSharePickerOpen(false);
     } finally {
       setSharingBusy(false);
@@ -229,13 +230,13 @@ export function MusicStatsSheet({
               <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-2.5">
                 <div className="rounded-2xl bg-black/30 p-2.5 sm:p-3">
                   <div className="text-lg font-black text-emerald-300 sm:text-xl">
-                    {stats.estimatedMinutes.toLocaleString()}
+                    {fmt.number(stats.estimatedMinutes)}
                   </div>
                   <div className="text-[11px] text-white/75">{t("Minutes Listened")}</div>
                 </div>
                 <div className="rounded-2xl bg-black/30 p-2.5 sm:p-3">
                   <div className="text-lg font-black text-cyan-300 sm:text-xl">
-                    {stats.totalPlays.toLocaleString()}
+                    {fmt.number(stats.totalPlays)}
                   </div>
                   <div className="text-[11px] text-white/75">{t("Songs Played")}</div>
                 </div>

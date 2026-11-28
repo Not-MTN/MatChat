@@ -1,5 +1,5 @@
 "use client";
-import { toast } from "sonner";
+import { toastOk } from "@/lib/ui-toast";
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -608,7 +608,7 @@ function ResumeChip({ inMusicSection = false }: { inMusicSection?: boolean }) {
     >
       <button
         type="button"
-        onClick={() => { void acceptResume().then(() => { if (getPlayerState().status === "playing") toast.success(label("Continued where you left off")); }); }}
+        onClick={() => { void acceptResume().then(() => { if (getPlayerState().status === "playing") toastOk(label("Continued where you left off")); }); }}
         onPointerDown={() => unlockAudio()}
         className="group flex min-w-0 flex-1 items-center gap-2 rounded-full bg-hover-2/60 py-1 pe-2.5 ps-1 text-start transition-colors hover:bg-hover-2"
         title={track ? `Resume ${track.title} at ${stamp}` : "Resume"}

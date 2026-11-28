@@ -2,7 +2,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { Modal } from "@/components/ui/Modal";
 import { useFileReport, type ReportTargetKind } from "@/lib/chat-queries";
 
@@ -22,8 +22,8 @@ export function ReportForm({ targetType, targetId, onClose }: { targetType: Repo
       event.preventDefault();
       if (!reason || file.isPending) return;
       file.mutate({ targetType, targetId, reason, details: details.trim() }, {
-        onSuccess: () => { toast.success("Report received"); onClose(); },
-        onError: (err) => toast.error((err as Error)?.message || "Couldn't send report"),
+        onSuccess: () => { toastOk("Report received"); onClose(); },
+        onError: (err) => toastBad((err as Error)?.message || "Couldn't send report"),
       });
     }}>
       <h2 className="text-base font-semibold text-ink"><Trans text={"Report"} /> {targetType}</h2>

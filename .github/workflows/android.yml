@@ -1,0 +1,114 @@
+# ── THE ANDROID WORKFLOW, KEPT WHERE GIT CAN REACH IT ────────────────────────
+# Same arrangement as docs/ci.yml: GitHub refuses to let a GitHub App create or
+# update `.github/workflows/*` without the `workflows` permission, so this file
+# is the committed source of truth and installing it is one command:
+#
+#   cp docs/android.yml .github/workflows/android.yml
+#
+# What it does: builds the native MatChat Android app (Kotlin + Compose,
+# android/), runs lint + unit tests + an instrumented smoke test on a real
+# emulator, produces a signed release APK with the repo's release keystore,
+# and on v* tags attaches the APK and an update-manifest.json to the GitHub
+# Release — that manifest is the in-app updater's source of truth.
+name: Android
+
+permissions:
+  contents: write
+
+on:
+  push:
+    branches: [main, "arena/**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build, lint, unit tests
+        working-directory: android
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon :app:assembleRelease :app:lintDebug :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/gradle.log" || {
+            REASON="$(grep -A 4 '^e: \|What went wrong\|Missing class\|R8: \|: Error: ' "$RUNNER_TEMP/gradle.log" | head -c 2400 | tr '\n' '|' | sed 's/|/ · /g')"
+            if [ -f app/build/reports/lint-results-debug.txt ]; then
+              REASON="$REASON · LINT: $(grep 'Error:' app/build/reports/lint-results-debug.txt | head -c 800 | tr '\n' '|')"
+            fi
+            echo "::error::gradle failed — reason: $REASON"
+            exit 1
+          }
+
+      - name: Collect the APK
+        run: |
+          mkdir -p dist
+          find android/app/build/outputs/apk/release -name "*.apk" -exec cp {} dist/MatChat.apk \;
+          ls -la dist
+
+      - name: Upload the APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MatChat-android
+          path: dist/MatChat.apk
+
+      # Instrumented smoke on a real Android 6.0 emulator — the oldest device
+      # class the app claims (minSdk 21 runs, 23 is the oldest image the
+      # modern emulator toolchain reliably boots headless).
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Emulator smoke test (API 23)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 23
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          working-directory: android
+          script: ./gradlew --no-daemon connectedDebugAndroidTest > /tmp/emu.log 2>&1; ec=$?; tail -c 1500 /tmp/emu.log; if [ "$ec" != 0 ]; then echo "::error::smoke failed — $(grep -B2 -A6 'FAILED\|Exception\|Error:\|Test results' /tmp/emu.log | head -c 2200 | tr '\n' '|')"; echo "::error::LOGCAT — $(adb logcat -d 2>/dev/null | grep -B2 -A14 'FATAL\|AndroidRuntime\|SMOKE' | head -c 1800 | tr '\n' '|')"; exit "$ec"; fi
+
+      - name: Generate the updater manifest (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          SHA=$(sha256sum dist/MatChat.apk | cut -d' ' -f1)
+          # Version facts come from the APK itself (aapt), never from prose.
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | tail -1)
+          BADGING=$("$AAPT" dump badging dist/MatChat.apk | head -2)
+          VCODE=$(echo "$BADGING" | grep -o "versionCode='[0-9]*'" | grep -o "[0-9]*")
+          VNAME=$(echo "$BADGING" | grep -o "versionName='[^']*'" | sed "s/versionName='//;s/'//")
+          NOTES="${BODY_NOTES:-MatChat for Android ${VNAME}}"
+          cat > dist/update-manifest.json <<JSON
+          {
+            "versionCode": ${VCODE},
+            "versionName": "${VNAME}",
+            "notes": "${NOTES}",
+            "apkUrl": "https://github.com/Not-MTN/MatChat/releases/download/${TAG}/MatChat.apk",
+            "sha256": "${SHA}",
+            "mandatory": false,
+            "minSupportedVersion": 1
+          }
+          JSON
+          cat dist/update-manifest.json
+
+      - name: Attach APK + updater manifest to the GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/MatChat.apk
+            dist/update-manifest.json

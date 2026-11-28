@@ -12,7 +12,7 @@ the work was done at: anything not actually run is listed as unverified.
 | **Web (Chrome/Edge/Firefox/Safari, mobile + desktop)** | ✅ live, verified | CI `checks`/`e2e`/`browser` green: verify 3796, ui 2172, i18n 359, migrations 60/60, bundle 3366/3700 kB |
 | **Android (native, Kotlin/Compose)** | ✅ built + tested | CI `Android` green: assembleRelease + lint + unit tests + **instrumented smoke on API 23 emulator** |
 | **Android (v1 TWA)** | ⚠️ superseded | `android-twa/` archived; v2 installs over it with the same signature |
-| **Windows (Electron)** | ✅ built + smoke-tested | CI `Windows` green across every run: `SMOKE-OK` real launch + NSIS build |
+| **Windows (Electron)** | ✅ built + smoke-tested + real-machine checked | CI `Windows` green: `SMOKE-OK` source launch + NSIS build + packaged-binary smoke. A real install on Windows found the v2.0.0 packaging hole (updater in devDependencies → `app.asar` lacked `electron-updater`); fixed in 2.0.1 and re-gated on the packaged binary |
 | **macOS** | ⚠️ audited, not shipped | Electron config can produce a mac target; no mac runner or signing identity here — **not tested** |
 | **Linux** | ⚠️ audited, not shipped | Same; **not tested** |
 | **iOS / iPadOS** | ⚠️ audit only | PWA installs; native needs an Apple developer account; **not tested** |
@@ -37,9 +37,12 @@ the work was done at: anything not actually run is listed as unverified.
   close-to-tray, downloads with progress, offline fallback, auto-update
   feed from GitHub Releases.
 - **Verified on CI**: install-free smoke launch (`SMOKE-OK`), NSIS build,
-  artifact + `latest.yml` on tags.
-- **Not verified**: installation on a real Windows box, updater
-  round-trip from a published release, Windows 7/8 (Windows 10+ targeted).
+  artifact + `latest.yml` on tags, and (from 2.0.1) a smoke of the
+  **packaged** binary — the exact form that installs on a machine.
+- **Verified on a real Windows box**: v2.0.0's installer crash was caught
+  on a user's machine, root-caused, and fixed (see `docs/WINDOWS.md`).
+- **Not verified**: updater round-trip from a published release on that
+  machine, Windows 7/8 (Windows 10+ targeted).
 
 ## Performance & reliability
 
@@ -73,15 +76,19 @@ the work was done at: anything not actually run is listed as unverified.
 ## Everything unverified, plainly
 
 - No physical Android device, no OEM skins, no Play Store listing yet.
-- No real Windows machine; the updater's install-on-quit path is built
-  but not round-tripped from a published release here.
+- The Windows updater's install-on-quit path is built but not
+  round-tripped from a published release on a real machine yet.
 - macOS/iOS/Linux: audited, not built, not tested.
 - Composer media pick→upload→send (Android) — API layer wired, UI not built.
 - `versionName` on Android comes from a constant (see `docs/ANDROID.md`).
 
 ## Release artifacts
 
-- Android: `v2.0.0-android` tag → `MatChat.apk` + `update-manifest.json`
-  on GitHub Releases (self-controlled update feed).
-- Windows: `MatChat-Setup-<version>.exe` + `latest.yml` on `v*` tags.
+- Android: `v2.0.0-android` → `MatChat.apk` + `update-manifest.json`.
+- Windows: `v2.0.1-windows` → `MatChat-Setup-2.0.1.exe` + `latest.yml`
+  (plus the Android pair on the same release — one release carries both
+  platforms' update feeds).
+- v2.0.0's Windows installer crashed on launch (packaging hole, fixed);
+  its broken assets were removed from the `v2.0.0-android` release —
+  install 2.0.1.
 - v1 (TWA) release `v1.0.0-android` remains available for history.

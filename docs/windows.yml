@@ -46,6 +46,13 @@ jobs:
         working-directory: desktop
         run: npm run dist
 
+      # The source smoke above runs with full node_modules — it cannot see a
+      # packaging hole. This runs the actual packaged binary (app.asar form)
+      # exactly as it installs on a real machine.
+      - name: Packaged smoke test (app.asar, real install form)
+        working-directory: desktop
+        run: npm run smoke:packaged
+
       - name: Collect artifacts
         run: |
           mkdir dist-out

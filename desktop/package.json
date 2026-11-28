@@ -1,6 +1,6 @@
 {
   "name": "matchat-desktop",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "MatChat for Windows — the desktop application",
   "main": "src/main.js",
   "author": "Not-MTN",
@@ -8,11 +8,14 @@
   "scripts": {
     "start": "electron .",
     "smoke": "electron . --smoke-test",
+    "smoke:packaged": "dist/win-unpacked/MatChat.exe --smoke-test",
     "dist": "electron-builder --win nsis --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.3.9"
   },
   "devDependencies": {
     "electron": "33.2.1",
-    "electron-builder": "25.1.8",
-    "electron-updater": "6.3.9"
+    "electron-builder": "25.1.8"
   }
 }

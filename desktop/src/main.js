@@ -9,7 +9,14 @@
  * shell (the Discord/VS Code architecture).
  */
 const { app, BrowserWindow, shell, Menu, Tray, dialog, ipcMain, session, Notification, nativeImage } = require("electron");
-const { autoUpdater } = require("electron-updater");
+// The update system is optional capability: if the module is ever absent,
+// the app must degrade to "no auto-update" — never to a dead window.
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require("electron-updater"));
+} catch (err) {
+  console.error("[updater] electron-updater unavailable — auto-update disabled:", err?.message ?? err);
+}
 const path = require("path");
 const fs = require("fs");
 
@@ -132,7 +139,7 @@ function createTray() {
     tray.setToolTip("MatChat");
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: "Open MatChat", click: () => { mainWindow?.show(); mainWindow?.focus(); } },
-      { label: "Check for updates", click: () => autoUpdater.checkForUpdates().catch(() => {}) },
+      { label: "Check for updates", click: () => autoUpdater?.checkForUpdates()?.catch(() => {}) },
       { type: "separator" },
       { label: "Quit", click: () => { quitting = true; app.quit(); } },
     ]));
@@ -154,7 +161,7 @@ function installMenu() {
       submenu: [
         {
           label: "Check for updates",
-          click: () => autoUpdater.checkForUpdates().catch(() => {}),
+          click: () => autoUpdater?.checkForUpdates()?.catch(() => {}),
         },
         {
           label: "About MatChat",
@@ -170,49 +177,52 @@ function installMenu() {
 }
 
 // ── Auto-update (feed: GitHub Releases — latest.yml) ─────────────────────────
-autoUpdater.autoDownload = false;
-autoUpdater.autoInstallOnAppQuit = true;
+if (autoUpdater) {
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
 
-autoUpdater.on("update-available", (info) => {
-  dialog.showMessageBox(mainWindow, {
-    type: "info",
-    title: "Update available",
-    message: `MatChat ${info.version} is available.`,
-    detail: info.releaseNotes ? String(info.releaseNotes).replace(/<[^>]+>/g, "").slice(0, 500) : "",
-    buttons: ["Update now", "Later"],
-  }).then(({ response }) => {
-    if (response === 0) autoUpdater.downloadUpdate().catch(() => {});
-  });
-});
-autoUpdater.on("update-not-available", () => {
-  if (global.updateCheckInteractive) {
-    global.updateCheckInteractive = false;
+  autoUpdater.on("update-available", (info) => {
     dialog.showMessageBox(mainWindow, {
       type: "info",
-      title: "MatChat",
-      message: "You're on the latest version.",
+      title: "Update available",
+      message: `MatChat ${info.version} is available.`,
+      detail: info.releaseNotes ? String(info.releaseNotes).replace(/<[^>]+>/g, "").slice(0, 500) : "",
+      buttons: ["Update now", "Later"],
+    }).then(({ response }) => {
+      if (response === 0) autoUpdater.downloadUpdate().catch(() => {});
     });
-  }
-});
-autoUpdater.on("update-downloaded", (info) => {
-  dialog.showMessageBox(mainWindow, {
-    type: "info",
-    title: "Ready to install",
-    message: `MatChat ${info.version} was downloaded and verified.`,
-    detail: "MatChat will restart to finish the update. Your data is untouched.",
-    buttons: ["Restart now", "Install when I quit"],
-  }).then(({ response }) => {
-    if (response === 0) {
-      quitting = true;
-      autoUpdater.quitAndInstall();
+  });
+  autoUpdater.on("update-not-available", () => {
+    if (global.updateCheckInteractive) {
+      global.updateCheckInteractive = false;
+      dialog.showMessageBox(mainWindow, {
+        type: "info",
+        title: "MatChat",
+        message: "You're on the latest version.",
+      });
     }
   });
-});
-autoUpdater.on("error", (err) => console.error("updater error", err?.message ?? err));
+  autoUpdater.on("update-downloaded", (info) => {
+    dialog.showMessageBox(mainWindow, {
+      type: "info",
+      title: "Ready to install",
+      message: `MatChat ${info.version} was downloaded and verified.`,
+      detail: "MatChat will restart to finish the update. Your data is untouched.",
+      buttons: ["Restart now", "Install when I quit"],
+    }).then(({ response }) => {
+      if (response === 0) {
+        quitting = true;
+        autoUpdater.quitAndInstall();
+      }
+    });
+  });
+  autoUpdater.on("error", (err) => console.error("updater error", err?.message ?? err));
+}
 
 // ── IPC surface for the renderer (small on purpose) ──────────────────────────
 ipcMain.handle("app-version", () => app.getVersion());
 ipcMain.handle("check-updates", () => {
+  if (!autoUpdater) return false;
   global.updateCheckInteractive = true;
   autoUpdater.checkForUpdates().catch(() => {});
   return true;
@@ -228,11 +238,19 @@ if (!gotLock) {
     createTray();
     if (!SMOKE) {
       // Silent background check: prompts only when a real update exists.
-      setTimeout(() => autoUpdater.checkForUpdates().catch(() => {}), 10_000);
+      setTimeout(() => autoUpdater?.checkForUpdates()?.catch(() => {}), 10_000);
     }
 
     if (SMOKE) {
-      // Headless smoke: the app must create its window and load a real screen.
+      // Headless smoke: the app must create its window, load a real screen,
+      // AND ship its update system — a package that lost electron-updater is
+      // a broken release even if the window renders.
+      if (!autoUpdater) {
+        console.error("SMOKE-FAIL: electron-updater is missing from the app package");
+        quitting = true;
+        app.exit(1);
+        return;
+      }
       const succeed = () => {
         console.log("SMOKE-OK");
         quitting = true;

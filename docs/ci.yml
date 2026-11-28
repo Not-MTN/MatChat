@@ -68,7 +68,7 @@ jobs:
         run: |
           set -o pipefail
           npm run verify 2>&1 | tee "$RUNNER_TEMP/verify.log" || {
-            echo "::error::verify failed — tail: $(tail -c 3000 "$RUNNER_TEMP/verify.log" | tr '\n' '|' | sed 's/|/ · /g')"
+            echo "::error::verify failed — $(grep -B4 '❌' "$RUNNER_TEMP/verify.log" | head -c 3000 | tr '\n' '|' | sed 's/|/ · /g')"
             exit 1
           }
       - name: Moderation and session enforcement assertions

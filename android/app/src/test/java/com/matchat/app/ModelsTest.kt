@@ -5,6 +5,7 @@ import com.matchat.app.data.model.ChatSummary
 import com.matchat.app.data.model.MessageRow
 import com.matchat.app.data.model.UpdateManifest
 import com.matchat.app.data.updater.Updater
+import kotlinx.serialization.decodeFromString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue

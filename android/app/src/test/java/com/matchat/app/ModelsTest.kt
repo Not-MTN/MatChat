@@ -7,6 +7,7 @@ import com.matchat.app.data.model.UpdateManifest
 import com.matchat.app.data.updater.Updater
 import kotlinx.serialization.decodeFromString
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -91,5 +92,17 @@ class ModelsTest {
         val digest = Updater.sha256(f)
         assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", digest)
         f.delete()
+    }
+
+    @Test
+    fun apkUrlAllowlistIsStrict() {
+        // Only the GitHub release hosts over https may ever supply APK bytes.
+        assertTrue(Updater.allowedApkUrl("https://github.com/Not-MTN/MatChat/releases/download/v2/MatChat.apk"))
+        assertTrue(Updater.allowedApkUrl("https://objects.githubusercontent.com/redirect/x.apk"))
+        assertFalse(Updater.allowedApkUrl("http://github.com/evil.apk"))
+        assertFalse(Updater.allowedApkUrl("https://evil.example.com/apk.apk"))
+        assertFalse(Updater.allowedApkUrl("https://github.com.evil.example/apk.apk"))
+        assertFalse(Updater.allowedApkUrl("file:///data/local/tmp/apk.apk"))
+        assertFalse(Updater.allowedApkUrl("not a url"))
     }
 }

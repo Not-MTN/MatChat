@@ -32,8 +32,9 @@ the source smoke ran with full `node_modules` and could not see it. Fixes:
 - Single instance; second launches focus the first.
 - `matchat://` protocol links open the app (chats, invites).
 - Close-to-tray: the X button hides; the tray menu restores or quits.
-- Downloads go to `Downloads/MatChat/` with taskbar progress, or a save
-  dialog when the server asks for a filename.
+- Downloads land in `Downloads/MatChat/` with taskbar progress —
+  server-supplied filenames are sanitised and collisions get a ` (n)`
+  suffix instead of overwriting.
 - Network failure shows `offline.html` with retry — never a blank window.
 - Updates download silently and apply on quit, with a release-notes dialog.
 

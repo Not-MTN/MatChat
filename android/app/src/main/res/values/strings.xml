@@ -2,5 +2,6 @@
 <resources>
     <string name="app_name">MatChat</string>
     <string name="update_channel">MatChat updates</string>
+    <string name="messages_channel">Messages</string>
     <string name="update_available">Update available</string>
 </resources>

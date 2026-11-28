@@ -31,6 +31,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +61,7 @@ import com.matchat.app.ui.components.ErrorState
 import com.matchat.app.ui.components.LoadingState
 import com.matchat.app.ui.components.formatClock
 import com.matchat.app.ui.components.parseIso
+import kotlinx.coroutines.launch
 
 /**
  * A conversation: messages newest-at-bottom (rendered inverted), tap-and-hold
@@ -92,9 +96,12 @@ fun ChatScreen(
         state.loadMessages(chatId)
         state.markRead(chatId)
     }
+    val snackbarHost = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     Scaffold(
         modifier = modifier,
+        snackbarHost = { SnackbarHost(snackbarHost) },
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -172,7 +179,11 @@ fun ChatScreen(
                                 composer = ""
                                 val replying = replyTo
                                 replyTo = null
-                                state.sendMessage(chatId, text, replying?.id) { }
+                                state.sendMessage(chatId, text, replying?.id) { ok ->
+                                    if (!ok) scope.launch {
+                                        snackbarHost.showSnackbar("Message failed to send — check your connection.")
+                                    }
+                                }
                             },
                             enabled = composer.isNotBlank(),
                         ) {

@@ -25,6 +25,10 @@ opens the web surface **inside the app** — it never pretends.
   with optimistic sends and retry.
 - **Contacts / Search / Profiles** — contact list with add/remove, user
   search, profile screen with message & add-contact actions.
+- **Notifications** — local notifications for messages in chats you are not
+  looking at (SSE-driven, real previews, tap opens the conversation). They
+  arrive **while the app runs** — there is no background push service, by
+  design (no Play services). Android 13+ asks notification permission once.
 - **Settings** — theme (system/light/dark), the in-app updater, account
   actions.
 
@@ -65,6 +69,16 @@ logcat) because Actions log blobs are unreachable from this environment.
 
 - Composer media: `uploadFile` → `sendMessage(attachments)` is wired in the
   API layer but the pick→upload→send UI is not built yet.
-- `versionName` is read from a constant (not `BuildConfig`) — update it in
-  `SettingsScreen.appVersionName()` when cutting a release.
+- Share-into-app (Android SEND intents) is not implemented — sharing from
+  other apps does not land in MatChat yet.
+- Notifications with the app killed are not delivered (no FCM — by design;
+  the website's web push covers that surface).
 - No Play Store listing yet (the plan: same build, same signature).
+
+## Security notes
+
+The release keystore and its password live in `android/keystore/` so CI can
+sign releases — a real, documented risk with a migration recipe in that
+directory's README. Session cookies are encrypted (API 23+); updates are
+SHA-256 verified and restricted to the GitHub release hosts. Full findings:
+`docs/PLATFORM_AUDIT.md`.

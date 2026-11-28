@@ -49,6 +49,13 @@ class SessionStore(context: Context) : CookieJar {
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
             prefs.javaClass.name.contains("EncryptedSharedPreferences")
 
+    /** One-shot flag: the notification permission has been requested. */
+    var notifAsked: Boolean
+        get() = prefs.getBoolean("notif_asked", false)
+        set(value) {
+            prefs.edit().putBoolean("notif_asked", value).apply()
+        }
+
     // ── CookieJar ──────────────────────────────────────────────────────────
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {

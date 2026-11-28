@@ -60,7 +60,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     private val _activeChatId = MutableStateFlow<String?>(null)
 
-    var versionCode: Int = 0
+    var versionCode: Int = com.matchat.app.BuildConfig.VERSION_CODE
 
     init {
         refreshSession()
@@ -73,6 +73,19 @@ class AppState(app: Application) : AndroidViewModel(app) {
                             frame.chatId?.let { loadMessages(it, silent = true) }
                         }
                         loadChats(silent = true)
+                        // A message in a chat that is not open gets a local
+                        // notification (permission-gated by the system).
+                        if (frame.type == "message" && frame.chatId != null &&
+                            frame.chatId != _activeChatId.value
+                        ) {
+                            val chat = _chats.value.firstOrNull { it.id == frame.chatId }
+                            MatchatApp.instance.notifyNewMessage(
+                                chatId = frame.chatId,
+                                title = chat?.name ?: "MatChat",
+                                sender = frame.senderName,
+                                preview = frame.preview,
+                            )
+                        }
                     }
                     else -> Unit
                 }
@@ -273,8 +286,11 @@ class AppState(app: Application) : AndroidViewModel(app) {
                     onDone(true)
                 }
                 is ApiResult.Fail -> {
+                    // Never leave a phantom "sent" bubble behind: the message
+                    // did not go through, so it comes off the list and the
+                    // caller reports the failure to the person.
                     _messages.value = _messages.value + (chatId to _messages.value[chatId].orEmpty()
-                        .map { if (it.id == optimistic.id) it.copy(content = it.content) else it })
+                        .filterNot { it.id == optimistic.id })
                     onDone(false)
                 }
             }

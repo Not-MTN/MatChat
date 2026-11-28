@@ -36,6 +36,8 @@ class SseClient(
         val chatId: String?,
         val at: Long,
         val id: Long?,
+        val senderName: String? = null,
+        val preview: String? = null,
     )
 
     private val _frames = MutableSharedFlow<Frame>(extraBufferCapacity = 64)
@@ -116,11 +118,37 @@ class SseClient(
 
     private fun dispatch(event: String, data: String, id: Long?) {
         id?.let { lastEventId.set(it) }
-        // Frame payload: {"type": "...", "chatId": "..."/null, "at": number, ...}
-        val type = Regex("\"type\"\\s*:\\s*\"([^\"]+)\"").find(data)?.groupValues?.get(1) ?: event
-        val chatId = Regex("\"chatId\"\\s*:\\s*\"([^\"]+)\"").find(data)?.groupValues?.get(1)
-        val at = Regex("\"at\"\\s*:\\s*(\\d+)").find(data)?.groupValues?.get(1)?.toLongOrNull()
+        // Frame payload: {"type": "...", "chatId": "..."/null, "at": number,
+        // "message": {…}?} — parsed as real JSON so nested fields (a message
+        // preview for notifications) survive escaping.
+        val obj = try {
+            com.matchat.app.data.api.json.parseToJsonElement(data) as? kotlinx.serialization.json.JsonObject
+        } catch (_: Exception) { null }
+        fun str(vararg keys: String): String? {
+            for (k in keys) {
+                val v = obj?.get(k) as? kotlinx.serialization.json.JsonPrimitive
+                if (v != null && v.isString) return v.content
+            }
+            return null
+        }
+        val msg = obj?.get("message") as? kotlinx.serialization.json.JsonObject
+        fun msgStr(key: String): String? {
+            val v = msg?.get(key) as? kotlinx.serialization.json.JsonPrimitive
+            return if (v != null && v.isString) v.content else null
+        }
+        val type = str("type") ?: event
+        val chatId = str("chatId")
+        val at = (obj?.get("at") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
             ?: System.currentTimeMillis()
-        _frames.tryEmit(Frame(type = type, chatId = chatId, at = at, id = id))
+        _frames.tryEmit(
+            Frame(
+                type = type,
+                chatId = chatId,
+                at = at,
+                id = id,
+                senderName = msgStr("senderName"),
+                preview = msgStr("content"),
+            )
+        )
     }
 }

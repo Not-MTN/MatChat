@@ -192,4 +192,4 @@ private fun Section(title: String) {
     )
 }
 
-private fun appVersionName(): String = "2.0.0"
+private fun appVersionName(): String = com.matchat.app.BuildConfig.VERSION_NAME

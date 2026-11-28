@@ -58,10 +58,13 @@ the work was done at: anything not actually run is listed as unverified.
 - Android: encrypted session storage (androidx.security), cookies over
   HTTPS-only, SHA-256 verified updates, `FileProvider`-scoped install
   handoff, no `usesCleartextTraffic`.
-- Windows: `contextIsolation` + `contextBridge` 4-verb surface, no node
-  integration in the page, downloads validated to the user's Downloads
-  folder.
+- Windows: `contextIsolation` + `contextBridge` 5-verb surface, no node
+  integration in the page, navigation locked to the app origin, `https/mailto`
+  only for OS-opened links, downloads sanitised into `Downloads/MatChat/`.
 - Web: unchanged by this track (the existing hardening reports stand).
+- A full audit of the native code, desktop code and release pipeline ran
+  after the v2.0.1 hotfix — findings, fixes and accepted risks (the
+  committed release keystore) are in `docs/PLATFORM_AUDIT.md`.
 
 ## Triple verification (the three passes)
 
@@ -80,7 +83,8 @@ the work was done at: anything not actually run is listed as unverified.
   round-tripped from a published release on a real machine yet.
 - macOS/iOS/Linux: audited, not built, not tested.
 - Composer media pick→upload→send (Android) — API layer wired, UI not built.
-- `versionName` on Android comes from a constant (see `docs/ANDROID.md`).
+- Share-into-app (Android SEND intents) — not implemented.
+- Background notifications (app killed) — not delivered (no FCM, by design).
 
 ## Release artifacts
 

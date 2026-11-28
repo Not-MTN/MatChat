@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.security.MessageDigest
 
@@ -77,7 +78,16 @@ class Updater(private val context: Context) {
     /** Download via the system DownloadManager with progress polling. */
     suspend fun download(manifest: UpdateManifest) = withContext(Dispatchers.IO) {
         try {
-            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            if (!allowedApkUrl(manifest.apkUrl)) {
+                _state.value = State.Failed("update URL not trusted — refusing to download")
+                return@withContext
+            }
+            // The DownloadManager provider is a separate process: it cannot
+            // write into the app's INTERNAL cache. App-specific external
+            // files are the sanctioned target (no permission needed).
+            val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: context.cacheDir
+            val dir = File(base, "updates").apply { mkdirs() }
             val target = File(dir, "matchat-${manifest.versionName}.apk")
             if (target.exists() && sha256(target) == manifest.sha256.lowercase()) {
                 _state.value = State.ReadyToInstall(manifest, target)
@@ -132,9 +142,9 @@ class Updater(private val context: Context) {
 
     /** Hand the verified APK to the system installer. */
     fun install(file: File) {
-        // Constant authority — matches the manifest. Deriving it from
-        // packageName would break on the .debug build.
-        val uri = FileProvider.getUriForFile(context, "com.matchat.app.fileprovider", file)
+        // Authority is ${applicationId}.fileprovider — the packageName here
+        // matches the manifest placeholder for every build variant.
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -150,6 +160,17 @@ class Updater(private val context: Context) {
          */
         const val MANIFEST_URL =
             "https://github.com/Not-MTN/MatChat/releases/latest/download/update-manifest.json"
+
+        /**
+         * The manifest is the trust anchor, but defense in depth: only the
+         * GitHub release hosts may ever supply the APK bytes. A malformed or
+         * hostile manifest cannot redirect the download anywhere else.
+         */
+        fun allowedApkUrl(url: String): Boolean {
+            val u = url.toHttpUrlOrNull() ?: return false
+            return u.scheme == "https" &&
+                (u.host == "github.com" || u.host == "objects.githubusercontent.com")
+        }
 
         fun sha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")

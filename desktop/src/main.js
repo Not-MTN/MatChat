@@ -22,6 +22,39 @@ const fs = require("fs");
 
 const APP_URL = "https://mat-chat-tau.vercel.app";
 const SMOKE = process.argv.includes("--smoke-test");
+
+// ── Link safety ──────────────────────────────────────────────────────────────
+// The OS may only ever be asked to open web/mail links — a crafted page must
+// not reach file://, smb: or custom protocol handlers through us.
+function openExternalSafe(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol === "https:" || u.protocol === "mailto:") shell.openExternal(url);
+  } catch {}
+}
+
+/** matchat://chat/<id> → the web route that shows that conversation. */
+function deepLinkToWeb(link) {
+  try {
+    const u = new URL(link);
+    if (u.protocol !== "matchat:") return null;
+    if (u.host === "chat") {
+      const id = u.pathname.replace(/^\/+|\/+$/g, "");
+      return id ? `${APP_URL}/c/${encodeURIComponent(id)}` : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function handleDeepLinkArg(argv) {
+  const link = argv.find((a) => typeof a === "string" && a.startsWith("matchat://"));
+  if (!link) return;
+  mainWindow?.webContents.send("deep-link", link);
+  const target = deepLinkToWeb(link);
+  if (target && mainWindow) mainWindow.loadURL(target).catch(() => {});
+}
 // A packaged Windows exe has no console — smoke results are also written to
 // a file so CI can read them however the process ends.
 if (SMOKE) {
@@ -46,8 +79,7 @@ if (!gotLock) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
-      const link = argv.find((a) => typeof a === "string" && a.startsWith("matchat://"));
-      if (link) mainWindow.webContents.send("deep-link", link);
+      handleDeepLinkArg(argv);
     }
   });
 }
@@ -79,22 +111,38 @@ function createWindow() {
   mainWindow.once("ready-to-show", () => mainWindow.show());
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    openExternalSafe(url);
     return { action: "deny" };
   });
 
+  // The window only ever navigates within the app's own origin — everything
+  // else is handed to the OS browser (file:// is not even that: the offline
+  // fallback is loaded programmatically, never by navigation).
   mainWindow.webContents.on("will-navigate", (event, url) => {
-    if (!url.startsWith(APP_URL) && !url.startsWith("file://")) {
+    if (!url.startsWith(APP_URL)) {
       event.preventDefault();
-      shell.openExternal(url);
+      openExternalSafe(url);
     }
   });
 
   // Downloads: progress to the renderer + taskbar, save dialog on completion.
   session.defaultSession.on("will-download", (_event, item) => {
     const total = item.getTotalBytes();
-    const name = item.getFilename();
-    const savePath = path.join(app.getPath("downloads"), name);
+    // Server-supplied filenames are untrusted: strip traversal + illegal
+    // characters, land in Downloads/MatChat, and never overwrite an earlier
+    // download ("report.pdf", "report (1).pdf", …).
+    const name = path.basename(item.getFilename() || "download").replace(/[<>:"|?*\x00-\x1f]/g, "_") || "download";
+    const dir = path.join(app.getPath("downloads"), "MatChat");
+    fs.mkdirSync(dir, { recursive: true });
+    let savePath = path.join(dir, name);
+    if (fs.existsSync(savePath)) {
+      const ext = path.extname(name);
+      const stem = path.basename(name, ext);
+      for (let i = 1; ; i++) {
+        const candidate = path.join(dir, `${stem} (${i})${ext}`);
+        if (!fs.existsSync(candidate)) { savePath = candidate; break; }
+      }
+    }
     item.setSavePath(savePath);
     if (mainWindow) {
       mainWindow.setProgressBar(0);
@@ -112,7 +160,7 @@ function createWindow() {
           dialog.showMessageBox(mainWindow, {
             type: "info",
             title: "Download complete",
-            message: `${name} was saved to your Downloads folder.`,
+            message: `${name} was saved to Downloads\\MatChat.`,
           });
         }
       });
@@ -245,6 +293,8 @@ if (!gotLock) {
     installMenu();
     createWindow();
     createTray();
+    // Cold-start deep link: the app was launched BY a matchat:// URL.
+    handleDeepLinkArg(process.argv);
     if (!SMOKE) {
       // Silent background check: prompts only when a real update exists.
       setTimeout(() => autoUpdater?.checkForUpdates()?.catch(() => {}), 10_000);

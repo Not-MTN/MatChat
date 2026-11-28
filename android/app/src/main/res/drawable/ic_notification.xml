@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Message notification glyph: the MatChat bubble, flat white for status-bar tinting. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,3C7.03,3 3,6.58 3,11c0,2.17 1.02,4.14 2.72,5.57L5,21l4.55,-2.32C10.36,18.86 11.16,18.96 12,19c4.97,0 9,-3.58 9,-8s-4.03,-8 -9,-8z" />
+</vector>

@@ -12,6 +12,9 @@
 # pushed. That release attachment is the download link users install from.
 name: Android
 
+permissions:
+  contents: write
+
 on:
   push:
     branches: [main, "arena/**"]

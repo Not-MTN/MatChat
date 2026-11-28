@@ -1,62 +1,70 @@
-# MatChat for Android — v1
+# MatChat for Android — v2 (native)
 
-The Android app is a **Trusted Web Activity (TWA)** around the live site:
-`https://mat-chat-tau.vercel.app`. One codebase, one product — the wrapper is
-the installable shell (launcher icon, splash, no browser chrome, notifications
-permission, share-into-app), and every feature — chats, calls, music, games —
-runs at full Chrome speed inside it.
+v2 is a **real native Android app** (Kotlin + Jetpack Compose). The v1
+Trusted Web Activity lives on in `android-twa/` as an archive; the launcher
+icon on a user's phone now opens native screens. Where a surface is not
+native yet (music player, games, calls, secret chats), the app says so and
+opens the web surface **inside the app** — it never pretends.
 
 | | |
 |---|---|
-| Package id | `com.matchat.app` |
-| App name | MatChat |
-| Version | 1.0.0 (code 1) |
-| Engine | Chrome (TWA) — voice calls, Web Push, media all native-supported |
-| Host | `mat-chat-tau.vercel.app` |
-| Signing | `android/keystore/matchat-release.p12`, alias `matchat` (see its README — back it up!) |
-| Distribution | GitHub Releases: the Android workflow attaches `*.apk` to every `v*` tag |
+| Package id | `com.matchat.app` (unchanged from v1 — updates replace the TWA in place) |
+| Version | 2.0.0 (versionCode 2) |
+| Min SDK | 21 (Android 5.0) — no Google Play services, no unnecessary dependencies |
+| Stack | Kotlin 1.9, Jetpack Compose (BOM 2024.12), Material 3, Retrofit-free plain OkHttp, kotlinx.serialization, coroutines |
+| Signing | same keystore as v1 (`android/keystore/`, alias `matchat`) — v2 installs over v1 |
+| Distribution | GitHub Releases: `MatChat.apk` + `update-manifest.json` on every `v*-android` tag |
 
-## Why TWA
+## What is native
 
-"Fast to ship, competitive with Telegram" meant the web app had to run at full
-speed with nothing stubbed. A TWA is Chrome: `getUserMedia` (voice calls),
-service workers (push), downloads, media — all behave exactly as in the
-browser, with none of a WebView's permission quirks. The shell exists so the
-app installs, launches, and shares like an app.
+- **Auth** — sign in / sign up / two-step verification, session cookies in an
+  encrypted cookie jar (`androidx.security` crypto), lockout & validation
+  errors surfaced as they are.
+- **Chats** — chat list with unread badges + mute + pin states, threads with
+  reactions, replies, timed messages, polls, attachments; SSE live updates
+  with optimistic sends and retry.
+- **Contacts / Search / Profiles** — contact list with add/remove, user
+  search, profile screen with message & add-contact actions.
+- **Settings** — theme (system/light/dark), the in-app updater, account
+  actions.
 
-## How a release ships
+## What opens the web surface (honest list)
 
-1. `public/.well-known/assetlinks.json` binds the site to the signing
-   certificate, so the installed app shows no browser bar. (If the keystore
-   is ever re-minted, its fingerprint must replace the one there.)
-2. `android/twa-manifest.json` is the app manifest Bubblewrap builds from.
-3. `docs/android.yml` (installed at `.github/workflows/android.yml`) builds
-   and signs the APK on every push to `main`/`arena/**`, uploads it as a
-   workflow artifact, and attaches it to the GitHub Release on `v*` tags.
-4. Ship: `git tag v1.0.0-android && git push origin v1.0.0-android` →
-   the release page gains `MatChat.apk` → that URL is the download link.
+Music (FullPlayer / playlists), Games (Chess / Ludo / Monopoly), Calls, and
+Secret chats are not native yet. The Settings screen links them explicitly.
 
-Bump `appVersionName` + `appVersionCode` in `android/twa-manifest.json` for
-every release.
+## Cold start & reliability
 
-## Installing
+`AppState.refreshSession()` gives the network probe a **5-second budget**;
+cookies decide which door the user sees and the profile refines in the
+background. A dead connection can no longer hold the UI on a splash.
 
-Android blocks installs from outside the Play Store by default. The install
-flow: download the APK → allow "install unknown apps" for the browser/file
-manager when prompted → install. The app updates in place (same signing key).
+## In-app updates
 
-## Google Play — later, no rebuild
+Self-controlled manifest at
+`https://github.com/Not-MTN/MatChat/releases/latest/download/update-manifest.json`:
+`versionCode`, `versionName`, `notes`, `apkUrl`, `sha256`, `mandatory`,
+`minSupportedVersion`. The updater compares `versionCode`, downloads with a
+progress bar, verifies SHA-256 before install, and hands off to the system
+installer (`FileProvider` + `REQUEST_INSTALL_PACKAGES`). No Play services.
 
-Listing on Google Play costs a one-time **$25** developer registration
-(free hosting after that) — that fee is why v1 ships on GitHub Releases.
-When you register: create the app with package id `com.matchat.app`, upload
-the SAME APK (or an AAB built from the same project), paste the store
-listing from the app's own descriptions, and the existing
-`assetlinks.json` already covers the Play-installed copy. Nothing rebuilds.
+## CI (`.github/workflows/android.yml`, mirrored in `docs/android.yml`)
 
-## Not in v1 (deliberately)
+1. `assembleRelease` + `lintDebug` + `testDebugUnitTest` (JUnit: tolerant
+   JSON parsing, manifest pinning, updater version compare, sha256 vector).
+2. `connectedDebugAndroidTest` on an **API 23 emulator** (reactivecircus,
+   KVM): `SmokeTest` proves cold start reaches an interactive sign-in form.
+3. On `v*` tags: `aapt dump badging` extracts version facts from the APK
+   itself; the signed `MatChat.apk` + generated `update-manifest.json` are
+   attached to the GitHub Release.
 
-- Native FCM push — web push runs inside the TWA; a Capacitor-style native
-  shell with FCM is the v2 candidate if background push reliability ever
-  needs it.
-- Tablet/landscape-specific layouts — the web app is already responsive.
+Every step that can fail self-annotates with `::error::` (log + lint report +
+logcat) because Actions log blobs are unreachable from this environment.
+
+## Known gaps (v2.1 candidates)
+
+- Composer media: `uploadFile` → `sendMessage(attachments)` is wired in the
+  API layer but the pick→upload→send UI is not built yet.
+- `versionName` is read from a constant (not `BuildConfig`) — update it in
+  `SettingsScreen.appVersionName()` when cutting a release.
+- No Play Store listing yet (the plan: same build, same signature).

@@ -1,5 +1,5 @@
 "use client";
-import { useT as useUiText } from "@/lib/i18n";
+import { useFormat, useT as useUiText } from "@/lib/i18n";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import React, { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -30,6 +30,7 @@ import { Artwork } from "./MiniPlayerBar";
  */
 export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   const translateStaticLabel = usePersianText();
   const state = usePlayerState();
   const dsp = useDspState();
@@ -57,7 +58,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
   if (!open) return null;
 
   const saveQueueAsPlaylist = async () => {
-    const title = playlistTitle.trim() || `Queue Mix · ${new Date().toLocaleDateString()}`;
+    const title = playlistTitle.trim() || `Queue Mix · ${fmt.day(new Date())}`;
     const songIds = tracks
       .filter((t) => t.provider === "matchat")
       .map((t) => t.trackId)

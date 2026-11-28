@@ -8,7 +8,7 @@ import { Artwork } from "@/components/music/MiniPlayerBar";
 import { MusicPicker } from "@/components/music/MusicPicker";
 import { uploadFile } from "@/components/chat/uploads";
 import { playQueue, type MusicTrack } from "@/lib/player";
-import { useT } from "@/lib/i18n";
+import { useFormat, useT } from "@/lib/i18n";
 import { toastBad, toastOk } from "@/lib/ui-toast";
 import type { StoryRingDto } from "@/lib/stories";
 import {
@@ -46,6 +46,7 @@ export function StoriesBar({
   currentUserImage?: string | null;
 }) {
   const t = useT();
+  const fmt = useFormat();
   const qc = useQueryClient();
   const [composerOpen, setComposerOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -367,7 +368,7 @@ export function StoriesBar({
               // eslint-disable-next-line @next/next/no-img-element -- signed, deployment-specific media URLs (blob stores) cannot be statically optimized by next/image.
               <img src={story.mediaUrl} alt="" loading="lazy" decoding="async" className="h-14 w-14 rounded-lg object-cover" />
             )}
-            <div className="min-w-0 flex-1"><p className="truncate font-semibold">{story.caption || (story.kind === "music" ? t("Music story") : t("Photo story"))}</p><time className="text-xs text-mist" dateTime={story.createdAt}>{new Date(story.createdAt).toLocaleString()}</time></div>
+            <div className="min-w-0 flex-1"><p className="truncate font-semibold">{story.caption || (story.kind === "music" ? t("Music story") : t("Photo story"))}</p><time className="text-xs text-mist" dateTime={story.createdAt}>{fmt.dateTime(story.createdAt)}</time></div>
             <button type="button" className="min-h-11 px-2 text-danger" onClick={async () => { const response = await fetch(`/api/stories/${encodeURIComponent(story.id)}`, { method: "DELETE" }); if (!response.ok) { toastBad("Could not delete story"); return; } void qc.invalidateQueries({ queryKey: ["story-archive", currentUserId] }); void qc.invalidateQueries({ queryKey: ["stories", currentUserId] }); }}>{t("Delete")}</button>
           </li>)}</ul>}
         </div>

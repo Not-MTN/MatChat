@@ -1,5 +1,5 @@
 "use client";
-import { useT as useUiText } from "@/lib/i18n";
+import { useFormat, useT as useUiText, type UiFormat } from "@/lib/i18n";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -1037,13 +1037,13 @@ function SearchTab({ onShare }: { onShare: (t: MusicTrack) => void }) {
 
 /* ── Library ──────────────────────────────────────────────────────────────── */
 
-function timeAgo(iso: string): string {
+function timeAgo(iso: string, fmt: UiFormat): string {
   const s = Math.max(0, Date.now() - new Date(iso).getTime()) / 1000;
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  if (s < 86400 * 7) return `${Math.floor(s / 86400)}d ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  if (s < 60) return fmt.relative(0, "second");
+  if (s < 3600) return fmt.relative(-Math.floor(s / 60), "minute");
+  if (s < 86400) return fmt.relative(-Math.floor(s / 3600), "hour");
+  if (s < 86400 * 7) return fmt.relative(-Math.floor(s / 86400), "day");
+  return fmt.date(new Date(iso), { month: "short", day: "numeric" });
 }
 
 type SortMode = "recent" | "az" | "artist";
@@ -1068,6 +1068,7 @@ function LibraryTab({
   onNewPlaylist: () => void;
 }) {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   const translateStaticLabel = usePersianText();
   const saved = useSavedTracks();
   const history = usePlayHistory();
@@ -1504,7 +1505,7 @@ function LibraryTab({
           <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
             {visibleHistory.map((r, i) => (
               <li key={r.id} className={i > 0 ? 'border-t border-line' : ''}>
-                <TrackRow track={r.track} source="library" onShare={onShare} meta={timeAgo(r.playedAt)} />
+                <TrackRow track={r.track} source="library" onShare={onShare} meta={timeAgo(r.playedAt, fmt)} />
               </li>
             ))}
           </ul>

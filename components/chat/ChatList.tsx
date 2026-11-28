@@ -1,5 +1,5 @@
 "use client";
-import { useT as usePersianText } from "@/lib/i18n";
+import { useFormat, useT as usePersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
@@ -852,12 +852,13 @@ function PinnedGlyph() {
 
 function MutedGlyph({ until }: { until?: string | null }) {
   const translateStaticLabel = usePersianText();
+  const fmt = useFormat();
   // The label is the whole accessible difference between muted and snoozed;
   // the drawing stays identical so the row does not grow a second icon.
   const label = until
     ? translateStaticLabel("Snoozed until {when}").replace(
         "{when}",
-        new Date(until).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+        fmt.time(until)
       )
     : translateStaticLabel("Muted");
   return (

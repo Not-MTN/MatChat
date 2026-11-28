@@ -1,5 +1,5 @@
 "use client";
-import { useT as useUiText } from "@/lib/i18n";
+import { useFormat, useT as useUiText, type UiFormat } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
 import React, { useCallback, useEffect, useState } from "react";
@@ -191,6 +191,7 @@ type PasskeyRow = {
  */
 function PasskeysSection() {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   const [passkeys, setPasskeys] = useState<PasskeyRow[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -279,7 +280,7 @@ function PasskeysSection() {
                   <div className="truncate text-sm font-medium text-ink">{pk.name || localizedUi("Passkey")}</div>
                   <div className="truncate text-xs text-fog">
                     {pk.deviceType === "singleDevice" ? localizedUi("Device-bound") : localizedUi("Synced")}
-                    {pk.createdAt ? ` · ${new Date(pk.createdAt).toLocaleDateString()}` : ""}
+                    {pk.createdAt ? ` · ${fmt.day(pk.createdAt)}` : ""}
                   </div>
                 </div>
                 <button
@@ -313,6 +314,7 @@ function PasskeysSection() {
 
 function ActiveSessionsSection() {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   const { data, isLoading, isError, refetch } = useSessions();
   const revoke = useRevokeSession();
   const revokeOthers = useRevokeOtherSessions();
@@ -391,7 +393,7 @@ function ActiveSessionsSection() {
                       )}
                     </span>
                     <span className="mt-0.5 block text-xs text-fog">
-                      {formatDate(new Date(session.createdAt))}
+                      {formatWhen(new Date(session.createdAt), fmt)}
                       {session.ipAddress ? ` · ${session.ipAddress}` : ""}
                     </span>
                   </span>
@@ -437,15 +439,9 @@ function ActiveSessionsSection() {
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
-function formatDate(d: Date): string {
+function formatWhen(d: Date, fmt: UiFormat): string {
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return fmt.date(d, { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 function describeDevice(ua: string | null): { os: string; browser: string } {
@@ -488,6 +484,7 @@ function LoginHistorySection() {
   const { data, isLoading, isError, refetch } = useLoginHistory();
   const events = data ?? [];
 
+  const fmt = useFormat();
   return (
     <section className="mb-5">
       <h3 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-fog">
@@ -519,7 +516,7 @@ function LoginHistorySection() {
                       {methodLabel(e.method)} · {sessionLabel(browser, os)}
                     </span>
                     <span className="mt-0.5 block truncate text-xs text-fog">
-                      {formatDate(new Date(e.createdAt))}
+                      {formatWhen(new Date(e.createdAt), fmt)}
                       {e.ipAddress ? ` · ${e.ipAddress}` : ""}
                     </span>
                   </span>

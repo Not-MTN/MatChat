@@ -2,7 +2,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toastBad } from "@/lib/ui-toast";
-import { useT } from "@/lib/i18n";
+import { useFormat, useT } from "@/lib/i18n";
 import { lastSeenText, userLabel, type ProfileSummary } from "@/lib/chat-format";
 import {
   chatKeys,
@@ -82,6 +82,7 @@ export function DiscordProfileCardView({
   onClose?: () => void;
 }) {
   const t = useT();
+  const fmt = useFormat();
   const isOfficial = useOfficialCheck();
   const official = isOfficial(profile.id);
   const queryClient = useQueryClient();
@@ -267,11 +268,7 @@ export function DiscordProfileCardView({
                 {t("Member Since")}
               </div>
               <div className="mt-0.5 opacity-90">
-                {new Date(profile.createdAt).toLocaleDateString(undefined, {
-                  month: "short",
-                  day: "numeric",
-                  year: "numeric",
-                })}
+                {fmt.date(profile.createdAt, { month: "short", day: "numeric", year: "numeric" })}
               </div>
             </div>
             {!profile.isSelf && (profile.mutualGroupsCount || profile.mutualContactsCount) ? (

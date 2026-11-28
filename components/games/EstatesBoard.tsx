@@ -64,7 +64,7 @@ const CONFETTI: { l: number; t: number; d: number; h: number; r: number; s: numb
   }));
 })();
 
-export const fmtCoin = (n: number): string => `$${Math.round(n).toLocaleString("en-US")}`;
+export const fmtCoin = (n: number): string => `$${Math.round(n).toLocaleString("en-US")}`; // locale-exempt: game currency is pinned to en-US dollars
 
 /** The one icon language of the chrome — thin white line glyphs, no font. */
 function EstIcon({ name, size = 18 }: { name: string; size?: number }) {

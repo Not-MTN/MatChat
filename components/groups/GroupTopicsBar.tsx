@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Modal } from "@/components/ui/Modal";
-import { useT } from "@/lib/i18n";
+import { useFormat, useT } from "@/lib/i18n";
 import { subscribeRealtime } from "@/lib/realtime-client";
 import { setActiveChatTopic, useActiveChatTopic } from "@/lib/active-topic-store";
 import { useChatToolRequest, useGroupEvents, useGroupTopics } from "@/lib/chat-tools";
@@ -16,6 +16,7 @@ import {
 
 export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
   const t = useT();
+  const fmt = useFormat();
   const qc = useQueryClient();
   const activeTopicId = useActiveChatTopic(chatId);
 
@@ -403,7 +404,7 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
                           <div className="text-xs text-mist">{ev.description}</div>
                         )}
                         <div className="mt-1 text-[11px] text-fog">
-                          🕒 {new Date(ev.startsAt).toLocaleString()}
+                          🕒 {fmt.dateTime(ev.startsAt)}
                         </div>
                       </div>
                       <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-bold uppercase text-accent">

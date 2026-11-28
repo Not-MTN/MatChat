@@ -1,4 +1,4 @@
-import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
+import { useT as usePersianText, Trans as PersianText, formatDate, translate, useFormat, type UiLanguage } from "@/lib/i18n";
 /**
  * The message list and everything that renders inside it.
  *
@@ -417,14 +417,14 @@ export function dayKey(iso: string): string {
  * spellings of the same day in the same thread would be a bug you read rather
  * than a bug you see.
  */
-export function dayLabel(iso: string, now = Date.now()): string {
+export function dayLabel(iso: string, now = Date.now(), language: UiLanguage = "en"): string {
   const d = new Date(iso);
   const today = new Date(now);
-  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === today.toDateString()) return translate(language, "Today");
   const y = new Date(now - 86_400_000);
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  if (d.toDateString() === y.toDateString()) return translate(language, "Yesterday");
   const sameYear = d.getFullYear() === today.getFullYear();
-  return d.toLocaleDateString(undefined, {
+  return formatDate(language, d, {
     month: "long",
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),
@@ -495,10 +495,14 @@ export function formatViews(n: number): string {
 }
 
 function DayPill({ iso }: { iso: string }) {
+  const fmt = useFormat();
+  // "Today" is relative to when the pill mounted — Date.now() in render is
+  // impure (React may repeat a render), so the clock is sampled once.
+  const [now] = useState(() => Date.now());
   return (
     <div className="my-3 flex justify-center">
       <span className="rounded-full bg-panel/80 px-3.5 py-1 text-[11px] font-medium uppercase tracking-wide text-mist shadow-sm ring-1 ring-line/60 backdrop-blur-sm">
-        {dayLabel(iso)}
+        {dayLabel(iso, now, fmt.language)}
       </span>
     </div>
   );
@@ -1812,20 +1816,24 @@ function senderNameColor(id: string): string {
  * the same in every message.
  */
 export function ClockText({ iso }: { iso: string }) {
-  return <span dir="ltr">{formatTime(iso)}</span>;
+  const fmt = useFormat();
+  return <span dir="ltr">{formatTime(iso, fmt.language)}</span>;
 }
 
-let timeFormatter: Intl.DateTimeFormat | null = null;
+const timeFormatters = new Map<string, Intl.DateTimeFormat>();
 const timeCache = new Map<string, string>();
-export function formatTime(iso: string): string {
-  const hit = timeCache.get(iso);
+export function formatTime(iso: string, language: UiLanguage = "en"): string {
+  const key = `${language}|${iso}`;
+  const hit = timeCache.get(key);
   if (hit !== undefined) return hit;
+  let timeFormatter = timeFormatters.get(language);
   if (!timeFormatter) {
-    timeFormatter = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+    timeFormatter = new Intl.DateTimeFormat(language, { hour: "2-digit", minute: "2-digit" });
+    timeFormatters.set(language, timeFormatter);
   }
   const out = timeFormatter.format(new Date(iso));
   if (timeCache.size > 4000) timeCache.clear();
-  timeCache.set(iso, out);
+  timeCache.set(key, out);
   return out;
 }
 

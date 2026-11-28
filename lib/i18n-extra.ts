@@ -1386,4 +1386,5 @@ export const EXTRA_FA: Record<string, string> = {
   "You can have at most 3 accounts on this device": "در این دستگاه حداکثر ۳ حساب می‌توانید داشته باشید",
   "Play again": "دوباره بازی کنید",
   "Couldn't propose a rematch": "پیشنهاد بازی دوباره ممکن نشد",
+  "Yesterday": "دیروز",
 };

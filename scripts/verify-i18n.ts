@@ -8,10 +8,15 @@
  *     reports feedback through the translating wrappers (toastOk/toastBad/
  *     toastInfo), so messages reach the reader in their language even from
  *     plain callbacks. (`Toaster`, the provider component, is not a toast.)
- *  2. Every plain-string message routed through those wrappers must exist in
+ *   2. Every plain-string message routed through those wrappers must exist in
  *     the Persian dictionary (lib/i18n-extra.ts `EXTRA_FA` merged over the
  *     inline `FA` table in lib/i18n.ts). Composed/template strings are not
  *     table keys and are out of scope — they interpolate dynamic values.
+ *   3. No raw `toLocale*` formatting in components/ or app/ — dates, times and
+ *     numbers go through lib/i18n.ts's cached Intl helpers (see useFormat), so
+ *     a fa reader sees Persian digits and date patterns everywhere. A line may
+ *     opt out with a trailing `// locale-exempt` comment (game currency and
+ *     outbound share captions), and the exemption is visible in review.
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -84,6 +89,16 @@ for (const root of ROOTS) {
         const names = m[1]!.split(",").map((s) => s.trim().split(/\s+as\s+/)[0]!.trim());
         if (names.includes("toast")) fail(`${file}: imports toast from "sonner" — use toastOk/toastBad/toastInfo from "@/lib/ui-toast"`);
       }
+    }
+
+    // Rule 3 — locale formatting goes through the i18n helpers, not toLocale*.
+    if (file.startsWith("components/") || file.startsWith("app/")) {
+      const lines = source.split("\n");
+      lines.forEach((line, i) => {
+        if (/toLocale(Date|Time)?String\(/.test(line) && !line.includes("locale-exempt")) {
+          fail(`${file}:${i + 1}: raw toLocale* formatting — use useFormat()/formatDate from "@/lib/i18n" (or mark the line \`// locale-exempt\` with a reason)`);
+        }
+      });
     }
 
     // Rule 2 — wrapper messages exist in the Persian dictionary.

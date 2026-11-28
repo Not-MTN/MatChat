@@ -45,7 +45,7 @@ function dropPath(obj: Record<string, unknown>, path: string): Record<string, un
   return { ...obj, [head]: dropPath(child as Record<string, unknown>, rest.join(".")) };
 }
 
-const fmtMoney = (v: number): string => `$${v.toLocaleString("en-US")}`;
+const fmtMoney = (v: number): string => `$${v.toLocaleString("en-US")}`; // locale-exempt: game currency is pinned to en-US dollars
 
 /**
  * The seat rule a choice declares, as a sentence — the reason a chip is shut

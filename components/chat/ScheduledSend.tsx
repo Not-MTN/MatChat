@@ -1,5 +1,5 @@
 "use client";
-import { useT as useUiText } from "@/lib/i18n";
+import { useFormat, useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { toastInfo } from "@/lib/ui-toast";
@@ -98,6 +98,7 @@ export function ScheduledSend({
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>;
 }) {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   const translateStaticLabel = usePersianText();
   const [open, setOpen] = useState(false);
   const [when, setWhen] = useState("");
@@ -255,10 +256,7 @@ export function ScheduledSend({
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[12px] text-ink">{entry.content}</p>
                     <p className="text-[11px] text-mist">
-                      {new Date(entry.scheduledAt).toLocaleString(undefined, {
-                        dateStyle: "medium",
-                        timeStyle: "short",
-                      })}
+                      {fmt.dateTime(entry.scheduledAt)}
                     </p>
                   </div>
                   <button

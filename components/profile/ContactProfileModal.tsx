@@ -1,5 +1,5 @@
 "use client";
-import { Trans as PersianText, useT as usePersianText, useT as useUiText } from "@/lib/i18n";
+import { Trans as PersianText, useFormat, useT as usePersianText, useT as useUiText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { ReportForm } from "@/components/chat/ReportForm";
 import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
@@ -76,6 +76,7 @@ export function ContactProfileModal({
   onEditSelfProfile?: () => void;
 }) {
   const localizedUi = useUiText();
+  const fmt = useFormat();
   const translateStaticLabel = usePersianText();
   const [activeTab, setActiveTab] = useState<ProfileTab>("about");
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -573,11 +574,7 @@ export function ContactProfileModal({
                         label={localizedUi("Member Since")}
                         icon={<CalendarIcon />}
                       >
-                        {new Date(profile.createdAt).toLocaleDateString(undefined, {
-                          month: "long",
-                          day: "numeric",
-                          year: "numeric",
-                        })}
+                        {fmt.date(profile.createdAt, { month: "long", day: "numeric", year: "numeric" })}
                       </MetaItem>
 
                       {profile.location ? (

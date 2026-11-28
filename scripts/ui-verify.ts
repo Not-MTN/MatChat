@@ -19158,7 +19158,7 @@ async function main() {
       "…and a snooze goes through the same optimistic flag patch as mute, sharing one quiet predicate"
     );
     check(
-      list.includes("Snoozed until {when}") && list.includes("toLocaleTimeString"),
+      list.includes("Snoozed until {when}") && list.includes("fmt.time"),
       "a snoozed row says when it wakes, in the reader's clock, instead of a bare 'Muted'"
     );
 

@@ -28,9 +28,15 @@ class SmokeTest {
     @Test
     fun coldStartShowsInteractiveSignIn() {
         // Session restore renders a brief splash with no text — wait for the
-        // actual login surface before asserting anything.
-        rule.waitUntil(30_000) {
-            rule.onAllNodesWithText("Continue with Email").fetchSemanticsNodes().isNotEmpty()
+        // actual login surface before asserting anything. On timeout, dump
+        // the semantics tree so the failure explains itself in logcat.
+        try {
+            rule.waitUntil(30_000) {
+                rule.onAllNodesWithText("Continue with Email").fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (e: Exception) {
+            rule.onRoot().printToLog("SMOKE")
+            throw e
         }
 
         rule.onNodeWithText("Continue with Email").performClick()

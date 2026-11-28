@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Single app-scoped state holder. Deliberately one ViewModel: the surface is a
@@ -84,7 +85,11 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun refreshSession(onDone: (() -> Unit)? = null) {
         viewModelScope.launch {
             _session.value = SessionState.Checking
-            when (val r = api.me()) {
+            // The network probe gets a cold-start budget: the door must never
+            // be held hostage by a slow or dead connection. Cookies know
+            // which door the user belongs at; the probe only refines it.
+            val r = withTimeoutOrNull(5_000) { api.me() }
+            when (r) {
                 is ApiResult.Ok -> {
                     store.currentUserId = r.value.id
                     store.currentUsername = r.value.username
@@ -99,6 +104,42 @@ class AppState(app: Application) : AndroidViewModel(app) {
                         _session.value = if (store.hasSession()) SessionState.NeedsTwoStep else SessionState.SignedOut
                     else -> _session.value =
                         if (store.hasSession()) SessionState.Checking else SessionState.SignedOut
+                }
+                null -> {
+                    // Timed out. No cookies → sign-in screen right now. With
+                    // cookies, the user is known locally — keep them moving
+                    // and refine the profile whenever the network answers.
+                    if (!store.hasSession()) {
+                        _session.value = SessionState.SignedOut
+                    } else {
+                        store.currentUserId?.let { id ->
+                            _session.value = SessionState.SignedIn(
+                                com.matchat.app.data.model.ProfileSummary(
+                                    id = id,
+                                    username = store.currentUsername ?: "",
+                                    name = store.currentUsername ?: "",
+                                )
+                            )
+                        }
+                        viewModelScope.launch {
+                            when (val r2 = api.me()) {
+                                is ApiResult.Ok -> {
+                                    store.currentUserId = r2.value.id
+                                    store.currentUsername = r2.value.username
+                                    _session.value = SessionState.SignedIn(r2.value)
+                                    sse.start()
+                                    loadChats()
+                                    loadContacts()
+                                }
+                                is ApiResult.Fail -> when (r2.kind) {
+                                    ApiResult.Fail.Kind.Locked -> _session.value = SessionState.NeedsTwoStep
+                                    ApiResult.Fail.Kind.Unauthorized -> _session.value =
+                                        if (store.hasSession()) SessionState.NeedsTwoStep else SessionState.SignedOut
+                                    else -> Unit // offline: stay on the local view
+                                }
+                            }
+                        }
+                    }
                 }
             }
             onDone?.invoke()

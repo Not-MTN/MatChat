@@ -118,7 +118,7 @@ export function GamesSurface({
           </button>
           <div className="min-w-0 flex-1">
             <h1 className="flex items-center gap-2 text-[16px] font-bold leading-tight">
-              <span className="bg-gradient-to-r from-accent to-[#a855f7] bg-clip-text text-transparent">
+              <span className="bg-gradient-to-r from-accent to-brand-violet bg-clip-text text-transparent">
                 <PersianText text={"Games"} />
               </span>
             </h1>

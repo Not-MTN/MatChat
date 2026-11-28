@@ -298,7 +298,7 @@ export function DiscordProfileCardView({
       onMouseLeave={handleHoverLeave}
       data-card-frame={style?.cardFrame && style.cardFrame !== "none" ? style.cardFrame : undefined}
       className={`relative w-full max-w-[340px] shadow-2xl ${
-        theme.hasCustomTheme ? "text-[#f2f3f5]" : "border border-line/70 bg-panel text-ink"
+        theme.hasCustomTheme ? "text-custom-ink" : "border border-line/70 bg-panel text-ink"
       } ${theme.frame?.className ?? ""}`}
       style={{
         borderRadius: theme.outerFrameStyle.borderRadius,

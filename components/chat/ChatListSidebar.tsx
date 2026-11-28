@@ -363,7 +363,7 @@ export function ChatListSidebar({
           <SquarePen />
         </IconButton></span>
         <span className="ms-auto flex items-center gap-1.5 px-2 text-[14px] font-bold tracking-tight">
-          <span className="bg-gradient-to-r from-accent to-[#14B8A6] bg-clip-text text-transparent">Mat</span>
+          <span className="bg-gradient-to-r from-accent to-wordmark-end bg-clip-text text-transparent">Mat</span>
           <span className="text-ink">Chat</span>
         </span>
       </div>

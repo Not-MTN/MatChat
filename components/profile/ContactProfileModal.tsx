@@ -185,7 +185,7 @@ export function ContactProfileModal({
       <div
         data-discord-full-modal=""
         data-card-frame={pStyle?.cardFrame && pStyle.cardFrame !== "none" ? pStyle.cardFrame : undefined}
-        className={`relative rounded-2xl ${theme.hasCustomTheme ? "text-[#f2f3f5]" : "text-ink"} ${
+        className={`relative rounded-2xl ${theme.hasCustomTheme ? "text-custom-ink" : "text-ink"} ${
           theme.frame?.className ?? ""
         }`}
         style={{
@@ -230,7 +230,7 @@ export function ContactProfileModal({
                     <DotsHorizontal />
                   </button>
                   {moreMenuOpen && (
-                    <div className="absolute end-0 top-11 z-40 w-48 overflow-hidden rounded-xl border border-white/15 bg-[#111214] p-1 text-white shadow-2xl">
+                    <div className="absolute end-0 top-11 z-40 w-48 overflow-hidden rounded-xl border border-white/15 bg-popout-dark p-1 text-white shadow-2xl">
                       {canCopyLook && (
                         <button
                           type="button"

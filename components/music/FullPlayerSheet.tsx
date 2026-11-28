@@ -320,7 +320,7 @@ export function FullPlayerSheet({
         aria-label={t("Now playing")}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] w-full max-w-[448px] flex-col overflow-hidden rounded-t-[32px] border border-white/12 bg-[#0d1017] shadow-[0_32px_90px_rgba(0,0,0,0.75)] sm:bottom-auto sm:top-1/2 sm:max-h-[min(790px,91dvh)] sm:-translate-y-1/2 sm:rounded-[32px]"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] w-full max-w-[448px] flex-col overflow-hidden rounded-t-[32px] border border-white/12 bg-player-bg shadow-[0_32px_90px_rgba(0,0,0,0.75)] sm:bottom-auto sm:top-1/2 sm:max-h-[min(790px,91dvh)] sm:-translate-y-1/2 sm:rounded-[32px]"
         style={{ animation: "playerSheetIn 0.28s cubic-bezier(0.22,1,0.36,1)" }}
       >
         <BassShaderCanvas className="pointer-events-none absolute inset-0 h-full w-full opacity-70" />
@@ -408,7 +408,7 @@ export function FullPlayerSheet({
                   className="h-[min(64vw,268px)] w-[min(64vw,268px)] rounded-[26px] object-cover shadow-[0_24px_60px_rgba(0,0,0,0.6)] ring-1 ring-white/15 sm:h-[276px] sm:w-[276px]"
                 />
               ) : motionCover && playing ? (
-                <div className="relative flex h-[min(64vw,268px)] w-[min(64vw,268px)] items-center justify-center overflow-hidden rounded-[26px] bg-[#0b0d13] shadow-[0_24px_60px_rgba(0,0,0,0.65)] ring-1 ring-white/12 sm:h-[276px] sm:w-[276px]">
+                <div className="relative flex h-[min(64vw,268px)] w-[min(64vw,268px)] items-center justify-center overflow-hidden rounded-[26px] bg-player-card shadow-[0_24px_60px_rgba(0,0,0,0.65)] ring-1 ring-white/12 sm:h-[276px] sm:w-[276px]">
                   <div
                     className="mc-deco-spin relative flex h-[86%] w-[86%] items-center justify-center rounded-full shadow-2xl"
                     style={{
@@ -421,7 +421,7 @@ export function FullPlayerSheet({
                     <div className="h-[46%] w-[46%] overflow-hidden rounded-full ring-4 ring-black/80">
                       <Artwork track={track} size={130} className="!h-full !w-full !rounded-full" />
                     </div>
-                    <span className="absolute h-3 w-3 rounded-full bg-[#0b0d13] ring-2 ring-white/35" />
+                    <span className="absolute h-3 w-3 rounded-full bg-player-card ring-2 ring-white/35" />
                   </div>
                 </div>
               ) : (

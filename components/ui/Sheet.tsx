@@ -77,7 +77,7 @@ export function Sheet({
         aria-modal="true"
         aria-label={label}
         tabIndex={-1}
-        className={`sheet-in relative w-full ${width} max-h-[85vh] overflow-y-auto rounded-t-[20px] border border-line bg-pop pb-[calc(1rem+env(safe-area-inset-bottom,0px))] shadow-modal focus:outline-none sm:rounded-[20px]`}
+        className={`sheet-in relative w-full ${width} max-h-[85vh] overflow-y-auto rounded-t-sheet border border-line bg-pop pb-[calc(1rem+env(safe-area-inset-bottom,0px))] shadow-modal focus:outline-none sm:rounded-sheet`}
       >
         {handle ? (
           <span

@@ -119,7 +119,7 @@ export function GameLibraryHub({
 
   return (
     <div
-      className="relative flex h-full min-h-0 flex-1 flex-col bg-gradient-to-b from-[#0a0f1f] via-[#0c1225] to-[#0a0f1f] text-white"
+      className="relative flex h-full min-h-0 flex-1 flex-col bg-gradient-to-b from-game-hub-1 via-game-hub-2 to-game-hub-1 text-white"
       data-games-hub=""
     >
       {/* Decorative aurora */}

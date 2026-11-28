@@ -1053,11 +1053,11 @@ function ChatSettingsPage({ onThemes }: { onThemes: () => void }) {
       >
         <div className="relative h-[84px] w-full p-2.5" style={{ background: palette.canvas }}>
           <span
-            className="absolute start-2.5 top-2.5 block h-5 w-[58%] rounded-[10px] rounded-se-[4px]"
+            className="absolute start-2.5 top-2.5 block h-5 w-[58%] rounded-sm rounded-se-[4px]"
             style={{ background: palette.inBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
           />
           <span
-            className="absolute end-2.5 top-[34px] block h-5 w-[50%] rounded-[10px] rounded-ee-[4px]"
+            className="absolute end-2.5 top-[34px] block h-5 w-[50%] rounded-sm rounded-ee-[4px]"
             style={{ background: palette.outBubble, boxShadow: "0 1px 2px rgba(16,35,47,0.15)" }}
           />
           <span

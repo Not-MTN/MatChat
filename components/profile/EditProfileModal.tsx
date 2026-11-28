@@ -2251,7 +2251,7 @@ function FullModalMiniPreview({ profile }: { profile: ProfileSummary }) {
     <div
       className={`relative w-full max-w-[360px] shadow-2xl ${
         theme.hasCustomTheme
-          ? "text-[#f2f3f5]"
+          ? "text-custom-ink"
           : "border border-line/70 bg-panel text-ink"
       } ${theme.frame?.className ?? ""}`}
       style={{

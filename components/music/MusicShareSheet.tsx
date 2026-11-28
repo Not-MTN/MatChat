@@ -85,7 +85,7 @@ export function MusicShareSheet({
               onClick={() => setSubmenu("search")}
               className="flex w-full items-center gap-3 border-t border-line/60 px-4 py-3 text-start transition-colors hover:bg-hover"
             >
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-accent/15 to-[#a855f7]/10 text-accent">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-accent/15 to-brand-violet/10 text-accent">
                 <MusicIcon />
               </span>
               <span>

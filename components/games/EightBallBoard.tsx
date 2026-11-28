@@ -1249,7 +1249,7 @@ export function EightBallBoard(props: PoolBoardProps) {
       ref={shellRef}
       className={
         theatre
-          ? "fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-[#05070f] p-2"
+          ? "fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-game-night p-2"
           : "relative w-full"
       }
       data-pool-shell=""
@@ -1265,7 +1265,7 @@ export function EightBallBoard(props: PoolBoardProps) {
       >
         <canvas
           ref={canvasRef}
-          className="block h-full w-full touch-none select-none rounded-[14px] shadow-[0_24px_70px_-24px_rgba(0,0,0,0.85)]"
+          className="block h-full w-full touch-none select-none rounded-md shadow-[0_24px_70px_-24px_rgba(0,0,0,0.85)]"
           style={{
             width: rotated ? "100%" : cssW,
             height: rotated ? "100%" : cssH,

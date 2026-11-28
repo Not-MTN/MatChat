@@ -862,7 +862,7 @@ function CardTile({
             className="h-full w-full object-cover"
           />
         ) : (
-          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/25 to-[#a855f7]/20 text-accent/70">
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/25 to-brand-violet/20 text-accent/70">
             <MusicGlyph size={34} />
           </span>
         )}
@@ -918,7 +918,7 @@ function PlaylistTile({ playlist, onOpen }: { playlist: PlaylistSummary; onOpen:
           // eslint-disable-next-line @next/next/no-img-element
           <img src={playlist.coverUrl} alt="" loading="lazy" className="h-full w-full object-cover" />
         ) : (
-          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/20 to-[#a855f7]/15 text-accent/60">
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/20 to-brand-violet/15 text-accent/60">
             <ListGlyph />
           </span>
         )}

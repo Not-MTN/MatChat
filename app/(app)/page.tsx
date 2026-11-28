@@ -1056,7 +1056,7 @@ function EmptyState({ hasError }: { hasError?: boolean }) {
 
       {/* Title */}
       <h2 className="fade-up mt-8 text-3xl font-black tracking-tight text-ink" style={{ animationDelay: "80ms" }}>
-        <PersianText text={"Welcome to"} /> <span className="bg-gradient-to-r from-accent to-[#14B8A6] bg-clip-text text-transparent">MatChat</span>
+        <PersianText text={"Welcome to"} /> <span className="bg-gradient-to-r from-accent to-wordmark-end bg-clip-text text-transparent">MatChat</span>
       </h2>
       <p className="fade-up mt-3 max-w-sm text-[15px] leading-relaxed text-mist" style={{ animationDelay: "160ms" }}>
         <PersianText text={"Better chats. Closer people. Pick a conversation from the sidebar and start messaging."} />

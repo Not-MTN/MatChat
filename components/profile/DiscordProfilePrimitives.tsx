@@ -1141,7 +1141,7 @@ export function DiscordBadgeRow({
             {active && (
               <span
                 role="tooltip"
-                className="abs-center-x pointer-events-none absolute bottom-full z-40 mb-1.5 w-max max-w-[200px] rounded-lg border border-white/10 bg-[#111214] px-2.5 py-1.5 text-center shadow-xl"
+                className="abs-center-x pointer-events-none absolute bottom-full z-40 mb-1.5 w-max max-w-[200px] rounded-lg border border-white/10 bg-popout-dark px-2.5 py-1.5 text-center shadow-xl"
               >
                 <span className="block text-[11px] font-bold text-white">
                   {t(meta.label)}

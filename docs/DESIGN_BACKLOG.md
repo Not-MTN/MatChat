@@ -155,7 +155,7 @@ different fallback; 130 raw shadows vs 20 uses of the project's own tokens; only
 | 3.5 | Replace 130 raw `shadow-lg/xl/2xl` with the four existing `--mc-shadow-*` tokens | **done** |
 | 3.6 | A visible focus ring on every interactive element | **done** |
 | 3.7 | `transition-all` → `transition-colors`/`transition-transform` — 0 left in components/app/lib (**done**) | **done** |
-| 3.8 | Full cross-file design-token cleanup: core radius, type, shadow and focus work shipped; remaining surface migration/audit is open | **partial** |
+| 3.8 | Full cross-file design-token cleanup: the nine repeated art values (wordmark teal, brand violet, custom-theme ink + popout, player surfaces, game-hub palette) promoted to named theme tokens, exact-match radii snapped to the scale (`rounded-sm/md` + a `--radius-sheet` for the sheet shape), zero raw hex classes left; the deliberate one-off art (logo shapes, artwork frames, coloured game lighting) is pinned by count per file in ui §67 so it cannot grow | **done** |
 
 ---
 

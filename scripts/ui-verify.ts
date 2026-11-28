@@ -21546,6 +21546,83 @@ async function main() {
     check(page.includes("useActivityUnread") && page.includes("<ActivityPanel"), "the centre is mounted and feeds the badge");
   }
 
+  // ══ 67x. The token audit gate (DESIGN_BACKLOG 3.8) ═════════════════════════
+  section("67x. No raw design values outside the pinned, deliberate set");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+
+    // Walk every source file the way the bundle check does — the gate is
+    // about NEW escapes anywhere, not about one known directory.
+    const sources: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "scripts") continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(ts|tsx)$/.test(entry.name)) sources.push(full);
+      }
+    };
+    walk(path.join(root, "components"));
+    walk(path.join(root, "app"));
+    walk(path.join(root, "lib"));
+
+    const hexRe = /(text|bg|border|ring|from|to|via)-\[#[0-9a-fA-F]{3,8}\]/g;
+    const radiusRe = /rounded[a-z-]*-\[[0-9]+px\]/g;
+    const shadowRe = /shadow-\[/g;
+
+    // Hex classes are DONE: every repeated value is a named token in
+    // globals.css now. One literal hex in a class is one too many — a colour
+    // belongs in the theme where day mode can answer it.
+    const hexOffenders = sources.flatMap((f) => {
+      const text = fs.readFileSync(f, "utf8");
+      return [...text.matchAll(hexRe)].map((m) => `${path.relative(root, f)}: ${m[0]}`);
+    });
+    check(hexOffenders.length === 0, "no raw hex classes anywhere — colours live in the theme", hexOffenders[0] ?? "");
+
+    // Radii and coloured glows: deliberate one-off ART (logo shapes, artwork
+    // frames, the game table's lighting). Pinned by count per file so the set
+    // cannot quietly grow.
+    const allowedRadius: Record<string, number> = {
+      "components/auth/AuthShell.tsx": 2,
+      "components/chat/CustomEmoji.tsx": 1,
+      "components/music/FullPlayerSheet.tsx": 5,
+      "components/settings/SettingsModal.tsx": 2,
+      "app/(app)/page.tsx": 2,
+    };
+    const allowedShadow: Record<string, number> = {
+      "components/games/EightBallBoard.tsx": 5,
+      "components/groups/GroupVoiceLounge.tsx": 2,
+      "components/music/FullPlayerSheet.tsx": 4,
+      "components/music/PlayerScrubber.tsx": 2,
+      "components/profile/DiscordProfilePrimitives.tsx": 1,
+    };
+    const audit = (re: RegExp, allowed: Record<string, number>, label: string) => {
+      const offenders: string[] = [];
+      for (const f of sources) {
+        const rel = path.relative(root, f).replaceAll(path.sep, "/");
+        const count = (fs.readFileSync(f, "utf8").match(re) ?? []).length;
+        if (count === 0) continue;
+        if (allowed[rel] !== count) offenders.push(`${rel}: ${count} (allowed ${allowed[rel] ?? 0})`);
+      }
+      check(offenders.length === 0, `raw ${label} values stay inside their pinned allowance`, offenders[0] ?? "");
+    };
+    audit(radiusRe, allowedRadius, "radius");
+    audit(shadowRe, allowedShadow, "shadow");
+
+    // Settings is the screen people live in: not one raw value is allowed to
+    // hide in the IA — everything routes through the theme and the form kit.
+    for (const dir of ["components/settings", "app/settings"]) {
+      const base = path.join(root, dir);
+      if (!fs.existsSync(base)) continue;
+      const raw = sources
+        .filter((f) => f.startsWith(base))
+        .flatMap((f) => [...fs.readFileSync(f, "utf8").matchAll(new RegExp(`${hexRe.source}|${shadowRe.source}`, "g"))].map((m) => `${path.relative(root, f)}: ${m[0]}`));
+      check(raw.length === 0, `${dir} has zero raw colour/shadow values — the theme and form kit only`, raw[0] ?? "");
+    }
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

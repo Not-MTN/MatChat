@@ -72,6 +72,24 @@
   --color-danger: #f87171;
 
   /*
+   * ── Art-directed values, promoted to tokens (backlog 3.8) ─────────────────
+   * These started as one-off hexes in components: each REPEATED across files,
+   * which is exactly what a token is. The values are unchanged; the change is
+   * that they now have one name and one edit point. Deliberate one-off art
+   * (game tables, logo shapes, coloured glows) stays literal and is pinned by
+   * count in ui §67 so it cannot grow.
+   */
+  --color-wordmark-end: #14B8A6; /* the wordmark gradient's teal end (same value as --color-sent, different meaning) */
+  --color-brand-violet: #a855f7; /* the music/games gradient's partner colour */
+  --color-custom-ink: #f2f3f5; /* text over user-custom (Discord-style) themes */
+  --color-popout-dark: #111214; /* popout/menu surface over custom themes */
+  --color-player-bg: #0d1017; /* the full player sheet's surface */
+  --color-player-card: #0b0d13; /* the player's artwork card + preview dot */
+  --color-game-night: #05070f; /* the eight-ball table backdrop */
+  --color-game-hub-1: #0a0f1f; /* the game hub gradient's top and bottom */
+  --color-game-hub-2: #0c1225; /* the game hub gradient's middle */
+
+  /*
    * Interaction tints. Dark mode lightens a surface on hover, day mode darkens
    * it, so components must never hardcode `bg-white/[0.05]`-style tints — they
    * vanish on a white panel. Use bg-hover / bg-hover-2 / bg-pressed instead.
@@ -105,6 +123,7 @@
   --radius-md: 14px;
   --radius-full: 999px;
   --radius-bubble: 16px;
+  --radius-sheet: 20px; /* bottom sheets and modals — the one raised-sheet shape */
 
   /*
    * Shadows as theme tokens, so `shadow-pop` / `shadow-modal` are utilities

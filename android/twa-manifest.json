@@ -1,0 +1,41 @@
+{
+  "packageId": "com.matchat.app",
+  "host": "mat-chat-tau.vercel.app",
+  "name": "MatChat",
+  "launcherName": "MatChat",
+  "display": "standalone",
+  "themeColor": "#2f9bff",
+  "navigationColor": "#0b1220",
+  "navigationColorDark": "#0b1220",
+  "navigationDividerColor": "#0b1220",
+  "navigationDividerColorDark": "#0b1220",
+  "backgroundColor": "#0b1220",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://mat-chat-tau.vercel.app/icon-512.png",
+  "maskableIconUrl": "https://mat-chat-tau.vercel.app/icon-maskable-512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./keystore/matchat-release.p12",
+    "alias": "matchat"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://mat-chat-tau.vercel.app/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://mat-chat-tau.vercel.app/",
+  "minSdkVersion": 21,
+  "orientation": "any",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": []
+}

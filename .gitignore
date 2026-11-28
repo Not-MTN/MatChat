@@ -48,3 +48,7 @@ next-env.d.ts
 
 # local upload storage (file bytes live here, never in the DB)
 /.data/
+
+# Android release signing lives in android/keystore/. For v1 the keystore and
+# its password are committed (see android/keystore/README.md for the deliberate
+# tradeoff); CI prefers the ANDROID_KEYSTORE_* secrets when they exist.

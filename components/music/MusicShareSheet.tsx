@@ -1,6 +1,7 @@
 "use client";
 import { Trans as PersianText } from "@/lib/i18n";
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 import dynamic from "next/dynamic";
 import type { MusicTrack } from "@/lib/player";
 import { MusicIcon } from "@/components/chat/icons";
@@ -26,6 +27,8 @@ export function MusicShareSheet({
   onPickTrack: (track: MusicTrack) => void;
 }) {
   const [submenu, setSubmenu] = useState<"choose" | "search">("choose");
+  const dialogEl = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(open, dialogEl);
 
   if (!open) return null;
 
@@ -49,7 +52,14 @@ export function MusicShareSheet({
       />
       <div className="relative z-10 mb-4 w-full max-w-sm px-3 sm:mb-0">
         {submenu === "choose" ? (
-          <div className="modal-in overflow-hidden rounded-2xl border border-line/60 bg-pop shadow-pop">
+          <div
+            ref={dialogEl}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Share music"
+            className="modal-in overflow-hidden rounded-2xl border border-line/60 bg-pop shadow-pop"
+          >
             <div className="border-b border-line/60 px-4 py-3">
               <p className="text-[15px] font-semibold text-ink"><PersianText text={"Share music"} /></p>
               <p className="text-[12px] text-mist"><PersianText text={"Send a file, or find a track to share"} /></p>

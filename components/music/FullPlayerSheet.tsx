@@ -3,6 +3,7 @@ import { useT as useUiText } from "@/lib/i18n";
 import { useT as usePersianText } from "@/lib/i18n";
 import { Trans, useT } from "@/lib/i18n";
 import React, { useEffect, useRef, useState } from "react";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 import {
   pause,
   resume,
@@ -91,6 +92,8 @@ export function FullPlayerSheet({
   useOfflineTracks();
   const prefetched = useRef("");
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
+  const dialogEl = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(open, dialogEl);
 
   const dspActive =
     dsp.eqPreset !== "flat" ||
@@ -310,6 +313,8 @@ export function FullPlayerSheet({
       />
 
       <div
+        ref={dialogEl}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={t("Now playing")}

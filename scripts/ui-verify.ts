@@ -21443,6 +21443,54 @@ async function main() {
       "the tapped avatar travels to the card, except on phone layouts and under reduced motion");
   }
 
+  // ══ 64x. Dynamic accessibility: focus behaviour and silent-state announcements ════
+  section("64x. Dynamic accessibility — focus returns, dialogs named, silent flips announced");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+    const modal = read("components/ui/Modal.tsx");
+    check(
+      modal.includes("previouslyFocused") && modal.includes("FOCUSABLE"),
+      "the Modal traps Tab and hands focus back to the trigger on close"
+    );
+    check(
+      modal.includes('aria-modal="true"') && modal.includes("aria-labelledby"),
+      "…and every dialog is named and marked modal for screen readers"
+    );
+    const hook = read("components/use-dialog-focus.ts");
+    check(
+      hook.includes("previouslyFocused") && hook.includes("el.focus()"),
+      "overlays outside the Modal share one focus contract (useDialogFocus)"
+    );
+    for (const sheet of [
+      "components/music/FullPlayerSheet.tsx",
+      "components/music/QueueSheet.tsx",
+      "components/music/PlaylistSheet.tsx",
+      "components/music/MusicShareSheet.tsx",
+    ]) {
+      check(read(sheet).includes("useDialogFocus("), `${sheet.split("/").pop()} moves focus in and restores it on close`);
+    }
+    const share = read("components/music/MusicShareSheet.tsx");
+    check(
+      share.includes('role="dialog"') && share.includes('aria-modal="true"'),
+      "the share sheet is a named dialog, not a bare overlay"
+    );
+    const announceMod = read("lib/announce.tsx");
+    check(
+      announceMod.includes('aria-live="polite"') && announceMod.includes('role="status"'),
+      "one polite live region carries silent status changes"
+    );
+    const layout = read("app/layout.tsx");
+    check(layout.includes("<LiveRegion />"), "…and it is mounted in the app shell");
+    const list = read("components/chat/MessageList.tsx");
+    check(
+      list.includes("announce(localize(\"Still unsent\"))") && list.includes("announce(localize(\"Sent\"))"),
+      "a delivery mark that flips in place is announced — pending→sent and failures"
+    );
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

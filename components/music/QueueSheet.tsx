@@ -2,6 +2,7 @@
 import { useFormat, useT as useUiText } from "@/lib/i18n";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import React, { useEffect, useRef, useState } from "react";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 import { useQueryClient } from "@tanstack/react-query";
 import { toastBad, toastOk } from "@/lib/ui-toast";
 import {
@@ -37,6 +38,8 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
   const qc = useQueryClient();
 
   const [saveOpen, setSaveOpen] = useState(false);
+  const dialogEl = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(open, dialogEl);
   const [playlistTitle, setPlaylistTitle] = useState("");
   const [saving, setSaving] = useState(false);
   const draggingIndex = useRef<number | null>(null);
@@ -107,6 +110,8 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
         role="presentation"
       />
       <div
+        ref={dialogEl}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={translateStaticLabel("Play queue")}

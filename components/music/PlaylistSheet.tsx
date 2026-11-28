@@ -3,6 +3,7 @@ import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { useEscapeClose } from "@/components/use-escape-close";
 import React, { useRef, useState } from "react";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 import { useTopbarHeight } from "@/components/use-topbar-height";
 import {
   playMusicBatch,
@@ -525,6 +526,8 @@ export function NewPlaylistDialog({
 }) {
   const localizedUi = useUiText();
   const translateStaticLabel = usePersianText();
+  const dialogEl = useRef<HTMLDivElement | null>(null);
+  useDialogFocus(open, dialogEl);
   const [mode, setMode] = useState<"manual" | "ai">("ai");
   const [title, setTitle] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -573,6 +576,8 @@ export function NewPlaylistDialog({
         role="presentation"
       />
       <div
+        ref={dialogEl}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={translateStaticLabel("New playlist")}

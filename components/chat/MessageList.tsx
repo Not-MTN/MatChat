@@ -1,4 +1,5 @@
 import { useT as usePersianText, Trans as PersianText, formatDate, translate, useFormat, type UiLanguage } from "@/lib/i18n";
+import { announce } from "@/lib/announce";
 /**
  * The message list and everything that renders inside it.
  *
@@ -1869,6 +1870,21 @@ export function TimeRow({
   /** False hides the delivery tick (a deleted message has nothing to deliver). */
   showMark?: boolean;
 }) {
+  /*
+   * Delivery flips happen silently: the tick changes shape in place and a
+   * screen reader hears nothing. Announce MY message settling — but only on a
+   * live transition, never on mount, so loading a thread does not read out
+   * its whole history.
+   */
+  const announced = useRef(status);
+  const localize = usePersianText();
+  useEffect(() => {
+    const prev = announced.current;
+    announced.current = status;
+    if (prev === status || !mine) return;
+    if (status === "failed") announce(localize("Still unsent"));
+    else if (status === "sent" && prev === "pending") announce(localize("Sent"));
+  }, [status, mine, localize]);
   return (
     <span
       className={`${

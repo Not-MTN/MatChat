@@ -79,7 +79,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           working-directory: android
-          script: ./gradlew --no-daemon connectedDebugAndroidTest 2>&1 | tee /tmp/emu.log | tail -c 1500; ec=${PIPESTATUS[0]}; if [ "$ec" != "0" ]; then echo "::error::smoke failed — $(grep -B2 -A6 'FAILED\|Exception\|Error:\|Test results' /tmp/emu.log | head -c 2200 | tr '\n' '|')"; echo "::error::LOGCAT — $((cd "$GITHUB_WORKSPACE/android" && adb logcat -d) 2>/dev/null | grep -B2 -A10 'FATAL\|AndroidRuntime' | head -c 1400 | tr '\n' '|')"; exit "$ec"; fi
+          script: ./gradlew --no-daemon connectedDebugAndroidTest 2>&1 | tee /tmp/emu.log | tail -c 1500; ec=${PIPESTATUS[0]}; if [ "$ec" != "0" ]; then echo "::error::smoke failed — $(grep -B2 -A6 'FAILED\|Exception\|Error:\|Test results' /tmp/emu.log | head -c 2200 | tr '\n' '|')"; echo "::error::LOGCAT — $(adb logcat -d 2>/dev/null | grep -B2 -A10 'FATAL\|AndroidRuntime' | head -c 1400 | tr '\n' '|')"; exit "$ec"; fi
 
       - name: Generate the updater manifest (tags only)
         if: startsWith(github.ref, 'refs/tags/')

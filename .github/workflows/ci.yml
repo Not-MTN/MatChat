@@ -182,7 +182,18 @@ jobs:
       - name: Cross-tab upload lock in real Chromium
         run: npm run verify:upload-lock-browser
       - name: Browser suite
-        run: npm run verify:e2e
+        run: |
+          set -o pipefail
+          npm run verify:e2e 2>&1 | tee "$RUNNER_TEMP/e2e.log"
+
+      - name: Upload the browser failure log and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failure
+          path: |
+            ${{ runner.temp }}/e2e.log
+            test-results/
       - name: Server log when anything failed
         if: failure()
         run: cat /tmp/browser-server.log

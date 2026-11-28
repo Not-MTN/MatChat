@@ -52,15 +52,29 @@ jobs:
           fi
           ls -la android/keystore
 
+      - name: Configure Bubblewrap against the runner's JDK and SDK
+        run: |
+          mkdir -p ~/.bubblewrap
+          cat > ~/.bubblewrap/config.json <<JSON
+          {
+            "jdkPath": "$JAVA_HOME",
+            "androidSdkPath": "$ANDROID_HOME"
+          }
+          JSON
+          cat ~/.bubblewrap/config.json
+
       - name: Generate the TWA project from twa-manifest.json
         working-directory: android
-        run: npx @bubblewrap/cli update --skipSdkUpdate
+        run: |
+          set -o pipefail
+          npx @bubblewrap/cli update 2>&1 | tee "$RUNNER_TEMP/bubblewrap-update.log"
 
       - name: Build and sign the APK
         working-directory: android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
+          set -o pipefail
           # Same precedence as the keystore itself: secret first, committed
           # password file second.
           if [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
@@ -69,7 +83,16 @@ jobs:
             export BUBBLEWRAP_KEYSTORE_PASSWORD="$(tr -d '\n' < keystore/keystore.password.txt)"
           fi
           export BUBBLEWRAP_KEY_PASSWORD="$BUBBLEWRAP_KEYSTORE_PASSWORD"
-          npx @bubblewrap/cli build
+          npx @bubblewrap/cli build 2>&1 | tee "$RUNNER_TEMP/bubblewrap-build.log"
+
+      - name: Upload the build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-log
+          path: |
+            ${{ runner.temp }}/bubblewrap-update.log
+            ${{ runner.temp }}/bubblewrap-build.log
 
       - name: Collect the APK
         run: |

@@ -244,7 +244,7 @@ export function PlayerScrubber({
           className="group relative flex h-12 w-full cursor-pointer items-center gap-[2.5px] px-0.5 select-none"
           role="slider"
           tabIndex={0}
-          aria-label="Seek"
+          aria-label="Waveform"
           aria-valuemin={0}
           aria-valuemax={Math.round(dur)}
           aria-valuenow={Math.round(effectivePos)}

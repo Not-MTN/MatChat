@@ -155,7 +155,19 @@ export function Modal({
       <div
         ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          // Stop dialog-internal keys from reaching the page's shortcuts
+          // (Escape here must not also close the chat behind the dialog).
+          e.stopPropagation();
+          // …and Esc is handled here too: with focus inside the dialog, this
+          // component is the only place that sees the key — the window
+          // listener below covers the case where the backdrop itself has
+          // focus. Both paths call the same close.
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
         className={`modal-in relative m-auto w-full ${fullscreen ? "max-w-none min-h-[100dvh] bg-black" : `${width} rounded-2xl border border-line/60 bg-panel/95 shadow-modal backdrop-blur-sm`}`}
         role="dialog"
         aria-modal="true"

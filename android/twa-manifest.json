@@ -12,8 +12,8 @@
   "backgroundColor": "#0b1220",
   "enableNotifications": true,
   "startUrl": "/",
-  "iconUrl": "https://mat-chat-tau.vercel.app/icon-512.png",
-  "maskableIconUrl": "https://mat-chat-tau.vercel.app/icon-maskable-512.png",
+  "iconUrl": "https://raw.githubusercontent.com/Not-MTN/MatChat/0c9c23990032c7447c6507cc607e97f5ada4965a/public/icon-512.png",
+  "maskableIconUrl": "https://raw.githubusercontent.com/Not-MTN/MatChat/0c9c23990032c7447c6507cc607e97f5ada4965a/public/icon-maskable-512.png",
   "splashScreenFadeOutDuration": 300,
   "signingKey": {
     "path": "./keystore/matchat-release.p12",

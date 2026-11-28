@@ -75,6 +75,8 @@ fun ChatScreen(
     val allMessages by state.messages.collectAsStateWithLifecycle()
     val errors by state.messagesError.collectAsStateWithLifecycle()
     val chats by state.chats.collectAsStateWithLifecycle()
+    val sessionState by state.session.collectAsStateWithLifecycle()
+    val meId = (sessionState as? com.matchat.app.SessionState.SignedIn)?.me?.id
     val chat = chats.firstOrNull { it.id == chatId }
     val rows = allMessages[chatId]
     val error = errors[chatId]
@@ -202,7 +204,7 @@ fun ChatScreen(
                     items(rows.asReversed(), key = { it.id }) { msg ->
                         MessageBubble(
                             msg = msg,
-                            isMine = msg.senderId == state.session.value.let { (it as? com.matchat.app.SessionState.SignedIn)?.me?.id },
+                            isMine = msg.senderId == meId,
                             onLongPress = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 actionRow = msg

@@ -54,11 +54,13 @@ jobs:
 
       - name: Configure Bubblewrap against the runner's JDK and SDK
         run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK at $SDK"; ls "$SDK" | head -5
           mkdir -p ~/.bubblewrap
           cat > ~/.bubblewrap/config.json <<JSON
           {
             "jdkPath": "$JAVA_HOME",
-            "androidSdkPath": "$ANDROID_HOME"
+            "androidSdkPath": "$SDK"
           }
           JSON
           cat ~/.bubblewrap/config.json

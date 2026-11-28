@@ -24,6 +24,8 @@ const songSchema = z.object({
   durationMs: z.coerce.number().int().min(0).max(86_400_000).optional(),
   bpm: z.coerce.number().int().min(40).max(240).optional(),
   musicalKey: z.string().trim().max(16).optional(),
+  syncedLyrics: z.string().max(24_000).optional(),
+  waveformPeaks: z.array(z.number().min(0).max(1)).min(1).max(256).optional(),
 });
 
 const batchSchema = z.object({

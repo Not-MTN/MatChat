@@ -86,7 +86,10 @@ export async function GET(req: NextRequest) {
         artwork = null;
       }
     }
-    return NextResponse.json({ match, artwork }, { headers: { "Cache-Control": "private, no-store" } });
+    // Synced lyrics of the same verified row (LRC text) — same no-guess rule:
+    // no confident match, no lyrics.
+    const lyrics = match?.syncedLyrics ?? null;
+    return NextResponse.json({ match, artwork, lyrics }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ error: "Lookup service is temporarily unavailable" }, { status: 503 });
   }

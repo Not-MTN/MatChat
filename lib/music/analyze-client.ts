@@ -1,11 +1,18 @@
 /**
  * Browser side of file introspection: decode a staged audio file through an
- * OfflineAudioContext (mono, 22050 Hz, first ~120s) and hand the PCM to the
- * pure analyzer in `analyze.ts`, plus a cheap SHA-256 fingerprint so the
- * server can refuse identical re-uploads. Decoding failures (unusual codecs,
- * corrupt bytes) return null — analysis is a bonus, never a blocker.
+ * OfflineAudioContext (mono, 22050 Hz, first ~120s for analysis) and hand the
+ * PCM to the pure analyzer in `analyze.ts`, plus real amplitude peaks for the
+ * scrubber and a cheap SHA-256 fingerprint so the server can refuse identical
+ * re-uploads. Decoding failures (unusual codecs, corrupt bytes) return null —
+ * introspection is a bonus, never a blocker.
  */
-import { analyzeAudio, type AudioAnalysis } from "./analyze";
+import { analyzeAudio, computeWaveformPeaks, type AudioAnalysis } from "./analyze";
+
+export type AudioIntrospection = {
+  analysis: AudioAnalysis;
+  /** Whole-file amplitude peaks for the scrubber (normalized 0..1). */
+  peaks: number[];
+};
 
 /** SHA-256 of the file's bytes as lowercase hex; null when unavailable. */
 export async function sha256Hex(file: File): Promise<string | null> {
@@ -17,7 +24,7 @@ export async function sha256Hex(file: File): Promise<string | null> {
   }
 }
 
-export async function analyzeAudioFile(file: File, maxSeconds = 120): Promise<AudioAnalysis | null> {
+export async function analyzeAudioFile(file: File, maxSeconds = 120): Promise<AudioIntrospection | null> {
   try {
     const bytes = await file.arrayBuffer();
     const oac = new OfflineAudioContext(1, 22050 * maxSeconds, 22050);
@@ -28,7 +35,10 @@ export async function analyzeAudioFile(file: File, maxSeconds = 120): Promise<Au
     const n = Math.min(channel.length, 22050 * maxSeconds);
     const samples = n === channel.length ? channel : channel.slice(0, n);
     const analysis = analyzeAudio(samples, 22050);
-    return analysis.bpm > 0 || analysis.musicalKey ? analysis : null;
+    // Peaks describe the whole file, so the scrubber stays honest past the
+    // 120s analysis window.
+    const peaks = computeWaveformPeaks(channel);
+    return { analysis, peaks };
   } catch {
     return null;
   }

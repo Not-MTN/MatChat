@@ -6,6 +6,7 @@ import { useCreateSongsBatch } from "@/lib/music/client";
 import { uploadFile, probeFile, compressImage, formatBytes, formatDuration, type UploadMeta } from "@/components/chat/uploads";
 import { coverTagToFile, readAudioTags, type AudioTags } from "@/lib/music/audio-tags";
 import { isUsableName } from "@/lib/music/name-quality";
+import { lyricMatchKey } from "@/lib/music/lyrics";
 import { identifyTrack } from "@/lib/music/identify-client";
 import { sha256Hex } from "@/lib/music/analyze-client";
 import { toast } from "sonner";
@@ -60,8 +61,12 @@ type BulkItem = {
   trackNumber?: number;
   bpm?: number;
   musicalKey?: string;
+  /** Tag year — the Album pass lets the dominant one answer the shared field. */
+  year?: string;
   /** SHA-256 of the audio bytes — the server refuses identical re-uploads. */
   audioSha256?: string;
+  /** Synced lyrics of the row's verified online match (never a guess). */
+  syncedLyrics?: string;
   error?: string;
   playing?: boolean;
 };
@@ -138,6 +143,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
             trackNumber: tags.track != null && Number.isInteger(tags.track) && tags.track > 0 ? tags.track : x.trackNumber,
             bpm: tags.bpm != null ? tags.bpm : x.bpm,
             musicalKey: tags.musicalKey || x.musicalKey,
+            year: tags.year ?? x.year,
             audioSha256: sha ?? x.audioSha256,
             tagsRead: true,
           };
@@ -210,6 +216,10 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
               const b2 = takeShared("album", match.album, "online", true);
               if (a2 || b2) applyShared({ artist: a2, album: b2 });
             }
+            // Lyrics ride the same verified match.
+            if (result.lyrics) {
+              setItems((prev) => prev.map((x) => (x.id === it.id && !x.syncedLyrics ? { ...x, syncedLyrics: result.lyrics! } : x)));
+            }
           } catch {
             // Provider unavailable — the row simply asks the uploader.
           }
@@ -238,6 +248,82 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
 
   const removeItem = (id: string) => setItems((prev) => prev.filter((x) => x.id !== id));
   const updateItem = (id: string, patch: Partial<BulkItem>) => setItems((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+
+  /** Album pass: one click for the whole batch —
+   *  · unify slightly-off album/artist spellings to the dominant variant of
+   *    each name-group ("abbey road" / "Abbey Road (Remastered)" → "Abbey Road"),
+   *  · let the dominant tag year answer the shared year field,
+   *  · spread the first file's cover over rows that have none,
+   *  · number tracks from their filename leading digits (else list order)
+   *    where the tags were silent.
+   * Only pending rows are touched — finished rows stay as they shipped. */
+  const runAlbumPass = useCallback(() => {
+    const eligible = items.filter((it) => it.status !== "done" && it.status !== "uncertain");
+    if (eligible.length < 2) return;
+    let albumFixed = 0, artistFixed = 0, coversFilled = 0, numbered = 0;
+    // Dominant exact spelling per name-group (case/punctuation-insensitive key).
+    const winnersFor = (get: (it: BulkItem) => string): Map<string, string> => {
+      const groups = new Map<string, Map<string, number>>();
+      for (const it of eligible) {
+        const v = get(it).trim();
+        if (!v) continue;
+        const key = lyricMatchKey(v);
+        const exact = groups.get(key) ?? new Map<string, number>();
+        exact.set(v, (exact.get(v) ?? 0) + 1);
+        groups.set(key, exact);
+      }
+      const winners = new Map<string, string>();
+      for (const [key, exact] of groups) {
+        let best = "", n = 0;
+        for (const [v, c] of exact) if (c > n) { best = v; n = c; }
+        winners.set(key, best);
+      }
+      return winners;
+    };
+    const albumWin = winnersFor((it) => it.album ?? "");
+    const artistWin = winnersFor((it) => it.artist);
+    // Dominant tag year → shared field (only when the uploader hasn't typed one).
+    const yearTally = new Map<string, number>();
+    for (const it of eligible) {
+      const y = (it.year ?? "").trim();
+      if (/^\d{4}$/.test(y)) yearTally.set(y, (yearTally.get(y) ?? 0) + 1);
+    }
+    let bestYear = "", yearN = 0;
+    for (const [y, c] of yearTally) if (c > yearN) { bestYear = y; yearN = c; }
+    if (bestYear && !sharedTouched.current.has("year")) {
+      sharedDetected.current.set("year", "file");
+      setShared((s) => ({ ...s, year: bestYear }));
+      setSharedDetectedView(new Map(sharedDetected.current));
+    }
+    const donor = eligible.find((it) => it.coverFile)?.coverFile ?? null;
+    const withChanges = items.map((it) => {
+      if (it.status === "done" || it.status === "uncertain") return it;
+      const next = { ...it };
+      const a = (next.album ?? "").trim();
+      const winA = a ? albumWin.get(lyricMatchKey(a)) : undefined;
+      if (winA && winA !== a) { next.album = winA; albumFixed += 1; }
+      const ar = next.artist.trim();
+      const winR = ar ? artistWin.get(lyricMatchKey(ar)) : undefined;
+      if (winR && winR !== ar) { next.artist = winR; artistFixed += 1; }
+      if (!next.coverFile && donor) { next.coverFile = donor; coversFilled += 1; }
+      if (next.trackNumber == null) {
+        const m = /^\s*(\d{1,3})[\s._-]+/.exec(next.file.name);
+        const fromName = m ? Number(m[1]) : NaN;
+        next.trackNumber = Number.isInteger(fromName) && fromName >= 1 && fromName <= 9999 ? fromName : numbered + 1;
+        numbered += 1;
+      }
+      return next;
+    });
+    setItems(withChanges);
+    const parts = [
+      albumFixed ? `${albumFixed} album name(s) unified` : "",
+      artistFixed ? `${artistFixed} artist name(s) unified` : "",
+      coversFilled ? `${coversFilled} cover(s) filled` : "",
+      numbered ? `${numbered} track(s) numbered` : "",
+      bestYear ? `year set to ${bestYear}` : "",
+    ].filter(Boolean);
+    toast(parts.length ? `Album pass: ${parts.join(" · ")}` : "Album pass: nothing to fix");
+  }, [items]);
   // The uploader only has to answer for gaps: a track without an artist takes
   // the shared one, a track without an album takes the shared one, and a track
   // without embedded art needs the shared cover. If the files' tags answer
@@ -317,6 +403,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
           ...(it.trackNumber ? { trackNumber: it.trackNumber } : {}),
           ...(it.bpm ? { bpm: it.bpm } : {}),
           ...(it.musicalKey ? { musicalKey: it.musicalKey } : {}),
+          ...(it.syncedLyrics ? { syncedLyrics: it.syncedLyrics } : {}),
         };
       });
 
@@ -410,6 +497,15 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
         <div><label className={label}><PersianText text={"Genre (optional)"} /> {sharedBadge("genre")}</label><input className={field} value={shared.genre} onChange={(e) => setSharedField("genre", e.target.value)} placeholder="pop…" maxLength={60} /></div>
         <div><label className={label}><PersianText text={"Year (optional)"} /> {sharedBadge("year")}</label><input className={field} value={shared.year} onChange={(e) => setSharedField("year", e.target.value)} placeholder="2024" maxLength={4} inputMode="numeric" /></div>
       </div>
+      {items.length >= 2 ? (
+        <button
+          type="button"
+          onClick={runAlbumPass}
+          className="w-full rounded-full bg-inset px-3 py-2 text-[11px] font-semibold text-mist transition-colors hover:bg-hover hover:text-ink"
+        >
+          <PersianText text="Album pass — unify names, fill covers, number tracks" />
+        </button>
+      ) : null}
       <div className="flex gap-2.5">
         <button type="button" onClick={() => coverInput.current?.click()} className={`flex flex-1 min-h-20 flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-3 text-center ${cover ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
           {cover ? (

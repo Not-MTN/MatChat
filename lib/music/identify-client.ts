@@ -30,6 +30,8 @@ export type IdentifyArtwork = {
 export type IdentifyResult = {
   match: TrackIdentity | null;
   artwork?: IdentifyArtwork | null;
+  /** Synced (LRC) lyrics of the verified match, when the provider has any. */
+  lyrics?: string | null;
 };
 
 export class IdentifyServiceError extends Error {
@@ -64,6 +66,6 @@ export async function identifyTrack(
     throw new IdentifyServiceError(message);
   }
   if (!res.ok) throw new IdentifyServiceError();
-  const body = (await res.json()) as { match: TrackIdentity | null; artwork?: IdentifyArtwork | null };
-  return { match: body.match ?? null, artwork: body.artwork ?? null };
+  const body = (await res.json()) as { match: TrackIdentity | null; artwork?: IdentifyArtwork | null; lyrics?: string | null };
+  return { match: body.match ?? null, artwork: body.artwork ?? null, lyrics: body.lyrics ?? null };
 }

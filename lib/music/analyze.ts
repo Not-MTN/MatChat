@@ -204,6 +204,33 @@ function detectBpm(flux: number[], frameRate: number): number {
 }
 
 /**
+ * Amplitude peaks for the playback scrubber: max-absolute amplitude per
+ * bucket, normalized 0..1. Pure and cheap — identical in browser and Node.
+ * Pass the FULL decoded channel (not the analysis window) so the peaks span
+ * the whole song.
+ */
+export function computeWaveformPeaks(samples: Float32Array, buckets = 120): number[] {
+  if (samples.length === 0) return [];
+  const n = Math.min(Math.max(1, Math.floor(buckets)), 256);
+  const peaks: number[] = [];
+  const size = samples.length / n;
+  let max = 0;
+  for (let i = 0; i < n; i++) {
+    const start = Math.floor(i * size);
+    const end = Math.min(samples.length, Math.max(start + 1, Math.floor((i + 1) * size)));
+    let peak = 0;
+    for (let j = start; j < end; j++) {
+      const v = Math.abs(samples[j]);
+      if (v > peak) peak = v;
+    }
+    peaks.push(peak);
+    if (peak > max) max = peak;
+  }
+  if (max > 0) return peaks.map((p) => Math.round((p / max) * 1000) / 1000);
+  return peaks.map(() => 0);
+}
+
+/**
  * Analyze decoded mono PCM. Returns zero/empty values (never throws) when the
  * audio carries no analyzable content.
  */

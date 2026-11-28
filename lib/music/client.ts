@@ -334,6 +334,9 @@ export function useUpdateSongMetadata() {
     mutationFn: ({ id, ...body }: {
       id: string; title: string; artist: string; album: string; genre: string | null; year: number | null;
       trackNumber?: number | null;
+      /** Enrichment (analysis backfill, lyrics) — derived metadata. */
+      bpm?: number | null; musicalKey?: string | null; syncedLyrics?: string | null;
+      waveformPeaks?: number[] | null; audioSha256?: string | null;
       /** Verified cover replacement (upload pipeline first, PATCH re-checks it). */
       artworkUrl?: string; artworkKey?: string;
     }) =>

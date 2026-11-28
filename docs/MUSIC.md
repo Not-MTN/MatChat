@@ -129,13 +129,28 @@ setting.
   the audio's SHA-256 and `lib/music/catalog.ts#findDuplicateSong` rejects
   identical bytes or the same song under the same name (same album or
   durations within 5s) with "Already in catalog: …" — per item in bulk.
-  **Bulk add** runs the same pipeline
-  per track: each file's embedded cover is used when there is no shared cover,
-  and the shared artist/album fields only need typing when no file knows them.
-  The **Catalog** list has a **Scan & fix** tool: a client-side junk scan over
-  the loaded rows (same name-quality rules) flags file residue, and each row's
-  **Fix** re-runs the lookup to pre-fill the edit form with the real name (and
-  offers the online cover as a one-click, verified replacement). Albums play
+  **Synced lyrics come with the match**: the same verified LRCLIB row donates
+  its LRC text (`syncedLyrics`) when the song is created, so the karaoke lyric
+  view (`Lyrics.tsx`) works from the first play — never lyrics of a different
+  take, and "no lyrics online" is simply left empty. **Bulk add** runs the same
+  pipeline per track: each file's embedded cover is used when there is no
+  shared cover, and the shared artist/album fields only need typing when no
+  file knows them. Its **Album pass** button unifies slightly-off album/artist
+  spellings to the dominant variant of each name-group, lets the dominant tag
+  year answer the shared year, spreads the first cover over rows that have
+  none, and numbers tracks from filename leading digits where the tags were
+  silent. The **Catalog** list has a **Scan & fix** tool: a client-side junk
+  scan over the loaded rows (same name-quality rules) flags file residue, and
+  each row's **Fix** re-runs the lookup to pre-fill the edit form with the
+  real name (plus verified lyrics, and the online cover as a one-click,
+  verified replacement). The same scan flags **duplicate rows** — identical
+  audio hashes, or the findDuplicateSong name rule — in a panel with
+  one-click removal, and a **Missing analysis** panel offers per-row
+  **Analyze**: the stored audio is fetched and decoded client-side and real
+  BPM/key/waveform peaks/SHA-256 (plus tag track number and online lyrics)
+  fill only the gaps, never overwriting curated values; a hash that collides
+  with another row is refused with the same "already in the catalog" honesty.
+  Albums play
   in **track-number order** (`AlbumSheet`). `npm run verify:audio-tags` parses
   synthetic tagged files byte-by-byte to prove every container above is read
   correctly; `npm run verify:track-lookup` pins the junk detector, the
@@ -183,9 +198,10 @@ storage, but support and approval vary. Browser storage can be evicted and
 is not a guarantee of offline cold launch. When playback encounters an evicted
 file, its stale download entry is removed and playback can fall back to the
 network; entries are not proactively checked until playback. Curators can edit song title, artist,
-album, genre, year and track number, and may replace the cover with another
+album, genre, year and track number, may replace the cover with another
 upload from the pipeline (re-verified server-side before it references
-anything) — verified audio is never editable. Bulk uploads
+anything), and may enrich rows with analysis values, the content hash and
+synced lyrics — verified audio is never editable. Bulk uploads
 reuse successfully uploaded files after known item failures; when a batch result
 is unknown, check the catalog before adding those items again to avoid duplicates.
 

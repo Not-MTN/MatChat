@@ -21,6 +21,7 @@ import {
 import { toast } from "sonner";
 import { coverTagToFile, readAudioTags, type TagTextField } from "@/lib/music/audio-tags";
 import { isUsableName, looksLikeJunkName } from "@/lib/music/name-quality";
+import { lyricMatchKey } from "@/lib/music/lyrics";
 import { identifyTrack, type IdentifyArtwork } from "@/lib/music/identify-client";
 import { analyzeAudioFile, sha256Hex } from "@/lib/music/analyze-client";
 import { Artwork } from "./MiniPlayerBar";
@@ -155,11 +156,13 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   const [onlineProvided, setOnlineProvided] = useState<Set<TagTextField>>(new Set());
   const [analyzedProvided, setAnalyzedProvided] = useState<Set<"bpm" | "musicalKey">>(new Set());
   const [lookupState, setLookupState] = useState<"idle" | "searching" | "done" | "unavailable">("idle");
-  const [lookupKind, setLookupKind] = useState<"names" | "art">("names");
+  const [lookupKind, setLookupKind] = useState<"names" | "art" | "lyrics">("names");
   const [detectionDone, setDetectionDone] = useState(false);
   const [coverFromTag, setCoverFromTag] = useState(false);
   const [coverFromOnline, setCoverFromOnline] = useState(false);
   const [audioSha, setAudioSha] = useState<string | null>(null);
+  const [syncedLyrics, setSyncedLyrics] = useState<string | null>(null);
+  const [wavePeaks, setWavePeaks] = useState<number[] | null>(null);
   const artSource = useRef<"none" | "picked" | "auto">("none");
   // Fields the uploader typed into — tag auto-fill never overwrites these.
   // (A ref, because async detection must see the latest truth; the render-time
@@ -297,9 +300,12 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
     if (tags.cover && artSource.current !== "picked") void pickArt(coverTagToFile(tags.cover), "tag");
 
     // BPM/key analysis fills only what no tag answered ("analyzed" badge) —
-    // tag values stay untouched and bulk uploads keep tag values only.
-    const analysis = await analyzeAudioFile(file).catch(() => null);
+    // tag values stay untouched and bulk uploads keep tag values only. The
+    // same decode yields real waveform peaks for the scrubber.
+    const introspect = await analyzeAudioFile(file).catch(() => null);
     if (seq !== audioSeq.current) return;
+    const analysis = introspect?.analysis ?? null;
+    setWavePeaks(introspect && introspect.peaks.some((p) => p > 0) ? introspect.peaks : null);
     const analyzed = new Set<"bpm" | "musicalKey">();
     const analyzePlan: Partial<Record<"bpm" | "musicalKey", string>> = {};
     if (analysis && analysis.bpm > 0 && !touched.current.has("bpm") && !tagBpm && !meta.bpm.trim()) {
@@ -328,11 +334,12 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       artist: isUsableName(settledArtist) ? settledArtist.trim() : undefined,
       album: isUsableName(settledAlbum) ? settledAlbum.trim() : undefined,
     };
-    // A file with names but no embedded cover still deserves art — the same
-    // lookup call fetches both when needed.
+    // A file with names but no embedded cover still deserves art — and every
+    // upload earns one lyrics attempt on the same verified match. One call
+    // answers all three.
     const wantArt = !tags.cover && artSource.current === "none";
-    if ((needsLookup || wantArt) && (anchors.title || anchors.artist || anchors.album)) {
-      setLookupKind(needsLookup ? "names" : "art");
+    if (anchors.title || anchors.artist || anchors.album) {
+      setLookupKind(needsLookup ? "names" : wantArt ? "art" : "lyrics");
       setLookupState("searching");
       try {
         const result = await identifyTrack({ ...anchors, durationMs: durationMs ?? undefined }, { wantArt });
@@ -360,6 +367,8 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
         if (result.artwork && artSource.current === "none") {
           void artworkToCover(result.artwork);
         }
+        // Synced lyrics of that same verified match — never another take's.
+        if (result.lyrics) setSyncedLyrics(result.lyrics);
         setLookupState("done");
       } catch {
         if (seq !== audioSeq.current) return;
@@ -419,6 +428,8 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
         ...(durationMs ? { durationMs } : {}),
         ...(meta.trackNumber.trim() && /^\d+$/.test(meta.trackNumber.trim()) && Number(meta.trackNumber) >= 1 ? { trackNumber: Number(meta.trackNumber.trim()) } : {}),
         ...(audioSha ? { audioSha256: audioSha } : {}),
+        ...(syncedLyrics ? { syncedLyrics } : {}),
+        ...(wavePeaks ? { waveformPeaks: wavePeaks } : {}),
         ...(meta.bpm.trim() && Number(meta.bpm) >= 40 ? { bpm: Math.round(Number(meta.bpm)) } : {}),
         ...(meta.musicalKey.trim() ? { musicalKey: meta.musicalKey.trim() } : {}),
         ...(meta.mood.trim() ? { mood: meta.mood.trim() } : {}),
@@ -428,7 +439,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       toast.success(`“${meta.title.trim()}” added`);
       saveLastMeta({ artist: meta.artist.trim(), album: meta.album.trim(), genre: meta.genre.trim(), year: meta.year.trim() });
       setMeta((m) => ({ ...m, title: "" }));
-      setAudio(null); setLocalAudioFile(null); setDurationMs(null); audioSeq.current++; setAudioProg(null); setAudioSha(null);
+      setAudio(null); setLocalAudioFile(null); setDurationMs(null); audioSeq.current++; setAudioProg(null); setAudioSha(null); setSyncedLyrics(null); setWavePeaks(null);
       onAdded();
     } catch (err) {
       toast.error((err as Error)?.message || "Couldn't add the song");
@@ -436,7 +447,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   };
 
   const clearAudio = () => {
-    audioSeq.current++; setAudio(null); setLocalAudioFile(null); setAudioProg(null); setDurationMs(null); setAudioSha(null);
+    audioSeq.current++; setAudio(null); setLocalAudioFile(null); setAudioProg(null); setDurationMs(null); setAudioSha(null); setSyncedLyrics(null); setWavePeaks(null);
     // Values detected or typed stay — only the file is gone.
     setDetectionDone(false); setTagProvided(new Set()); setOnlineProvided(new Set()); setAnalyzedProvided(new Set()); setLookupState("idle");
   };
@@ -507,7 +518,9 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       {detectionDone ? (
         lookupState === "searching" ? (
           <p className="text-center text-[11px] leading-snug text-mist">
-            {lookupKind === "art" ? <PersianText text="Looking up the cover art online…" /> : <PersianText text="Looking up the real name online…" />}
+            {lookupKind === "art" ? <PersianText text="Looking up the cover art online…" />
+              : lookupKind === "lyrics" ? <PersianText text="Looking up lyrics online…" />
+              : <PersianText text="Looking up the real name online…" />}
           </p>
         ) : missing.length === 0 ? (
           <p className="text-center text-[11px] leading-snug text-accent"><PersianText text="Everything was found in the audio file — just press Add. You can still edit anything that looks wrong." /></p>
@@ -547,6 +560,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
       </div>
       <div><label className={label}>Canvas Motion Loop Video URL <span className="font-normal text-fog">(optional MP4/WebM)</span></label><input className={field} value={meta.canvasVideoUrl} onChange={(e) => setField("canvasVideoUrl", e.target.value)} placeholder="https://…/canvas.mp4" /></div>
       {durationMs ? <p className="text-[11px] text-fog"><PersianText text={"Length:"} /> {formatDuration(durationMs)} {audio ? "· ready to add" : ""}</p> : null}
+      {syncedLyrics ? <p className="text-[11px] text-accent"><PersianText text="Lyrics found online ✓" /></p> : null}
       <button type="button" onClick={() => void submit()} disabled={!canSubmit} className="min-h-11 w-full rounded-full bg-gradient-to-r from-accent to-accent-strong text-[13px] font-bold text-white shadow-md transition-colors hover:scale-[1.01] hover:shadow-lg active:scale-[0.99] disabled:opacity-50 sm:min-h-0 sm:py-2.5">{busy ? localizedUi("Adding…") : localizedUi("Add to catalog")}</button>
       <p className="text-center text-[11px] leading-snug text-fog"><PersianText text="Details come from the file's own tags · uploads parallel · cover auto-compresses" /></p>
     </div>
@@ -567,18 +581,23 @@ function ManageSongs() {
     onlineArt?: IdentifyArtwork | null;
     artworkUrl?: string;
     artworkKey?: string;
+    /** Verified-match lyrics found by Fix — saved when the row had none. */
+    syncedLyrics?: string | null;
   } | null>(null);
   const updateSong = useUpdateSongMetadata();
   const [query, setQuery] = useState("");
   const [flagged, setFlagged] = useState<Set<string>>(new Set());
+  const [dupGroups, setDupGroups] = useState<{ rows: CatalogSong[]; reason: string }[]>([]);
   const [scanRan, setScanRan] = useState(false);
   const [fixingId, setFixingId] = useState<string | null>(null);
+  const [analyzingId, setAnalyzingId] = useState<string | null>(null);
   // Stable reference while the browse query loads, so the filter below does
   // not recompute on every render.
   const items: CatalogSong[] = React.useMemo(() => browse.data?.items ?? [], [browse.data]);
 
-  /** Catalog clean-up scan: client-side junk-name detection over the loaded
-   * rows (same name-quality rules the upload form applies). */
+  /** Catalog clean-up scan: junk-name detection AND duplicate detection over
+   * the loaded rows — same name-quality and same-song rules the data layer
+   * enforces at create, applied client-side so nothing is fetched twice. */
   const runScan = React.useCallback(() => {
     const bad = new Set<string>();
     for (const s of items) {
@@ -589,10 +608,95 @@ function ManageSongs() {
       if (junkish(s.title) || junkish(s.artist) || junkish(s.album)) bad.add(s.id);
     }
     setFlagged(bad);
+    // Duplicates: identical audio hashes are certain twins (when a backfill
+    // hash exists); otherwise the findDuplicateSong rule — same title & artist
+    // (case/punctuation-insensitive) when the album agrees or the durations
+    // sit within 5s.
+    const groups: { rows: CatalogSong[]; reason: string }[] = [];
+    const used = new Set<string>();
+    const byHash = new Map<string, CatalogSong[]>();
+    for (const s of items) {
+      if (!s.audioSha256) continue;
+      const list = byHash.get(s.audioSha256) ?? [];
+      list.push(s);
+      byHash.set(s.audioSha256, list);
+    }
+    for (const rows of byHash.values()) {
+      if (rows.length > 1) {
+        rows.forEach((r) => used.add(r.id));
+        groups.push({ rows, reason: "identical audio files (same hash)" });
+      }
+    }
+    const sameSong = (a: CatalogSong, b: CatalogSong): boolean => {
+      if (lyricMatchKey(a.title) !== lyricMatchKey(b.title) || lyricMatchKey(a.artist) !== lyricMatchKey(b.artist)) return false;
+      return (
+        lyricMatchKey(a.album) === lyricMatchKey(b.album) ||
+        (a.durationMs != null && b.durationMs != null && Math.abs(a.durationMs - b.durationMs) <= 5000)
+      );
+    };
+    for (const a of items) {
+      if (used.has(a.id)) continue;
+      const twins = items.filter((b) => b.id !== a.id && !used.has(b.id) && sameSong(a, b));
+      if (twins.length) {
+        const rows = [a, ...twins];
+        rows.forEach((r) => used.add(r.id));
+        groups.push({ rows, reason: "same title & artist (album or length agrees)" });
+      }
+    }
+    setDupGroups(groups);
     setScanRan(true);
-    if (bad.size === 0) toast.success("No junk names found in the catalog");
-    else toast(`${bad.size} song${bad.size === 1 ? "" : "s"} look like file junk — use Fix to find the real names`);
+    if (bad.size === 0 && groups.length === 0) toast.success("No junk names or duplicates found in the catalog");
+    else toast(`${bad.size} junk name(s) · ${groups.length} duplicate group(s) — see the panels above the list`);
   }, [items]);
+
+  /** Re-analyze one row from its stored audio: real BPM/key/waveform peaks and
+   * the true content hash fill whatever is missing, track number comes from
+   * the file's own tags, and a lyrics attempt rides along — every value fills
+   * only gaps, never overwrites what the catalog already holds. */
+  const reanalyze = async (s: CatalogSong) => {
+    setAnalyzingId(s.id);
+    try {
+      const res = await fetch(s.audioUrl, { cache: "no-store" });
+      if (!res.ok) throw new Error("Could not download the audio for analysis");
+      const buf = await res.arrayBuffer();
+      const file = new File([buf], "audio", { type: "audio/mpeg" });
+      const [sha, introspect, tags] = await Promise.all([
+        sha256Hex(file),
+        analyzeAudioFile(file),
+        s.trackNumber == null ? readAudioTags(file).catch(() => null) : null,
+      ]);
+      let lyrics: string | null = null;
+      if (!s.syncedLyrics) {
+        try {
+          const result = await identifyTrack({
+            title: s.title, artist: s.artist, album: s.album,
+            durationMs: s.durationMs ?? undefined,
+          });
+          lyrics = result.lyrics ?? null;
+        } catch {
+          /* provider down — the analysis values still land */
+        }
+      }
+      const analysis = introspect?.analysis ?? null;
+      await updateSong.mutateAsync({
+        id: s.id, title: s.title, artist: s.artist, album: s.album,
+        genre: s.genre ?? null, year: s.year ?? null,
+        trackNumber: s.trackNumber ?? (tags?.track != null && tags.track > 0 ? tags.track : null),
+        bpm: s.bpm ?? (analysis && analysis.bpm > 0 ? analysis.bpm : null),
+        musicalKey: s.musicalKey ?? (analysis?.musicalKey || null),
+        waveformPeaks: s.waveformPeaks?.length ? s.waveformPeaks : (introspect && introspect.peaks.some((p) => p > 0) ? introspect.peaks : null),
+        audioSha256: s.audioSha256 ?? sha,
+        syncedLyrics: s.syncedLyrics ?? lyrics,
+      });
+      toast.success(`“${s.title}” filled in`);
+    } catch (err) {
+      toast.error((err as Error).message || "Analysis failed");
+    } finally {
+      setAnalyzingId(null);
+    }
+  };
+
+  const needsAnalysis = (s: CatalogSong) => !s.bpm || !s.musicalKey || !s.waveformPeaks?.length || !s.audioSha256;
 
   /** Fix one row: look up the real name (and cover) online and pre-fill the
    * edit form with what comes back — never a guess, so "nothing found" just
@@ -615,6 +719,7 @@ function ManageSongs() {
         genre: s.genre ?? "", year: s.year?.toString() ?? "",
         trackNumber: s.trackNumber != null ? String(s.trackNumber) : "",
         onlineArt: result.artwork ?? null,
+        syncedLyrics: s.syncedLyrics ?? (result.lyrics ?? null),
       });
     } catch {
       toast.error("Couldn't check online — edit by hand");
@@ -622,6 +727,7 @@ function ManageSongs() {
         id: s.id, title: s.title, artist: s.artist, album: s.album,
         genre: s.genre ?? "", year: s.year?.toString() ?? "",
         trackNumber: s.trackNumber != null ? String(s.trackNumber) : "",
+        syncedLyrics: s.syncedLyrics ?? null,
       });
     } finally {
       setFixingId(null);
@@ -692,6 +798,55 @@ function ManageSongs() {
       {filtered.length !== items.length && (
         <p className="px-1 text-[11px] text-fog">{filtered.length} of {items.length} matched “{query}”</p>
       )}
+      {scanRan && dupGroups.length > 0 ? (
+        <div className="rounded-2xl border border-danger/30 bg-danger/5 p-3" data-scan-duplicates="">
+          <p className="text-[12px] font-semibold text-danger"><PersianText text="Possible duplicates" /></p>
+          {dupGroups.map((g, gi) => (
+            <div key={gi} className="mt-2 space-y-1">
+              <p className="text-[10px] text-mist">{g.rows.length} × {g.reason}</p>
+              {g.rows.map((r) => (
+                <div key={r.id} className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-ink">{r.title} — {r.artist} · {r.album}</span>
+                  {confirmId === `dup:${r.id}` ? (
+                    <span className="flex gap-1.5">
+                      <button type="button" onClick={() => {
+                        deleteSong.mutate(r.id, {
+                          onSuccess: () => {
+                            toast("Removed from catalog");
+                            setDupGroups((gs) => gs
+                              .map((x) => ({ ...x, rows: x.rows.filter((y) => y.id !== r.id) }))
+                              .filter((x) => x.rows.length > 1));
+                          },
+                          onError: (err) => toast.error((err as Error).message),
+                        });
+                        setConfirmId(null);
+                      }} className="rounded-full bg-danger/15 px-2.5 py-1 text-[11px] font-bold text-danger"><PersianText text="Delete" /></button>
+                      <button type="button" onClick={() => setConfirmId(null)} className="rounded-full px-2 py-1 text-[11px] font-semibold text-mist"><PersianText text="Keep" /></button>
+                    </span>
+                  ) : (
+                    <button type="button" onClick={() => setConfirmId(`dup:${r.id}`)} className="rounded-full px-2.5 py-1 text-[11px] font-semibold text-danger"><PersianText text="Remove" /></button>
+                  )}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {scanRan && items.filter(needsAnalysis).length > 0 ? (
+        <div className="rounded-2xl border border-accent/30 bg-accent/5 p-3" data-scan-analysis="">
+          <p className="text-[12px] font-semibold text-accent"><PersianText text="Missing analysis details" /></p>
+          <p className="text-[10px] text-mist"><PersianText text="Analyze decodes the stored audio — real BPM, key, waveform and hash fill the gaps (lyrics too, when online)." /></p>
+          {items.filter(needsAnalysis).map((r) => (
+            <div key={r.id} className="mt-1.5 flex items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-[11px] text-ink">{r.title} — {r.artist}</span>
+              <span className="shrink-0 text-[10px] text-fog">{[!r.bpm && "BPM", !r.musicalKey && "key", !r.waveformPeaks?.length && "waveform", !r.audioSha256 && "hash"].filter(Boolean).join(" · ")}</span>
+              <button type="button" disabled={analyzingId === r.id} onClick={() => void reanalyze(r)} className="shrink-0 rounded-full bg-accent/10 px-2.5 py-1 text-[11px] font-semibold text-accent">
+                {analyzingId === r.id ? <PersianText text="Analyzing…" /> : <PersianText text="Analyze" />}
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
       {browse.isError ? <p role="alert" className="py-6 text-center text-mist">Could not load the catalog. <button type="button" className="text-accent" onClick={() => void browse.refetch()}>Retry</button></p> : browse.isLoading ? <p className="py-8 text-center text-[13px] text-mist"><PersianText text={"Loading catalog…"} /></p> : filtered.length === 0 ? <p className="py-8 text-center text-[13px] text-mist">{items.length === 0 ? localizedUi("The catalog is empty — add the first song.") : `No songs match “${query}”.`}</p> : (
         <ul className="overflow-hidden rounded-2xl border border-line/60 bg-panel/80">
           {filtered.map((s, i) => (
@@ -729,6 +884,7 @@ function ManageSongs() {
                     id: editing.id, title: editing.title.trim(), artist: editing.artist.trim(), album: editing.album.trim(),
                     genre: editing.genre.trim() || null, year: year ? Number(year) : null,
                     trackNumber: trackNumber ? Number(trackNumber) : null,
+                    ...(editing.syncedLyrics ? { syncedLyrics: editing.syncedLyrics } : {}),
                     ...(editing.artworkUrl && editing.artworkKey ? { artworkUrl: editing.artworkUrl, artworkKey: editing.artworkKey } : {}),
                   },
                     { onSuccess: () => { toast.success("Song updated"); setEditing(null); }, onError: (err) => toast.error((err as Error).message) });

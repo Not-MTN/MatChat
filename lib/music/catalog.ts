@@ -65,6 +65,20 @@ function clean(value: string, max: number): string {
   return value.replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, max);
 }
 
+/** LRC text sanity: bounded, control-free; null/empty means "none". */
+function validateLyrics(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const v = clean(value, 24_000);
+  return v || null;
+}
+
+/** Scrubber peaks sanity: ≤256 finite 0..1 amplitudes; anything else is none. */
+function validatePeaks(value: number[] | null | undefined): number[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 256) return null;
+  const peaks = value.map((p) => (Number.isFinite(p) ? Math.min(1, Math.max(0, p)) : 0));
+  return peaks.some((p) => p > 0) ? peaks : null;
+}
+
 export function rowToSong(r: SongRow): CatalogSong {
   return {
     id: r.id,
@@ -154,6 +168,10 @@ export type CreateSongInput = {
   mood?: string;
   canvasUrl?: string;
   chorusStartMs?: number;
+  /** LRC text from the duration-verified online match (never a guess). */
+  syncedLyrics?: string;
+  /** Real amplitude peaks for the scrubber (computed from the decoded audio). */
+  waveformPeaks?: number[];
 };
 
 /**
@@ -234,6 +252,8 @@ export async function createSong(
   }
   const audioSha256 = input.audioSha256 ? input.audioSha256.toLowerCase() : null;
   if (audioSha256 && !/^[0-9a-f]{64}$/.test(audioSha256)) throw new Error("Bad audio hash");
+  const syncedLyrics = validateLyrics(input.syncedLyrics);
+  const waveformPeaks = validatePeaks(input.waveformPeaks);
   const duplicate = await findDuplicateSong(db, { title, artist, album, durationMs: input.durationMs ?? null, audioSha256 });
   if (duplicate) throw new Error(`Already in catalog: “${duplicate.title}” by ${duplicate.artist}`);
 
@@ -257,11 +277,13 @@ export async function createSong(
         durationMs: input.durationMs ?? null,
         bpm: input.bpm != null && input.bpm >= 40 && input.bpm <= 240 ? Math.round(input.bpm) : null,
         musicalKey: input.musicalKey ? clean(input.musicalKey, 16) : null,
-        mood: input.mood ? clean(input.mood, 40) : null,
-        canvasUrl: input.canvasUrl ? clean(input.canvasUrl, 2000) : null,
-        chorusStartMs: input.chorusStartMs != null && input.chorusStartMs >= 0 ? Math.round(input.chorusStartMs) : null,
-        uploadedBy: adminId,
-      })
+      mood: input.mood ? clean(input.mood, 40) : null,
+      canvasUrl: input.canvasUrl ? clean(input.canvasUrl, 2000) : null,
+      chorusStartMs: input.chorusStartMs != null && input.chorusStartMs >= 0 ? Math.round(input.chorusStartMs) : null,
+      syncedLyrics,
+      waveformPeaks,
+      uploadedBy: adminId,
+    })
       .returning();
   } catch (err) {
     // The unique hash index catches the race the pre-check cannot (two
@@ -410,6 +432,12 @@ export async function updateSongMetadata(
     genre: string | null;
     year: number | null;
     trackNumber?: number | null;
+    /** Enrichment fields (analysis backfill, lyrics) — all derived metadata. */
+    bpm?: number | null;
+    musicalKey?: string | null;
+    syncedLyrics?: string | null;
+    waveformPeaks?: number[] | null;
+    audioSha256?: string | null;
     artworkUrl?: string;
     artworkKey?: string | null;
   },
@@ -421,9 +449,27 @@ export async function updateSongMetadata(
   if (input.trackNumber != null && !(Number.isInteger(input.trackNumber) && input.trackNumber >= 1 && input.trackNumber <= 9999)) {
     throw new Error("Bad track number");
   }
+  if (input.bpm != null && !(Number.isInteger(input.bpm) && input.bpm >= 40 && input.bpm <= 240)) throw new Error("Bad BPM");
   const genre = input.genre ? clean(input.genre, 60) || null : null;
   const set: Partial<SongRow> & { updatedAt: Date } = { title, artist, album, genre, year: input.year, updatedAt: new Date() };
   if (input.trackNumber !== undefined) set.trackNumber = input.trackNumber ?? null;
+  if (input.bpm !== undefined) set.bpm = input.bpm ?? null;
+  if (input.musicalKey !== undefined) set.musicalKey = input.musicalKey ? clean(input.musicalKey, 16) || null : null;
+  if (input.syncedLyrics !== undefined) set.syncedLyrics = validateLyrics(input.syncedLyrics);
+  if (input.waveformPeaks !== undefined) set.waveformPeaks = validatePeaks(input.waveformPeaks);
+  if (input.audioSha256 !== undefined && input.audioSha256 !== null) {
+    const sha = input.audioSha256.toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error("Bad audio hash");
+    // Hash backfill is also a duplicate detector — refuse to label a row with
+    // bytes that another row already owns, and say which song it is.
+    const duplicate = await findDuplicateSong(
+      db,
+      { title, artist, album, durationMs: null, audioSha256: sha },
+      id,
+    );
+    if (duplicate) throw new Error(`Same audio as “${duplicate.title}” by ${duplicate.artist} — already in the catalog`);
+    set.audioSha256 = sha;
+  }
   if (input.artworkUrl) {
     const artworkUrl = clean(input.artworkUrl, 2000);
     if (!artworkUrl) throw new Error("Cover art is required");

@@ -49,6 +49,8 @@ const createSchema = z.object({
   mood: z.string().trim().max(40).optional(),
   canvasUrl: z.string().trim().max(2000).optional(),
   chorusStartMs: z.coerce.number().int().min(0).max(86_400_000).optional(),
+  syncedLyrics: z.string().max(24_000).optional(),
+  waveformPeaks: z.array(z.number().min(0).max(1)).min(1).max(256).optional(),
 });
 
 export async function GET(req: NextRequest) {

@@ -25,6 +25,8 @@ const recordSchema = z.object({
   artistName: z.string().max(500),
   albumName: z.string().max(500).nullable().optional(),
   duration: z.number().finite().min(0).max(86400).optional(),
+  /** LRC-format lyrics — captured ONLY when this row wins the confidence gate. */
+  syncedLyrics: z.string().max(200_000).nullable().optional(),
 });
 type Candidate = z.infer<typeof recordSchema>;
 
@@ -36,7 +38,13 @@ export type TrackInfoQuery = {
   durationMs?: number;
 };
 
-export type TrackInfo = { title: string; artist: string; album: string };
+export type TrackInfo = {
+  title: string;
+  artist: string;
+  album: string;
+  /** Synced lyrics of the verified match, when the provider has any. */
+  syncedLyrics?: string | null;
+};
 
 /** Seconds of drift tolerated between the file's duration and a candidate. */
 const DURATION_TOLERANCE_SEC = 3;
@@ -142,6 +150,9 @@ export async function searchTrackInfo(query: TrackInfoQuery, fetcher: typeof fet
     title: best.trackName.trim(),
     artist: best.artistName.trim(),
     album: (best.albumName ?? "").trim(),
+    // Lyrics ride the same verified row — never lyrics of a different take.
+    // Absent when the provider has none.
+    ...(best.syncedLyrics?.trim() ? { syncedLyrics: best.syncedLyrics.trim() } : {}),
   };
 }
 

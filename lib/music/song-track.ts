@@ -117,6 +117,8 @@ export type CatalogSong = {
   audioUrl: string;
   durationMs: number | null;
   trackNumber?: number | null;
+  /** Content fingerprint of the audio bytes (duplicate detection). */
+  audioSha256?: string | null;
   bpm?: number | null;
   musicalKey?: string | null;
   mood?: string | null;

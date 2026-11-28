@@ -15,6 +15,8 @@ import assert from "node:assert/strict";
 import { isUsableName, looksLikeJunkName } from "../lib/music/name-quality";
 import { fetchArtworkData, resizeItunesArt, searchArtwork, searchTrackInfo } from "../lib/music/track-lookup";
 
+type Row = { trackName: string; artistName: string; albumName?: string | null; duration?: number; syncedLyrics?: string | null };
+
 // 1. File residue is junk.
 {
   const junk = [
@@ -49,7 +51,6 @@ import { fetchArtworkData, resizeItunesArt, searchArtwork, searchTrackInfo } fro
   console.log("Real-name false-positive check passed.");
 }
 
-type Row = { trackName: string; artistName: string; albumName?: string | null; duration?: number };
 function fakeProvider(rows: Row[] | "error", log: string[]): typeof fetch {
   return async (input) => {
     const url = new URL(String(input));
@@ -137,6 +138,26 @@ async function lookupChecks() {
     const fetcher404: typeof fetch = async () => new Response(null, { status: 404 });
     assert.equal(await searchTrackInfo({ title: "x y" }, fetcher404), null);
     console.log("Provider failure handling check passed.");
+  }
+
+  // 8b. Synced lyrics ride the WINNING row only — never another take's words.
+  {
+    const match = await searchTrackInfo(
+      { artist: "The Testers", durationMs: 180_000 },
+      fakeProvider([
+        { trackName: "Wrong Long One", artistName: "The Testers", duration: 240, syncedLyrics: "[00:01.00] wrong words" },
+        { trackName: "Right Song", artistName: "The Testers", albumName: "Right Album", duration: 181, syncedLyrics: "[00:01.00] right words" },
+      ], []),
+    );
+    assert.equal(match?.syncedLyrics, "[00:01.00] right words");
+    const none = await searchTrackInfo(
+      { artist: "The Testers", durationMs: 180_000 },
+      fakeProvider([
+        { trackName: "Right Song", artistName: "The Testers", duration: 181 },
+      ], []),
+    );
+    assert.equal(none?.syncedLyrics ?? null, null, "no lyrics in the row means no lyrics, not a guess");
+    console.log("Lyrics-from-verified-match check passed.");
   }
 }
 

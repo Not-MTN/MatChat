@@ -1164,4 +1164,13 @@ export const EXTRA_FA: Record<string, string> = {
   "Looks like file junk — Fix finds the real name online": "به‌نظر نامِ بی‌معنی/فایلی است — «اصلاح» نام واقعی را آنلاین پیدا می‌کند",
   "Use cover found online": "استفاده از کاور پیداشده به‌صورت آنلاین",
   "Cover staged — press Save to apply": "کاور آماده شد — برای اعمال «ذخیره» را بزنید",
+  "Looking up lyrics online…": "در حال جست‌وجوی ترانه به‌صورت آنلاین…",
+  "Lyrics found online ✓": "ترانه به‌صورت آنلاین پیدا شد ✓",
+  "Possible duplicates": "احتمالاً تکراری",
+  "Missing analysis details": "جزئیات تحلیل موجود نیست",
+  "Analyze decodes the stored audio — real BPM, key, waveform and hash fill the gaps (lyrics too, when online).": "«تحلیل» فایل صوتی ذخیره‌شده را رمزگشایی می‌کند — BPM، گام، فرم موج و هش واقعی جای خالی‌ها را پر می‌کنند (ترانه هم، در صورت آنلاین بودن).",
+  "Analyze": "تحلیل",
+  "Analyzing…": "در حال تحلیل…",
+  "Remove": "حذف",
+  "Album pass — unify names, fill covers, number tracks": "پاس آلبوم — یکدست‌سازی نام‌ها، پر کردن کاورها، شماره‌گذاری آهنگ‌ها",
 };

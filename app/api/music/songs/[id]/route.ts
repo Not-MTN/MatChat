@@ -20,6 +20,12 @@ const metadataSchema = z.object({
   album: z.string().trim().min(1).max(200), genre: z.string().trim().max(60).nullable(),
   year: z.number().int().min(1900).max(2100).nullable(),
   trackNumber: z.number().int().min(1).max(9999).nullable().optional(),
+  /** Enrichment (analysis backfill, lyrics) — derived metadata, never media. */
+  bpm: z.number().int().min(40).max(240).nullable().optional(),
+  musicalKey: z.string().trim().max(16).nullable().optional(),
+  syncedLyrics: z.string().max(24_000).nullable().optional(),
+  waveformPeaks: z.array(z.number().min(0).max(1)).min(1).max(256).nullable().optional(),
+  audioSha256: z.string().trim().regex(/^[0-9a-fA-F]{64}$/).nullable().optional(),
   /** Optional cover replacement — a COVER-fix from the scan tool, never raw
    * bytes: the pair must come through the upload pipeline and is re-verified
    * here exactly like at create. */
@@ -51,6 +57,11 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
       title: d.title, artist: d.artist, album: d.album,
       genre: d.genre || null, year: d.year,
       ...(d.trackNumber !== undefined ? { trackNumber: d.trackNumber } : {}),
+      ...(d.bpm !== undefined ? { bpm: d.bpm } : {}),
+      ...(d.musicalKey !== undefined ? { musicalKey: d.musicalKey } : {}),
+      ...(d.syncedLyrics !== undefined ? { syncedLyrics: d.syncedLyrics } : {}),
+      ...(d.waveformPeaks !== undefined ? { waveformPeaks: d.waveformPeaks } : {}),
+      ...(d.audioSha256 !== undefined ? { audioSha256: d.audioSha256 } : {}),
       ...(d.artworkUrl && d.artworkKey ? { artworkUrl: d.artworkUrl, artworkKey: d.artworkKey } : {}),
     });
     if (!song) return badRequest("That song is not in the catalog");

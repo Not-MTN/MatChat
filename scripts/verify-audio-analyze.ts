@@ -3,7 +3,7 @@
  * Synthesizes exact signals — a 120 BPM click track and an A-minor chord — so
  * the DSP answers can be checked precisely. Run with: npm run verify:audio-analyze
  */
-import { analyzeAudio, fft, KEY_NAMES } from "../lib/music/analyze";
+import { analyzeAudio, computeWaveformPeaks, fft, KEY_NAMES } from "../lib/music/analyze";
 
 let failures = 0;
 
@@ -97,6 +97,27 @@ function aMinorChord(seconds = 8, sampleRate = 22050): Float32Array {
 
 // ── key names stay compatible with the catalog spelling ────────────────────
 check("key names cover all 24 catalog keys", KEY_NAMES.length === 24 && KEY_NAMES[12] === "Am" && KEY_NAMES[0] === "C");
+
+// ── waveform peaks ─────────────────────────────────────────────────────────
+{
+  // A constant signal normalizes to uniform full-height peaks.
+  const flat = new Float32Array(1000).fill(0.5);
+  const peaks = computeWaveformPeaks(flat, 10);
+  check("peaks: constant signal → 10 uniform peaks", peaks.length === 10 && peaks.every((p) => p === 1), JSON.stringify(peaks));
+  // Silence stays silent (and never divides by zero).
+  const zeros = computeWaveformPeaks(new Float32Array(500), 5);
+  check("peaks: silence → all zeros", zeros.length === 5 && zeros.every((p) => p === 0), JSON.stringify(zeros));
+  // Loud middle, quiet edges → the middle buckets dominate after normalization.
+  const ramp = new Float32Array(300);
+  for (let i = 0; i < 300; i++) ramp[i] = i >= 100 && i < 200 ? 0.9 : 0.1;
+  const shaped = computeWaveformPeaks(ramp, 3);
+  check(
+    "peaks: shape follows the audio",
+    shaped[0]! < 0.25 && shaped[1] === 1 && shaped[2]! < 0.25,
+    JSON.stringify(shaped)
+  );
+  check("peaks: empty input → empty", computeWaveformPeaks(new Float32Array(0)).length === 0);
+}
 
 if (failures > 0) {
   console.error(`\n${failures} audio-analysis check(s) failed`);

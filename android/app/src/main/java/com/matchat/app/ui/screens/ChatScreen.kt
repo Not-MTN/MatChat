@@ -188,7 +188,7 @@ fun ChatScreen(
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
                 rows == null && error == null -> LoadingState()
-                rows == null -> ErrorState(error, onRetry = { state.loadMessages(chatId) })
+                rows == null -> ErrorState(error ?: "Couldn't load this conversation.", onRetry = { state.loadMessages(chatId) })
                 rows.isEmpty() -> EmptyState(
                     title = "No messages yet",
                     subtitle = "Say hello — messages sent here arrive instantly on every device.",

@@ -116,6 +116,7 @@ export type CatalogSong = {
   artworkUrl: string;
   audioUrl: string;
   durationMs: number | null;
+  trackNumber?: number | null;
   bpm?: number | null;
   musicalKey?: string | null;
   mood?: string | null;

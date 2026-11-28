@@ -13,7 +13,7 @@
  */
 import assert from "node:assert/strict";
 import { isUsableName, looksLikeJunkName } from "../lib/music/name-quality";
-import { searchTrackInfo } from "../lib/music/track-lookup";
+import { fetchArtworkData, resizeItunesArt, searchArtwork, searchTrackInfo } from "../lib/music/track-lookup";
 
 // 1. File residue is junk.
 {
@@ -140,4 +140,92 @@ async function lookupChecks() {
   }
 }
 
-void lookupChecks();
+/* ── cover art ─────────────────────────────────────────────────────────── */
+
+function itunesProvider(results: unknown[] | "error", log: string[] = []): typeof fetch {
+  return async (input) => {
+    const url = new URL(String(input));
+    log.push(url.toString());
+    if (results === "error") return new Response("boom", { status: 500 });
+    return Response.json({ results });
+  };
+}
+
+async function artworkChecks() {
+  // 9. Confident name/duration → the matching row's art, resized to 600.
+  {
+    const art = await searchArtwork(
+      { title: "Right Song", artist: "The Testers", durationMs: 180_000 },
+      itunesProvider([
+        { trackName: "Wrong One", artistName: "The Testers", collectionName: "Old", trackTimeMillis: 240_000, artworkUrl100: "https://a.mzstatic.com/100x100bb.jpg" },
+        { trackName: "Right Song", artistName: "The Testers", collectionName: "Right Album", trackTimeMillis: 180_500, artworkUrl100: "https://a.mzstatic.com/100x100bb.png" },
+      ]),
+    );
+    assert.equal(art, "https://a.mzstatic.com/600x600bb.png");
+    console.log("Artwork: confident match check passed.");
+  }
+
+  // 10. Unconfirmed durations → no art (never a wrong cover).
+  {
+    const art = await searchArtwork(
+      { artist: "The Testers", durationMs: 180_000 },
+      itunesProvider([
+        { trackName: "Some Song", artistName: "The Testers", trackTimeMillis: 60_000, artworkUrl100: "https://a.mzstatic.com/100x100bb.jpg" },
+      ]),
+    );
+    assert.equal(art, null);
+    console.log("Artwork: no-guess check passed.");
+  }
+
+  // 11. Rows without a 100px art URL are ignored; art URLs must be https.
+  {
+    const art = await searchArtwork(
+      { title: "Right Song" },
+      itunesProvider([
+        { trackName: "Right Song", artistName: "X" },
+        { trackName: "Right Song", artistName: "X", artworkUrl100: "http://insecure.example/100x100bb.jpg" },
+      ]),
+    );
+    assert.equal(art, null);
+    console.log("Artwork: URL hygiene check passed.");
+  }
+
+  // 12. resizeItunesArt asks Apple for the 600px variant.
+  {
+    assert.equal(resizeItunesArt("https://a.mzstatic.com/100x100bb.jpg"), "https://a.mzstatic.com/600x600bb.jpg");
+    assert.equal(resizeItunesArt("https://a.mzstatic.com/us/foo/60x60bb.png"), "https://a.mzstatic.com/us/foo/600x600bb.png");
+    console.log("Artwork: resize check passed.");
+  }
+
+  // 13. fetchArtworkData: fixed CDN host only, sniffed type, size cap.
+  {
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9]);
+    const okFetch: typeof fetch = async () => new Response(jpegBytes, { status: 200 });
+    const got = await fetchArtworkData("https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg", okFetch);
+    assert.equal(got?.mime, "image/jpeg");
+    assert.equal(got?.dataBase64, Buffer.from(jpegBytes).toString("base64"));
+
+    let called = 0;
+    const spy: typeof fetch = async () => { called += 1; return new Response(pngBytes); };
+    assert.equal(await fetchArtworkData("https://evil.example/cover.png", spy), null);
+    assert.equal(called, 0, "non-mzstatic hosts are never fetched");
+    assert.equal(await fetchArtworkData("not a url", spy), null);
+
+    const pngFetch: typeof fetch = async () => new Response(pngBytes);
+    assert.equal((await fetchArtworkData("https://a.mzstatic.com/x.png", pngFetch))?.mime, "image/png");
+
+    const junkFetch: typeof fetch = async () => new Response(new TextEncoder().encode("html, not an image"));
+    assert.equal(await fetchArtworkData("https://a.mzstatic.com/x.jpg", junkFetch), null, "sniffed type, not claimed type");
+
+    const bigFetch: typeof fetch = async () =>
+      new Response(new Uint8Array(10), { status: 200, headers: { "content-length": "3000000" } });
+    assert.equal(await fetchArtworkData("https://a.mzstatic.com/big.jpg", bigFetch), null, "oversized responses are refused");
+    console.log("Artwork: byte-fetch hardening check passed.");
+  }
+}
+
+void (async () => {
+  await lookupChecks();
+  await artworkChecks();
+})();

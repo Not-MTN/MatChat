@@ -52,7 +52,21 @@ export function AlbumSheet({
 }) {
   const translateStaticLabel = usePersianText();
   const player = usePlayerState();
-  const songs = album.songs;
+  // Albums play in track order — numbered tracks first (in number order),
+  // unnumbered ones after, each group kept stable by title.
+  const songs = React.useMemo(() => {
+    const withOrder = album.songs.map((s, i) => ({ s, i }));
+    withOrder.sort((a, b) => {
+      const ta = a.s.trackNumber ?? null;
+      const tb = b.s.trackNumber ?? null;
+      if (ta != null && tb != null && ta !== tb) return ta - tb;
+      if (ta != null && tb == null) return -1;
+      if (ta == null && tb != null) return 1;
+      const byTitle = a.s.title.localeCompare(b.s.title);
+      return byTitle !== 0 ? byTitle : a.i - b.i;
+    });
+    return withOrder.map((x) => x.s);
+  }, [album.songs]);
   const tracks = songs.map(songToTrack);
   const currentIsFromAlbum = tracks.some(
     (t) =>

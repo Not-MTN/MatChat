@@ -1544,8 +1544,12 @@ export const musicSongs = pgTable(
     /** Optional extras — enrich search and AI mixes, never required. */
     genre: text("genre"),
     year: integer("year"),
+    /** Track number within its album — albums sort and play in this order. */
+    trackNumber: integer("track_number"),
     /** Object-storage key for the audio (null when audioUrl is a static asset). */
     audioKey: text("audio_key"),
+    /** SHA-256 of the audio bytes — identical-file detection at upload time. */
+    audioSha256: text("audio_sha256"),
     /** Browser-loadable playback URL (/api/music/files/<key> or same-origin /…). */
     audioUrl: text("audio_url").notNull(),
     /** Cover art — REQUIRED, same pairing as the audio. */
@@ -1572,6 +1576,9 @@ export const musicSongs = pgTable(
   (table) => ({
     /** A file can only ever back one catalog row. */
     audioKeyUnique: uniqueIndex("music_songs_audio_key_idx").on(table.audioKey),
+    /** …and identical bytes can only ever BE one catalog row — UNIQUE, so the
+     * concurrent-batch race cannot slip a twin through the pre-check. */
+    audioShaIdx: uniqueIndex("music_songs_audio_sha_idx").on(table.audioSha256),
     artistIdx: index("music_songs_artist_idx").on(table.artist),
     titleIdx: index("music_songs_title_idx").on(table.title),
     createdIdx: index("music_songs_created_idx").on(table.createdAt.desc()),

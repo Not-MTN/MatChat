@@ -9,7 +9,7 @@ there are no previews, no third-party catalogs, no licensing walls.
 
 | Piece | Where | Rule |
 | --- | --- | --- |
-| Songs | `music_songs` | `title`, `artist`, `album` + cover art + audio are **required** server-side — the library can never fill with `ekxoo91.mp3`. Genre/year optional. |
+| Songs | `music_songs` | `title`, `artist`, `album` + cover art + audio are **required** server-side — the library can never fill with `ekxoo91.mp3`. Genre/year/track number/BPM/key optional; `audio_sha256` fingerprints the bytes for duplicate detection. |
 | Uploads | `/api/uploads` → `/api/music/songs` | Bytes go through the standard pipeline (sniffed type, measured size, server-minted keys); the catalog write **verifies the upload intent completed and sniffs as the right kind** before referencing it. |
 | Serving | `/api/music/files/<key>` | Every signed-in user; the key must be referenced by a catalog row. Catalog media is shared library content — private chat attachments keep their own stricter route. |
 | Playlists | `music_playlists` + `music_playlist_songs` | Admin-curated, global, ordered; covers derive from the first song. |
@@ -105,7 +105,12 @@ setting.
   genre, year, BPM and key; the **embedded cover art is extracted and uploaded
   as the song's artwork** too. Detected fields are badged "from file" and the
   form only asks for what the file does not answer (filename heuristics and
-  remembered metadata fill the same gaps). **Junk names are caught, not
+  remembered metadata fill the same gaps). Track numbers from the tags land in
+  the new **Track #** field, and when no tag carries BPM or key the form runs
+  a real analysis over the decoded audio (`lib/music/analyze.ts` — pure
+  FFT/chroma/tempo DSP, `lib/music/analyze-client.ts` decodes via
+  `OfflineAudioContext`) and fills them badged "analyzed" (bulk keeps tag
+  values only, by design). **Junk names are caught, not
   copied**: `lib/music/name-quality.ts` treats `ekxoo91`, "Untitled",
   "track01" and other file residue as *not found* — real names are never
   second-guessed ("blink-182", "M83", "Untitled (How Does It Feel)" all pass).
@@ -115,12 +120,28 @@ setting.
   lyrics provider) using whatever trustworthy anchors exist plus the measured
   duration, and accepts only a duration-confirmed (±3s) match — never a guess.
   Matches are badged "found online"; if the search fails or the provider is
-  down, the fields simply ask the uploader. **Bulk add** runs the same pipeline
+  down, the fields simply ask the uploader. **Missing cover art is found
+  online too**: the same call (`art=1`) searches the iTunes catalog with the
+  same confidence rules, downloads the 600px art from Apple's CDN (fixed
+  `*.mzstatic.com` host, 2MB cap, sniffed image type) and stages it through
+  the normal verified upload pipeline — a picked cover always wins over an
+  automatic one. **Duplicates are refused at the door**: every create computes
+  the audio's SHA-256 and `lib/music/catalog.ts#findDuplicateSong` rejects
+  identical bytes or the same song under the same name (same album or
+  durations within 5s) with "Already in catalog: …" — per item in bulk.
+  **Bulk add** runs the same pipeline
   per track: each file's embedded cover is used when there is no shared cover,
   and the shared artist/album fields only need typing when no file knows them.
-  `npm run verify:audio-tags` parses synthetic tagged files byte-by-byte to
-  prove every container above is read correctly; `npm run verify:track-lookup`
-  pins the junk detector and the lookup's no-guess confidence rules.
+  The **Catalog** list has a **Scan & fix** tool: a client-side junk scan over
+  the loaded rows (same name-quality rules) flags file residue, and each row's
+  **Fix** re-runs the lookup to pre-fill the edit form with the real name (and
+  offers the online cover as a one-click, verified replacement). Albums play
+  in **track-number order** (`AlbumSheet`). `npm run verify:audio-tags` parses
+  synthetic tagged files byte-by-byte to prove every container above is read
+  correctly; `npm run verify:track-lookup` pins the junk detector, the
+  lookup's no-guess confidence rules and the art-fetch hardening;
+  `npm run verify:audio-analyze` checks the DSP against synthetic signals
+  (120 BPM click, A-minor chord).
 - **New playlist dialog** — "Build with AI" from a mood prompt (with
   suggestion chips) or "Start empty".
 
@@ -162,7 +183,9 @@ storage, but support and approval vary. Browser storage can be evicted and
 is not a guarantee of offline cold launch. When playback encounters an evicted
 file, its stale download entry is removed and playback can fall back to the
 network; entries are not proactively checked until playback. Curators can edit song title, artist,
-album, genre and year without changing verified audio or artwork. Bulk uploads
+album, genre, year and track number, and may replace the cover with another
+upload from the pipeline (re-verified server-side before it references
+anything) — verified audio is never editable. Bulk uploads
 reuse successfully uploaded files after known item failures; when a batch result
 is unknown, check the catalog before adding those items again to avoid duplicates.
 

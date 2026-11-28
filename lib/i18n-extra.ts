@@ -1155,4 +1155,13 @@ export const EXTRA_FA: Record<string, string> = {
   "Only if the files carry no cover": "فقط اگر فایل‌ها کاور نداشته باشند",
   "Artist — not found, type it": "هنرمند — یافت نشد، تایپ کنید",
   "No cover in this file — pick a shared cover": "این فایل کاور ندارد — یک کاور مشترک انتخاب کنید",
+  "analyzed": "آنالیز شده",
+  "Track #": "شمارهٔ ردیف",
+  "Looking up the cover art online…": "در حال جست‌وجوی کاور به‌صورت آنلاین…",
+  "Scan & fix": "اسکن و اصلاح",
+  "Fix": "اصلاح",
+  "Looking up…": "در حال جست‌وجو…",
+  "Looks like file junk — Fix finds the real name online": "به‌نظر نامِ بی‌معنی/فایلی است — «اصلاح» نام واقعی را آنلاین پیدا می‌کند",
+  "Use cover found online": "استفاده از کاور پیداشده به‌صورت آنلاین",
+  "Cover staged — press Save to apply": "کاور آماده شد — برای اعمال «ذخیره» را بزنید",
 };

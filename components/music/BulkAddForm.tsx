@@ -7,6 +7,7 @@ import { uploadFile, probeFile, compressImage, formatBytes, formatDuration, type
 import { coverTagToFile, readAudioTags, type AudioTags } from "@/lib/music/audio-tags";
 import { isUsableName } from "@/lib/music/name-quality";
 import { identifyTrack } from "@/lib/music/identify-client";
+import { sha256Hex } from "@/lib/music/analyze-client";
 import { toast } from "sonner";
 import { AudioPreviewPlayer } from "./StagedPreview";
 
@@ -55,6 +56,12 @@ type BulkItem = {
   coverKey?: string;
   coverUrl?: string;
   durationMs?: number | null;
+  /** From the file's tags — bulk keeps tag values for BPM/key/track number. */
+  trackNumber?: number;
+  bpm?: number;
+  musicalKey?: string;
+  /** SHA-256 of the audio bytes — the server refuses identical re-uploads. */
+  audioSha256?: string;
   error?: string;
   playing?: boolean;
 };
@@ -103,9 +110,10 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
     setItems((prev) => [...prev, ...newItems]);
     newItems.forEach((it) => {
       void (async () => {
-        const [tags, probed] = await Promise.all([
+        const [tags, probed, sha] = await Promise.all([
           readAudioTags(it.file).catch(() => ({} as AudioTags)),
           probeFile(it.file).catch(() => null),
+          sha256Hex(it.file),
         ]);
         const durationMs = probed?.duration ? Math.round(probed.duration) : null;
         // What the file itself says beats the filename guess — junk names are
@@ -126,6 +134,11 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
             album: tAlbum ?? x.album,
             coverFile: tags.cover ? coverTagToFile(tags.cover) : x.coverFile,
             durationMs: durationMs ?? x.durationMs,
+            // Bulk keeps tag values for BPM/key/track number (no analysis pass).
+            trackNumber: tags.track != null && Number.isInteger(tags.track) && tags.track > 0 ? tags.track : x.trackNumber,
+            bpm: tags.bpm != null ? tags.bpm : x.bpm,
+            musicalKey: tags.musicalKey || x.musicalKey,
+            audioSha256: sha ?? x.audioSha256,
             tagsRead: true,
           };
         }));
@@ -152,7 +165,8 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
 
         // Junk or missing names → search for the real ones, per track (the same
         // confidence rules as the single-song form; failures just leave the row
-        // asking the uploader).
+        // asking the uploader). A file with no cover of its own also gets an art
+        // lookup on the same call.
         const effTitle = it.titleEdited ? it.title : (tTitle ?? it.title);
         const effArtist = it.artistEdited ? it.artist : (tArtist ?? it.artist);
         const effAlbum = tAlbum ?? it.album ?? "";
@@ -165,22 +179,37 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
           artist: isUsableName(effArtist) ? effArtist.trim() : undefined,
           album: isUsableName(effAlbum) ? effAlbum.trim() : undefined,
         };
-        if (needs && (anchors.title || anchors.artist || anchors.album)) {
+        const wantArt = !tags.cover && !it.coverFile;
+        if ((needs || wantArt) && (anchors.title || anchors.artist || anchors.album)) {
           try {
-            const match = await identifyTrack({ ...anchors, durationMs: durationMs ?? undefined });
-            if (!match) return;
+            const result = await identifyTrack({ ...anchors, durationMs: durationMs ?? undefined }, { wantArt });
+            const match = result.match;
+            if (!match && !result.artwork) return;
             setItems((prev) => prev.map((x) => {
               if (x.id !== it.id) return x;
               const next = { ...x };
-              if (!x.titleEdited && !next.title.trim() && isUsableName(match.title)) { next.title = match.title.trim(); next.titleSource = "online"; }
-              if (!x.artistEdited && !next.artist.trim() && isUsableName(match.artist)) { next.artist = match.artist.trim(); next.artistSource = "online"; }
-              if (!(x.album ?? "").trim() && isUsableName(match.album)) next.album = match.album.trim();
+              if (match) {
+                if (!x.titleEdited && !next.title.trim() && isUsableName(match.title)) { next.title = match.title.trim(); next.titleSource = "online"; }
+                if (!x.artistEdited && !next.artist.trim() && isUsableName(match.artist)) { next.artist = match.artist.trim(); next.artistSource = "online"; }
+                if (!(x.album ?? "").trim() && isUsableName(match.album)) next.album = match.album.trim();
+              }
+              // Cover found online becomes this row's own cover — it rides the
+              // same verified upload pipeline at save time.
+              if (result.artwork && !next.coverFile) {
+                try {
+                  const bytes = Uint8Array.from(atob(result.artwork.dataBase64), (c) => c.charCodeAt(0));
+                  const ext = result.artwork.mime === "image/png" ? "png" : "jpg";
+                  next.coverFile = new File([bytes], `cover-online.${ext}`, { type: result.artwork.mime });
+                } catch { /* unparseable bytes — the row keeps asking for a cover */ }
+              }
               return next;
             }));
             // Online answers can fill shared gaps too (first file to know wins).
-            const a2 = takeShared("artist", match.artist, "online", true);
-            const b2 = takeShared("album", match.album, "online", true);
-            if (a2 || b2) applyShared({ artist: a2, album: b2 });
+            if (match) {
+              const a2 = takeShared("artist", match.artist, "online", true);
+              const b2 = takeShared("album", match.album, "online", true);
+              if (a2 || b2) applyShared({ artist: a2, album: b2 });
+            }
           } catch {
             // Provider unavailable — the row simply asks the uploader.
           }
@@ -281,9 +310,13 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
           ...(shared.year.trim() && /^\d{4}$/.test(shared.year.trim()) ? { year: Number(shared.year.trim()) } : {}),
           audioUrl: `/api/music/files/${it.key!.split("/").map(encodeURIComponent).join("/")}`,
           audioKey: it.key!,
+          ...(it.audioSha256 ? { audioSha256: it.audioSha256 } : {}),
           artworkUrl: `/api/music/files/${artKey.split("/").map(encodeURIComponent).join("/")}`,
           artworkKey: artKey,
           ...(it.durationMs ? { durationMs: it.durationMs } : {}),
+          ...(it.trackNumber ? { trackNumber: it.trackNumber } : {}),
+          ...(it.bpm ? { bpm: it.bpm } : {}),
+          ...(it.musicalKey ? { musicalKey: it.musicalKey } : {}),
         };
       });
 
@@ -407,7 +440,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
                     <input aria-label={`Artist for ${it.file.name}`} disabled={busy} className="w-full bg-transparent text-[11px] text-mist outline-none" value={it.artist} onChange={(e) => updateItem(it.id, { artist: e.target.value, artistEdited: true, artistSource: undefined })} placeholder={translateStaticLabel("Artist — not found, type it")} />
                     {it.artistSource && it.artist ? itemBadgeFor(it.artistSource) : null}
                   </div>
-                  <div className="flex gap-1 text-[10px] text-mist"><span className="truncate">{it.file.name} · {formatBytes(it.file.size)}</span>{it.durationMs ? <span>· {formatDuration(it.durationMs)}</span> : null}</div>
+                  <div className="flex gap-1 text-[10px] text-mist"><span className="truncate">{it.file.name} · {formatBytes(it.file.size)}</span>{it.durationMs ? <span>· {formatDuration(it.durationMs)}</span> : null}{it.trackNumber ? <span>· #{it.trackNumber}</span> : null}{it.bpm ? <span>· {it.bpm} BPM</span> : null}{it.musicalKey ? <span>· {it.musicalKey}</span> : null}</div>
                   {it.status === "uploading" && it.progress != null && <div className="mt-1 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full bg-accent" style={{ width: `${Math.round(it.progress * 100)}%` }} /></div>}
                   {(it.status === "error" || it.status === "uncertain") && <p role="alert" className="text-[10px] text-danger">{it.error}</p>}
                   {it.status === "done" && <p className="text-[10px] text-accent"><PersianText text={"✓ Added"} /></p>}

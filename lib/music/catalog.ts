@@ -24,6 +24,7 @@ import {
 import { trackToSnapshot } from "@/lib/music/providers";
 import { songToTrack } from "@/lib/music/song-track";
 import type { CatalogSong } from "@/lib/music/song-track";
+import { lyricMatchKey } from "@/lib/music/lyrics";
 import { FORMER_STAFF_LABEL, publicStaffLabel } from "@/lib/permissions";
 import { logger } from "@/lib/log";
 import { containsPattern } from "@/lib/like";
@@ -75,6 +76,7 @@ export function rowToSong(r: SongRow): CatalogSong {
     artworkUrl: r.artworkUrl,
     audioUrl: r.audioUrl,
     durationMs: r.durationMs ?? null,
+    trackNumber: r.trackNumber ?? null,
     bpm: r.bpm ?? null,
     musicalKey: r.musicalKey ?? null,
     mood: r.mood ?? null,
@@ -139,8 +141,10 @@ export type CreateSongInput = {
   album: string;
   genre?: string;
   year?: number;
+  trackNumber?: number;
   audioUrl: string;
   audioKey?: string;
+  audioSha256?: string;
   artworkUrl: string;
   artworkKey?: string;
   audioMime?: string;
@@ -153,8 +157,54 @@ export type CreateSongInput = {
 };
 
 /**
+ * Duplicate detection for the catalog: identical audio bytes (SHA-256), or the
+ * same song under name normalization (case/punctuation-insensitive, per
+ * lyricMatchKey) when the album agrees or the durations sit within 5s — so
+ * re-uploading "Bohemian Rhapsody" bounces while two different "Intro"s can
+ * coexist. Returns the existing row so the caller can say WHICH song it is.
+ * Catalog writes are admin-only and low-rate; the light-column read is the
+ * simplest correct answer at catalog scale.
+ */
+export async function findDuplicateSong(
+  db: Db,
+  input: { title: string; artist: string; album: string; durationMs: number | null; audioSha256: string | null },
+  excludeId?: string,
+): Promise<{ id: string; title: string; artist: string } | null> {
+  if (input.audioSha256) {
+    const byHash = await db
+      .select({ id: musicSongs.id, title: musicSongs.title, artist: musicSongs.artist })
+      .from(musicSongs)
+      .where(eq(musicSongs.audioSha256, input.audioSha256))
+      .limit(2);
+    const hit = byHash.find((r) => r.id !== excludeId);
+    if (hit) return hit;
+  }
+  const tKey = lyricMatchKey(input.title);
+  const aKey = lyricMatchKey(input.artist);
+  const alKey = lyricMatchKey(input.album);
+  const rows = await db.select({
+    id: musicSongs.id,
+    title: musicSongs.title,
+    artist: musicSongs.artist,
+    album: musicSongs.album,
+    durationMs: musicSongs.durationMs,
+  }).from(musicSongs);
+  for (const r of rows) {
+    if (r.id === excludeId) continue;
+    if (lyricMatchKey(r.title) !== tKey || lyricMatchKey(r.artist) !== aKey) continue;
+    const sameAlbum = lyricMatchKey(r.album) === alKey;
+    const closeDuration =
+      input.durationMs != null && r.durationMs != null && Math.abs(r.durationMs - input.durationMs) <= 5000;
+    if (sameAlbum || closeDuration) return r;
+  }
+  return null;
+}
+
+/**
  * Insert a catalog song. Title/artist/album/cover are REQUIRED here — this is
  * the "no broken files called ekxoo91" guarantee, enforced at the data layer.
+ * Duplicates (same bytes, or same song under the same name) are refused here
+ * too, so create-one and create-batch cannot disagree.
  */
 export async function createSong(
   db: Db,
@@ -179,29 +229,49 @@ export async function createSong(
   if (input.year != null && !(Number.isInteger(input.year) && input.year >= 1900 && input.year <= 2100)) {
     throw new Error("Year must be a real year");
   }
+  if (input.trackNumber != null && !(Number.isInteger(input.trackNumber) && input.trackNumber >= 1 && input.trackNumber <= 9999)) {
+    throw new Error("Bad track number");
+  }
+  const audioSha256 = input.audioSha256 ? input.audioSha256.toLowerCase() : null;
+  if (audioSha256 && !/^[0-9a-f]{64}$/.test(audioSha256)) throw new Error("Bad audio hash");
+  const duplicate = await findDuplicateSong(db, { title, artist, album, durationMs: input.durationMs ?? null, audioSha256 });
+  if (duplicate) throw new Error(`Already in catalog: “${duplicate.title}” by ${duplicate.artist}`);
 
-  const [row] = await db
-    .insert(musicSongs)
-    .values({
-      title,
-      artist,
-      album,
-      ...(input.genre ? { genre: clean(input.genre, 60) } : {}),
-      ...(input.year != null ? { year: input.year } : {}),
-      audioUrl,
-      audioKey: input.audioKey ?? null,
-      artworkUrl,
-      artworkKey: input.artworkKey ?? null,
-      audioMime: input.audioMime ? clean(input.audioMime, 100) : null,
-      durationMs: input.durationMs ?? null,
-      bpm: input.bpm != null && input.bpm >= 40 && input.bpm <= 240 ? Math.round(input.bpm) : null,
-      musicalKey: input.musicalKey ? clean(input.musicalKey, 16) : null,
-      mood: input.mood ? clean(input.mood, 40) : null,
-      canvasUrl: input.canvasUrl ? clean(input.canvasUrl, 2000) : null,
-      chorusStartMs: input.chorusStartMs != null && input.chorusStartMs >= 0 ? Math.round(input.chorusStartMs) : null,
-      uploadedBy: adminId,
-    })
-    .returning();
+  let row: typeof musicSongs.$inferSelect | undefined;
+  try {
+    [row] = await db
+      .insert(musicSongs)
+      .values({
+        title,
+        artist,
+        album,
+        ...(input.genre ? { genre: clean(input.genre, 60) } : {}),
+        ...(input.year != null ? { year: input.year } : {}),
+        ...(input.trackNumber != null ? { trackNumber: input.trackNumber } : {}),
+        audioUrl,
+        audioKey: input.audioKey ?? null,
+        audioSha256,
+        artworkUrl,
+        artworkKey: input.artworkKey ?? null,
+        audioMime: input.audioMime ? clean(input.audioMime, 100) : null,
+        durationMs: input.durationMs ?? null,
+        bpm: input.bpm != null && input.bpm >= 40 && input.bpm <= 240 ? Math.round(input.bpm) : null,
+        musicalKey: input.musicalKey ? clean(input.musicalKey, 16) : null,
+        mood: input.mood ? clean(input.mood, 40) : null,
+        canvasUrl: input.canvasUrl ? clean(input.canvasUrl, 2000) : null,
+        chorusStartMs: input.chorusStartMs != null && input.chorusStartMs >= 0 ? Math.round(input.chorusStartMs) : null,
+        uploadedBy: adminId,
+      })
+      .returning();
+  } catch (err) {
+    // The unique hash index catches the race the pre-check cannot (two
+    // identical files created concurrently) — say it the same honest way.
+    if (audioSha256 && /duplicate key/i.test(String(err))) {
+      const raced = await findDuplicateSong(db, { title, artist, album, durationMs: input.durationMs ?? null, audioSha256 });
+      if (raced) throw new Error(`Already in catalog: “${raced.title}” by ${raced.artist}`);
+    }
+    throw err;
+  }
   const song = rowToSong(row!);
 
   // The row is committed — from here on the catalog references these objects,
@@ -324,15 +394,57 @@ export async function songById(db: Db, id: string): Promise<CatalogSong | null> 
   return row ? rowToSong(row) : null;
 }
 
-/** Update only display metadata; media URLs and upload ownership never come from this edit. */
-export async function updateSongMetadata(db: Db, id: string, input: { title: string; artist: string; album: string; genre: string | null; year: number | null }): Promise<CatalogSong | null> {
+/**
+ * Update display metadata — and optionally replace the cover, but only with an
+ * upload the caller already verified (the route runs verifyCatalogUpload on
+ * the new key first, exactly like create; this layer never trusts raw URLs).
+ * Media ownership never changes: `uploadedBy` stays the original uploader.
+ */
+export async function updateSongMetadata(
+  db: Db,
+  id: string,
+  input: {
+    title: string;
+    artist: string;
+    album: string;
+    genre: string | null;
+    year: number | null;
+    trackNumber?: number | null;
+    artworkUrl?: string;
+    artworkKey?: string | null;
+  },
+): Promise<CatalogSong | null> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
   const title = clean(input.title, 200), artist = clean(input.artist, 200), album = clean(input.album, 200);
   if (!title || !artist || !album) throw new Error("Title, artist and album are required");
   if (input.year !== null && (!Number.isInteger(input.year) || input.year < 1900 || input.year > 2100)) throw new Error("Year must be a real year");
+  if (input.trackNumber != null && !(Number.isInteger(input.trackNumber) && input.trackNumber >= 1 && input.trackNumber <= 9999)) {
+    throw new Error("Bad track number");
+  }
   const genre = input.genre ? clean(input.genre, 60) || null : null;
-  const [row] = await db.update(musicSongs).set({ title, artist, album, genre, year: input.year, updatedAt: new Date() }).where(eq(musicSongs.id, id)).returning();
-  return row ? rowToSong(row) : null;
+  const set: Partial<SongRow> & { updatedAt: Date } = { title, artist, album, genre, year: input.year, updatedAt: new Date() };
+  if (input.trackNumber !== undefined) set.trackNumber = input.trackNumber ?? null;
+  if (input.artworkUrl) {
+    const artworkUrl = clean(input.artworkUrl, 2000);
+    if (!artworkUrl) throw new Error("Cover art is required");
+    set.artworkUrl = artworkUrl;
+    set.artworkKey = input.artworkKey ? clean(input.artworkKey, 300) : null;
+  }
+  const [row] = await db.update(musicSongs).set(set).where(eq(musicSongs.id, id)).returning();
+  if (!row) return null;
+  // Same best-effort attached-marking as create: the replacement cover's upload
+  // intent is now catalog media and its TTL clock must stop.
+  if (set.artworkKey) {
+    try {
+      await markCatalogUploadsAttached(db, [set.artworkKey]);
+    } catch (err) {
+      logger.warn("catalog cover replaced but its upload intent could not be marked attached", {
+        code: "catalog_intent_mark_failed",
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return rowToSong(row);
 }
 
 /** Best-effort popularity bump — called from the play-history write path. */

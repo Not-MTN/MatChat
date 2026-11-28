@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { enforceLimit } from "@/lib/rate-limit";
 import { badRequest, forbidden, gateTwoStep, readBody, requireUser, unauthorized } from "@/lib/api";
 import { hasCapability } from "@/lib/permissions";
-import { deleteSong, songById, updateSongMetadata } from "@/lib/music/catalog";
+import { deleteSong, songById, updateSongMetadata, verifyCatalogUpload } from "@/lib/music/catalog";
 
 /**
  * DELETE /api/music/songs/:id — remove a song from the catalog (admins only).
@@ -19,9 +19,16 @@ const metadataSchema = z.object({
   title: z.string().trim().min(1).max(200), artist: z.string().trim().min(1).max(200),
   album: z.string().trim().min(1).max(200), genre: z.string().trim().max(60).nullable(),
   year: z.number().int().min(1900).max(2100).nullable(),
+  trackNumber: z.number().int().min(1).max(9999).nullable().optional(),
+  /** Optional cover replacement — a COVER-fix from the scan tool, never raw
+   * bytes: the pair must come through the upload pipeline and is re-verified
+   * here exactly like at create. */
+  artworkUrl: z.string().trim().min(1).max(2000).optional(),
+  artworkKey: z.string().trim().min(1).max(300).optional(),
 }).strict();
 
-/** Curators may edit metadata, but never replace the verified media via this route. */
+/** Curators may edit metadata; media stays verified — a replacement cover is
+ * re-checked against the upload pipeline before it can reference anything. */
 export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const user = await requireUser(req);
   if (!user) return unauthorized();
@@ -34,7 +41,18 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
   if (!parsed.ok) return parsed.response;
   const { id } = await ctx.params;
   try {
-    const song = await updateSongMetadata(db, id, { ...parsed.data, genre: parsed.data.genre || null });
+    const d = parsed.data;
+    if (d.artworkKey || d.artworkUrl) {
+      if (!d.artworkKey || !d.artworkUrl) return badRequest("A cover replacement needs both the URL and the verified upload key");
+      const artRes = await verifyCatalogUpload(db, d.artworkKey, "image");
+      if (!artRes.ok) return badRequest(artRes.reason);
+    }
+    const song = await updateSongMetadata(db, id, {
+      title: d.title, artist: d.artist, album: d.album,
+      genre: d.genre || null, year: d.year,
+      ...(d.trackNumber !== undefined ? { trackNumber: d.trackNumber } : {}),
+      ...(d.artworkUrl && d.artworkKey ? { artworkUrl: d.artworkUrl, artworkKey: d.artworkKey } : {}),
+    });
     if (!song) return badRequest("That song is not in the catalog");
     return NextResponse.json({ song });
   } catch (err) {

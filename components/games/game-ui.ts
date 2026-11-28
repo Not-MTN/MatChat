@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastInfo } from "@/lib/ui-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { userLabel } from "@/lib/chat-format";
 import { ApiError } from "@/lib/chat-queries";
@@ -860,10 +860,10 @@ export function useGameActions(view: GameView | undefined) {
           if (conflicted) {
             void queryClient.invalidateQueries({ queryKey: gameKeys.game(view.id) });
             void queryClient.invalidateQueries({ queryKey: gameKeys.games });
-            toast(err instanceof Error ? err.message : "The game has moved on — updating the board.");
+            toastInfo(err instanceof Error ? err.message : "The game has moved on — updating the board.");
             return;
           }
-          toast.error(err instanceof Error ? err.message : "Couldn't play that move");
+          toastBad(err instanceof Error ? err.message : "Couldn't play that move");
         },
       }
     );
@@ -934,7 +934,7 @@ export function useGameActions(view: GameView | undefined) {
           }
         },
         onError: (err) => {
-          toast.error(err instanceof Error ? err.message : "Couldn't answer the invite");
+          toastBad(err instanceof Error ? err.message : "Couldn't answer the invite");
         },
       }
     );
@@ -967,7 +967,7 @@ export function useGameActions(view: GameView | undefined) {
           if (rematchKey.current?.gameId === view.id) rematchKey.current = null;
         },
         onError: (err) => {
-          toast.error(err instanceof Error ? err.message : "Couldn't propose a rematch");
+          toastBad(err instanceof Error ? err.message : "Couldn't propose a rematch");
         },
       }
     );
@@ -978,7 +978,7 @@ export function useGameActions(view: GameView | undefined) {
     if (!view || view.status !== "active") return;
     resign.mutate(view.id, {
       onError: (err) => {
-        toast.error(err instanceof Error ? err.message : "Couldn't resign");
+        toastBad(err instanceof Error ? err.message : "Couldn't resign");
       },
     });
   };

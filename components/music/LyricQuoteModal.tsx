@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { Modal } from "@/components/ui/Modal";
 import { useT } from "@/lib/i18n";
 import { useChats } from "@/lib/chat-queries";
@@ -122,9 +122,9 @@ export function LyricQuoteModal({
       a.href = url;
       a.download = `${track.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-lyric.png`;
       a.click();
-      toast.success(t("Lyric card saved as PNG"));
+      toastOk("Lyric card saved as PNG");
     } catch {
-      toast.error(t("Could not export lyric card"));
+      toastBad("Could not export lyric card");
     }
   };
 
@@ -143,10 +143,10 @@ export function LyricQuoteModal({
         }),
       });
       if (!res.ok) throw new Error("Failed");
-      toast.success(t("Shared lyric quote to chat"));
+      toastOk("Shared lyric quote to chat");
       onClose();
     } catch {
-      toast.error(t("Could not share lyric quote"));
+      toastBad("Could not share lyric quote");
     } finally {
       setSendingChatId(null);
     }

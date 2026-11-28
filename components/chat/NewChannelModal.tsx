@@ -1,7 +1,7 @@
 "use client";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import { useCreateChannel, useSearchUsers } from "@/lib/chat-queries";
 import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME, MIN_SEARCH_QUERY } from "@/lib/constants";
 import { userLabel } from "@/lib/chat-format";
@@ -50,7 +50,7 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
       if (next.has(u.id)) next.delete(u.id);
       else {
         if (next.size >= maxOthers) {
-          toast(`This channel can hold up to ${MAX_GROUP_MEMBERS} people`);
+          toastInfo(`This channel can hold up to ${MAX_GROUP_MEMBERS} people`);
           return prev;
         }
         next.set(u.id, u);
@@ -75,7 +75,7 @@ function Body({ onClose, onCreated }: { onClose: () => void; onCreated: (chatId:
           onClose();
           onCreated(chat.id);
         },
-        onError: (err) => toast((err as Error)?.message || "Couldn't create the channel"),
+        onError: (err) => toastInfo((err as Error)?.message || "Couldn't create the channel"),
       }
     );
   };

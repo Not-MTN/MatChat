@@ -65,7 +65,7 @@ import {
   useRecoverTwoStep,
   useSecretKeyPublisher,
 } from "@/lib/chat-queries";
-import { toast } from "sonner";
+import { toastBad } from "@/lib/ui-toast";
 import { syncPushRegistration } from "@/lib/notifications";
 import { useCurrentUserId } from "@/lib/current-user";
 import { useMainPaneBack } from "@/components/use-back-navigation";
@@ -316,7 +316,7 @@ export default function ChatApp() {
         setActiveChatId(id);
         void refetch();
       },
-      onError: (err) => toast.error((err as Error)?.message || "Couldn't start a secret chat"),
+      onError: (err) => toastBad((err as Error)?.message || "Couldn't start a secret chat"),
     });
   };
 
@@ -623,11 +623,20 @@ export default function ChatApp() {
                     <div
                       className="fixed inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-[2px] lg:hidden"
                       onClick={() => setGroupSidebarOpen(false)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setGroupSidebarOpen(false);
+                        }
+                      }}
                       role="presentation"
                     >
                       <div
                         className="h-full max-w-[85vw]"
                         onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        role="presentation"
                       >
                         <GroupMemberSidebar
                           chatId={activeChat.id}
@@ -725,8 +734,8 @@ export default function ChatApp() {
         const self = meRef.current;
         void startDirectCall({ chatId: call.chatId, currentUserId, peerUserId: call.peerId,
           callerName: self ? userLabel(self) : "Caller", callerImage: self?.image ?? null, withVideo,
-        }).then((ok) => { if (!ok) toast.error("Could not start call. Check your microphone and connection, then try again."); })
-          .catch((err) => toast.error(err instanceof Error ? err.message : "Could not start call"));
+        }).then((ok) => { if (!ok) toastBad("Could not start call. Check your microphone and connection, then try again."); })
+          .catch((err) => toastBad(err instanceof Error ? err.message : "Could not start call"));
       }} />}
       {remindersOpen && <RemindersInbox open userId={currentUserId} chats={chats} initialTab={activityChat ? "calls" : "activity"} chatFilter={activityChat} onClose={() => setRemindersOpen(false)} onOpenMessage={(chatId, messageId) => {
         setMusicOpen(false); setGamesOpen(false); setActiveChatId(chatId);

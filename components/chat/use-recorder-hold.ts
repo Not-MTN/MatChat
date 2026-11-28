@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import type { MicDevice } from "@/lib/app-prefs";
 import {
   type RecorderBarHandle,
@@ -108,7 +108,7 @@ export function useRecorderHold(
       setPendingMode(mode);
       try {
         if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-          toast("Recording isn't supported in this browser");
+          toastInfo("Recording isn't supported in this browser");
           clearHold();
           return;
         }
@@ -130,7 +130,7 @@ export function useRecorderHold(
       } catch (err) {
         clearHold();
         setRecording(null);
-        toast("Can't start recording", { description: describeMediaError(err, mode) });
+        toastInfo("Can't start recording", { description: describeMediaError(err, mode) });
       }
     },
     // deps is a fresh object each render; the values it carries are the live

@@ -1,7 +1,7 @@
 "use client";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toastBad } from "@/lib/ui-toast";
 import { useT } from "@/lib/i18n";
 import { lastSeenText, userLabel, type ProfileSummary } from "@/lib/chat-format";
 import {
@@ -167,7 +167,7 @@ export function DiscordProfileCardView({
       window.dispatchEvent(new CustomEvent("matchat:open-chat", { detail: { chatId } }));
       onClose?.();
     } catch (err) {
-      toast.error((err as Error)?.message || "Couldn't send message");
+      toastBad((err as Error)?.message || "Couldn't send message");
     } finally {
       setSendingMsg(false);
     }
@@ -296,6 +296,7 @@ export function DiscordProfileCardView({
   return (
     <div
       data-discord-popout=""
+      role="presentation"
       onMouseEnter={handleHoverEnter}
       onMouseLeave={handleHoverLeave}
       data-card-frame={style?.cardFrame && style.cardFrame !== "none" ? style.cardFrame : undefined}
@@ -670,6 +671,7 @@ export function DiscordProfilePopoutOverlay({
         ref={cardRef}
         style={posStyle}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
         className="modal-in max-h-[calc(100dvh-32px)] max-w-[calc(100vw-24px)] overflow-y-auto rounded-2xl"
         role="dialog"
         aria-label={t("User Profile Popout")}

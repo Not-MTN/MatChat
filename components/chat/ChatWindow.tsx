@@ -2,7 +2,7 @@
 import { Trans, useT } from "@/lib/i18n";
 import { ReportDialog } from "@/components/chat/ReportForm";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastInfo } from "@/lib/ui-toast";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { chatTitle, isTempId } from "@/lib/chat-format";
 import { countUsage } from "@/lib/usage-stats";
@@ -529,7 +529,7 @@ export function ChatWindow({
     if ((!content && attachments.length === 0) || sendMessage.isPending || editMessage.isPending) return;
     // A secret chat cannot send until the counterpart's key has arrived.
     if (isSecret && secretReady !== "ready") {
-      toast("Waiting for the other person's key…");
+      toastInfo("Waiting for the other person's key…");
       return;
     }
 
@@ -611,7 +611,7 @@ export function ChatWindow({
           );
         } catch (err) {
           sendAttempt.current = { content, key: clientKey, failed: true };
-          toast((err as Error)?.message || "Couldn't encrypt the message");
+          toastInfo((err as Error)?.message || "Couldn't encrypt the message");
         }
       })();
       return;
@@ -678,7 +678,7 @@ export function ChatWindow({
    */
   const notAvailable = useCallback(
     (what: string) =>
-      toast(`${what} aren't available`, {
+      toastInfo(`${what} aren't available`, {
         description: "This build has no calling infrastructure yet.",
       }),
     []
@@ -796,7 +796,7 @@ export function ChatWindow({
             );
           } catch (err) {
             console.error(err);
-            toast((err as Error)?.message || "Couldn't encrypt the message");
+            toastInfo((err as Error)?.message || "Couldn't encrypt the message");
           }
         })();
         return;
@@ -982,9 +982,9 @@ export function ChatWindow({
     url.searchParams.set("m", message.id);
     try {
       await navigator.clipboard.writeText(url.toString());
-      toast("Link copied", { description: "Anyone in this chat can open it." });
+      toastInfo("Link copied", { description: "Anyone in this chat can open it." });
     } catch {
-      toast.error("Couldn't copy the link");
+      toastBad("Couldn't copy the link");
     }
   };
 
@@ -992,7 +992,7 @@ export function ChatWindow({
     closeAllPopovers();
     if (!message.content || message.deletedAt) return;
     await navigator.clipboard.writeText(message.content);
-    toast("Message copied");
+    toastInfo("Message copied");
   };
 
   /**
@@ -1005,11 +1005,11 @@ export function ChatWindow({
       .filter((m) => !m.deletedAt && m.content && !m.timedSeconds)
       .map((m) => `${senderLabel(m)}: ${m.content}`);
     if (lines.length === 0) {
-      toast("Nothing to copy");
+      toastInfo("Nothing to copy");
       return;
     }
     await navigator.clipboard.writeText(lines.join("\n"));
-    toast(`${lines.length} ${lines.length === 1 ? "message" : "messages"} copied`);
+    toastInfo(`${lines.length} ${lines.length === 1 ? "message" : "messages"} copied`);
     clearSelection();
   }, [selectedMessages, clearSelection]);
 
@@ -1021,11 +1021,11 @@ export function ChatWindow({
     const forwardable = selectedMessages.filter((m) => !m.timedSeconds);
     const skipped = selectedMessages.length - forwardable.length;
     if (forwardable.length === 0) {
-      toast("Timed media can't be forwarded");
+      toastInfo("Timed media can't be forwarded");
       return;
     }
     if (skipped > 0) {
-      toast(`${skipped} timed ${skipped === 1 ? "message" : "messages"} can't be forwarded`);
+      toastInfo(`${skipped} timed ${skipped === 1 ? "message" : "messages"} can't be forwarded`);
     }
     setForwarding(forwardable);
   }, [selectedMessages]);
@@ -1045,7 +1045,7 @@ export function ChatWindow({
       }
       deleteMessage.mutate(m.id);
     }
-    toast(`${targets.length} ${targets.length === 1 ? "message" : "messages"} deleted`, {
+    toastInfo(`${targets.length} ${targets.length === 1 ? "message" : "messages"} deleted`, {
       description: "They're gone for everyone in this chat.",
     });
   }, [selectedMessages, currentUserId, clearSelection, deleteMessage, discardMessage]);
@@ -1089,14 +1089,14 @@ export function ChatWindow({
     }
     deleteMessage.mutate(message.id, {
       onError: (err) => {
-        toast("Couldn't delete that message", { description: (err as Error)?.message });
+        toastInfo("Couldn't delete that message", { description: (err as Error)?.message });
       },
     });
 
     // Secret messages can't be restored (the server would have to accept the
     // plaintext back), so no Undo is offered there.
     const canUndo = !isSecret && message.attachments.length === 0 && !!message.content;
-    toast("Message deleted", {
+    toastInfo("Message deleted", {
       description: canUndo ? "It's gone for everyone in this chat." : "Attachments were removed too.",
       ...(canUndo
         ? {
@@ -1128,7 +1128,7 @@ export function ChatWindow({
     const message = messages.find((m) => m.id === messageId);
     if (!message) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      toast("Still unsent", { description: "You appear to be offline. Reconnect, then tap the message again." });
+      toastInfo("Still unsent", { description: "You appear to be offline. Reconnect, then tap the message again." });
       return;
     }
     discardMessage(messageId);
@@ -1146,7 +1146,7 @@ export function ChatWindow({
             ...(message.clientKey ? { clientKey: message.clientKey } : {}),
           })
         )
-        .catch((err) => toast((err as Error)?.message || "Couldn't encrypt the message"));
+        .catch((err) => toastInfo((err as Error)?.message || "Couldn't encrypt the message"));
       return;
     }
     sendMessageMutate({
@@ -1180,6 +1180,7 @@ export function ChatWindow({
   return (
     <div
       className="relative flex h-full min-w-0 flex-1 flex-col bg-canvas"
+      role="presentation"
       onDragOver={(e) => {
         // Only react to an actual file drag — dragging selected text over the
         // thread should not put the composer into "drop a file" mode.

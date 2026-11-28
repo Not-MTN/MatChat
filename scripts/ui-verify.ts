@@ -18970,17 +18970,17 @@ async function main() {
     );
 
     /*
-     * 8.4 — jsx-a11y is on, with the hard rules as errors and the "this div is
-     * interactive" rules pinned at a warning budget. Without the budget a new
-     * unlabelled div slips in silently; with it as an error the 61 existing
-     * pointer affordances would have to be rewritten in one commit.
+     * 8.4 — jsx-a11y is on, with the hard rules as errors and the whole warning
+     * budget pinned at zero: the pointer-affordance debt this used to allow has
+     * been rewritten (roles, keyboard handlers, sliders), and the cap is the
+     * ratchet that keeps a new unlabelled div from slipping in silently.
      */
     const eslint = read("eslint.config.mjs");
     check(eslint.includes('"jsx-a11y/alt-text": "error"'), "jsx-a11y is enabled");
     check(eslint.includes('"jsx-a11y/aria-role": "error"'), "…with the rules that catch real bugs as errors");
     check(
-      read("package.json").includes('"lint": "eslint --max-warnings 61"'),
-      "…and a warning budget, so the count can fall but never rise"
+      read("package.json").includes('"lint": "eslint --max-warnings 0"'),
+      "…and a warning budget of zero, so the debt cannot come back"
     );
 
     /*
@@ -19124,7 +19124,7 @@ async function main() {
     );
     const hooks = read("components/chat/use-chat-uploads.ts");
     check(
-      hooks.includes("uploadAbortRef") && hooks.includes('toast("Upload cancelled")'),
+      hooks.includes("uploadAbortRef") && hooks.includes('toastInfo("Upload cancelled")'),
       "…and a cancel is reported as a decision, not as 'Upload failed'"
     );
 
@@ -19763,7 +19763,7 @@ async function main() {
     const src = fs.readFileSync(join(resolve(__dirname, ".."), "components/music/ListeningBridge.tsx"), "utf8");
     check(src.includes('data-party-panel=""') && src.includes('data-party-listeners=""'), "party panel shows its listeners");
     check(src.includes("aria-expanded={drawerOpen}") && src.includes("aria-pressed={voted}"), "party panel and votes expose their state");
-    check(src.includes('toast.error(t("Could not update the listening party"))'), "failed party actions do not silently disappear");
+    check(src.includes('toastBad("Could not update the listening party")'), "failed party actions do not silently disappear");
     check(src.includes('action: "react"') && src.includes('action: "enqueue"') && src.includes('action: "popNext"'), "reactions, shared queue and host playback reach the party API");
   }
 

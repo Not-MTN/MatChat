@@ -1,6 +1,6 @@
 "use client";
 import { useCallback } from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { useMe, useUpdateMe } from "@/lib/chat-queries";
 import type { SavedProfileLook } from "@/lib/discord-profile";
 import { currentLookSnapshot, lookToProfileUpdate } from "@/lib/profile-looks";
@@ -22,7 +22,7 @@ export function useWearLook() {
       const before = currentLookSnapshot(me);
       updateMe.mutate(lookToProfileUpdate(look, me.profileStyle), {
         onSuccess: () => {
-          toast.success(message, {
+          toastOk(message, {
             // Undo is the only way back to the old look, so the toast stays
             // twice as long as an ordinary one.
             duration: 8000,
@@ -31,12 +31,12 @@ export function useWearLook() {
               onClick: () =>
                 updateMe.mutate(before, {
                   onError: (err) =>
-                    toast.error((err as Error)?.message || "Couldn't put your old look back"),
+                    toastBad((err as Error)?.message || "Couldn't put your old look back"),
                 }),
             },
           });
         },
-        onError: (err) => toast.error((err as Error)?.message || "Couldn't copy this look"),
+        onError: (err) => toastBad((err as Error)?.message || "Couldn't copy this look"),
       });
     },
     [me, updateMe]

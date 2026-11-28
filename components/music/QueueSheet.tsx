@@ -3,7 +3,7 @@ import { useT as useUiText } from "@/lib/i18n";
 import { useT as usePersianText, Trans as PersianText } from "@/lib/i18n";
 import React, { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import {
   clearQueue,
   getQueue,
@@ -62,7 +62,7 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
       .filter((t) => t.provider === "matchat")
       .map((t) => t.trackId)
       .slice(0, 100);
-    if (!songIds.length) { toast.error(localizedUi("There are no catalog songs to save")); return; }
+    if (!songIds.length) { toastBad("There are no catalog songs to save"); return; }
     setSaving(true);
     try {
       const res = await fetch("/api/music/playlists", {
@@ -78,15 +78,15 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
       });
       if (!res.ok) {
         const d = (await res.json().catch(() => null)) as { error?: string } | null;
-        toast.error(d?.error || localizedUi("Could not save playlist"));
+        toastBad(d?.error || localizedUi("Could not save playlist"));
         return;
       }
-      toast.success(localizedUi("Saved queue as playlist!"));
+      toastOk("Saved queue as playlist!");
       setPlaylistTitle("");
       setSaveOpen(false);
       void qc.invalidateQueries({ queryKey: ["music", "playlists"] });
     } catch {
-      toast.error(localizedUi("Could not save playlist"));
+      toastBad("Could not save playlist");
     } finally {
       setSaving(false);
     }
@@ -94,12 +94,23 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
 
   return (
     <div className="music-root fixed inset-0 z-[65]" data-queue-sheet="" role="presentation">
-      <div className="mc-backdrop fade-in absolute inset-0" onClick={onClose} />
+      <div
+        className="mc-backdrop fade-in absolute inset-0"
+        onClick={onClose}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        role="presentation"
+      />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={translateStaticLabel("Play queue")}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
         className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[86dvh] w-full max-w-lg flex-col rounded-t-3xl border border-line/60 bg-panel pb-[env(safe-area-inset-bottom)] shadow-modal sm:bottom-auto sm:top-1/2 sm:max-h-[min(600px,86vh)] sm:-translate-y-1/2 sm:rounded-3xl"
       >
         {/* Header + Smart Controls */}

@@ -1,7 +1,7 @@
 "use client";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastBad } from "@/lib/ui-toast";
 import { useCreatePoll } from "@/lib/chat-queries";
 import { Modal } from "@/components/ui/Modal";
 
@@ -80,7 +80,7 @@ function Body({
     if (!canSend) return;
     const instant = closesAt ? new Date(closesAt) : null;
     if (instant && (!Number.isFinite(instant.getTime()) || instant.getTime() <= Date.now() + 30_000)) {
-      toast.error(translateStaticLabel("Choose a closing time at least 30 seconds from now.")); return;
+      toastBad("Choose a closing time at least 30 seconds from now."); return;
     }
     const payload = { chatId, question: question.trim(), options: filled, allowMultiple, anonymous, closesAt: instant?.toISOString() ?? null };
     create.mutate(payload, {
@@ -88,7 +88,7 @@ function Body({
         onCreated({ pollId: result.pollId, messageId: result.messageId });
         onClose();
       },
-      onError: (err) => toast.error(err instanceof Error ? err.message : "Couldn't create the poll"),
+      onError: (err) => toastBad(err instanceof Error ? err.message : "Couldn't create the poll"),
     });
   };
 

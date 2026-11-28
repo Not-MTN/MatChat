@@ -3,7 +3,7 @@ import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
 import React, { useCallback, useEffect, useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import {
   useChangePassword,
   useDeleteAccount,
@@ -88,10 +88,10 @@ function ChangePasswordSection() {
           setCurrent("");
           setNext("");
           setConfirm("");
-          toast.success("Password changed");
+          toastOk("Password changed");
         },
         onError: (err) => {
-          toast.error((err as Error)?.message || "Couldn't change your password");
+          toastBad((err as Error)?.message || "Couldn't change your password");
         },
       }
     );
@@ -227,13 +227,13 @@ function PasskeysSection() {
           (res.error as { message?: string }).message ||
           (res.error as { code?: string }).code ||
           "Couldn't add the passkey.";
-        toast.error(message);
+        toastBad(message);
       } else {
-        toast.success("Passkey added");
+        toastOk("Passkey added");
         load();
       }
     } catch {
-      toast.error("Couldn't add the passkey.");
+      toastBad("Couldn't add the passkey.");
     } finally {
       setBusy(false);
     }
@@ -249,13 +249,13 @@ function PasskeysSection() {
       .deletePasskey({ id })
       .then((res) => {
         if (res.error) {
-          toast.error((res.error as { message?: string }).message ?? "Couldn't remove that passkey.");
+          toastBad((res.error as { message?: string }).message ?? "Couldn't remove that passkey.");
         } else {
-          toast.success("Passkey removed");
+          toastOk("Passkey removed");
           load();
         }
       })
-      .catch(() => toast.error("Couldn't remove that passkey."));
+      .catch(() => toastBad("Couldn't remove that passkey."));
   };
 
   return (
@@ -330,8 +330,8 @@ function ActiveSessionsSection() {
     }
     setConfirmId(null);
     revoke.mutate(session.id, {
-      onSuccess: () => toast.success("Session signed out"),
-      onError: (err) => toast.error((err as Error)?.message || "Couldn't sign out that session"),
+      onSuccess: () => toastOk("Session signed out"),
+      onError: (err) => toastBad((err as Error)?.message || "Couldn't sign out that session"),
     });
   };
 
@@ -344,12 +344,12 @@ function ActiveSessionsSection() {
     setConfirmAll(false);
     revokeOthers.mutate(undefined, {
       onSuccess: (res) =>
-        toast.success(
+        toastOk(
           res.revokedCount > 0
             ? `Signed out ${res.revokedCount} other device${res.revokedCount === 1 ? "" : "s"}`
             : "No other active sessions"
         ),
-      onError: (err) => toast.error((err as Error)?.message || "Couldn't sign out other devices"),
+      onError: (err) => toastBad((err as Error)?.message || "Couldn't sign out other devices"),
     });
   };
 
@@ -561,7 +561,7 @@ function DeleteAccountSection() {
         onSuccess: () => signOutAndLeave(),
         onError: (err) => {
           setArm(false);
-          toast.error((err as Error)?.message || "Couldn't delete your account");
+          toastBad((err as Error)?.message || "Couldn't delete your account");
         },
       }
     );

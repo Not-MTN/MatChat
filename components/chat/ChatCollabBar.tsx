@@ -6,7 +6,7 @@ import { Modal } from "@/components/ui/Modal";
 import { useT } from "@/lib/i18n";
 import { subscribeRealtime } from "@/lib/realtime-client";
 import { useChatToolRequest } from "@/lib/chat-tools";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import {
   ArcadePadIcon,
   ChecklistSquareIcon,
@@ -225,7 +225,7 @@ export function ChatCollabBar({
       setListTitle("");
       setListRawItems("");
       void qc.invalidateQueries({ queryKey: ["chat-checklists", chatId] });
-      toast.success(t("Checklist created"));
+      toastOk("Checklist created");
     }
   };
 
@@ -269,7 +269,7 @@ export function ChatCollabBar({
     if (res.ok) {
       setTourTitle("");
       void qc.invalidateQueries({ queryKey: ["chat-tournaments", chatId] });
-      toast.success(t("Bracket tournament created!"));
+      toastOk("Bracket tournament created!");
     }
   };
 
@@ -284,7 +284,7 @@ export function ChatCollabBar({
       body: JSON.stringify({ tournamentId, chatId, action, ...extra }),
     });
     const d = (await res.json().catch(() => null)) as { error?: string } | null;
-    if (!res.ok) toast.error(d?.error || t("Could not update bracket"));
+    if (!res.ok) toastBad(d?.error || t("Could not update bracket"));
     void qc.invalidateQueries({ queryKey: ["chat-tournaments", chatId] });
   };
 
@@ -296,7 +296,7 @@ export function ChatCollabBar({
     });
     if (res.ok) {
       void qc.invalidateQueries({ queryKey: ["chat-party-games", chatId] });
-      toast.success(t("Party Arcade started!"));
+      toastOk("Party Arcade started!");
     }
   };
 
@@ -1146,7 +1146,7 @@ export function ChatCollabBar({
                             activeParty.kind === "word_duel" &&
                             partyGuess.trim().length !== 5
                           ) {
-                            toast.error(t("Enter a 5-letter word"));
+                            toastBad("Enter a 5-letter word");
                             return;
                           }
                           void actParty(activeParty.id, "guess", {
@@ -1170,7 +1170,7 @@ export function ChatCollabBar({
                           activeParty.kind === "word_duel" &&
                           partyGuess.trim().length !== 5
                         ) {
-                          toast.error(t("Enter a 5-letter word"));
+                          toastBad("Enter a 5-letter word");
                           return;
                         }
                         void actParty(activeParty.id, "guess", {

@@ -1,0 +1,5 @@
+{
+  "$comment": "Ceilings for npm run verify:bundle — measured 2026-11 from a production build (total client JS 3354 kB, largest chunk 613 kB) with ~10% headroom. Raise deliberately alongside the change that adds the weight.",
+  "totalClientJsKb": 3700,
+  "maxChunkKb": 680
+}

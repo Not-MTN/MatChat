@@ -1,6 +1,6 @@
 "use client";
 import React, { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { useT } from "@/lib/i18n";
 import { userLabel, type ProfileSummary } from "@/lib/chat-format";
 import { useUpdateMe } from "@/lib/chat-queries";
@@ -106,9 +106,9 @@ export function DiscordUserBar({
       { presenceStatus: mode },
       {
         onSuccess: () => {
-          toast.success(`${t("Status")}: ${t(PRESENCE_META[mode].label)}`);
+          toastOk(`${t("Status")}: ${t(PRESENCE_META[mode].label)}`);
         },
-        onError: () => toast.error(t("Could not update status")),
+        onError: () => toastBad("Could not update status"),
       }
     );
   };
@@ -126,11 +126,11 @@ export function DiscordUserBar({
       {
         onSuccess: () => {
           setEditingStatus(false);
-          toast.success(
+          toastOk(
             trimmed || em ? t("Custom status updated") : t("Custom status cleared")
           );
         },
-        onError: () => toast.error(t("Could not update status")),
+        onError: () => toastBad("Could not update status"),
       }
     );
   };
@@ -141,9 +141,9 @@ export function DiscordUserBar({
       {
         onSuccess: () => {
           setEditingStatus(false);
-          toast.success(t("Custom status cleared"));
+          toastOk("Custom status cleared");
         },
-        onError: () => toast.error(t("Could not update status")),
+        onError: () => toastBad("Could not update status"),
       }
     );
   };

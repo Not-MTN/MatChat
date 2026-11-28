@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import { useT } from "@/lib/i18n";
 import { Avatar } from "@/components/ui/Avatar";
 import { RowSkeletonList } from "@/components/ui/RowSkeleton";
@@ -348,11 +348,11 @@ function EditMyGroupProfileModal({
         }),
       });
       if (!res.ok) throw new Error(t("Could not save your card for this group"));
-      toast.success(t("Saved for this group"));
+      toastOk("Saved for this group");
       onSaved();
       onClose();
     } catch (err) {
-      toast.error((err as Error)?.message || t("Could not save"));
+      toastBad((err as Error)?.message || t("Could not save"));
     } finally {
       setSaving(false);
     }
@@ -498,9 +498,9 @@ function ManageGroupRolesModal({
       setName("");
       setSelectedRoleId(created.role.id);
       onChanged();
-      toast.success(t("Role created"));
+      toastOk("Role created");
     } catch (err) {
-      toast.error((err as Error)?.message || t("Could not create role"));
+      toastBad((err as Error)?.message || t("Could not create role"));
     } finally {
       setBusy(false);
     }
@@ -515,7 +515,7 @@ function ManageGroupRolesModal({
       );
       if (selectedRoleId === roleId) setSelectedRoleId(null);
       onChanged();
-      toast(t("Role deleted"));
+      toastInfo("Role deleted");
     } finally {
       setBusy(false);
     }

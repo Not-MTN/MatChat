@@ -2,7 +2,7 @@
 
 import React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import { useT } from "@/lib/i18n";
 import { getPlayerState, isVoiceMessageTrack } from "@/lib/player";
 import { sendPayload } from "@/lib/chat-queries";
@@ -54,14 +54,14 @@ export function SlashCommandPalette({
       run: async () => {
         const st = getPlayerState();
         if (!st.current || isVoiceMessageTrack(st.current)) {
-          toast.error(t("Play a song first to share Now Playing"));
+          toastBad("Play a song first to share Now Playing");
           return;
         }
         setDraft("");
         try {
           await sendPayload(chatId, musicSharePayload(st.current));
         } catch {
-          toast.error(t("Could not share current song"));
+          toastBad("Could not share current song");
         }
       },
     },
@@ -98,7 +98,7 @@ export function SlashCommandPalette({
       run: async () => {
         if (!argText) {
           setDraft("/status ");
-          toast(t("Type your status after /status and tap to apply"));
+          toastInfo("Type your status after /status and tap to apply");
           return;
         }
         setDraft("");
@@ -110,9 +110,9 @@ export function SlashCommandPalette({
           });
           if (!res.ok) throw new Error("Failed");
           void qc.invalidateQueries({ queryKey: ["me"] });
-          toast.success(t("Custom status updated"));
+          toastOk("Custom status updated");
         } catch {
-          toast.error(t("Could not update status"));
+          toastBad("Could not update status");
         }
       },
     },

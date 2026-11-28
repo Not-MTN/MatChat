@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useT } from "@/lib/i18n";
-import { toast } from "sonner";
+import { toastBad } from "@/lib/ui-toast";
 import { Avatar } from "@/components/ui/Avatar";
 import { CallPreflight } from "./CallPreflight";
 import { subscribeRealtime } from "@/lib/realtime-client";
@@ -214,7 +214,7 @@ export function IncomingCallBanner({
   const answer = (withVideo: boolean) => {
     void acceptIncomingCall(currentUserId, withVideo).then((cid) => {
       if (cid) onAcceptOpenChat(cid);
-      else toast.error(t("Could not answer. Check microphone permission and try again."));
+      else toastBad("Could not answer. Check microphone permission and try again.");
     });
   };
 

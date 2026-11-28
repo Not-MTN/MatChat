@@ -3,7 +3,7 @@ import { useT as usePersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import type { ChatSummary } from "@/lib/chat-format";
 import {
   chatTitle,
@@ -174,8 +174,8 @@ export function ChatList({
       updateFlags.mutate(
         { chatId: chat.id, patch },
         {
-          onSuccess: () => toast.success(done),
-          onError: (err) => toast.error((err as Error)?.message ?? "Couldn't update this chat"),
+          onSuccess: () => toastOk(done),
+          onError: (err) => toastBad((err as Error)?.message ?? "Couldn't update this chat"),
         }
       );
     },
@@ -200,12 +200,12 @@ export function ChatList({
          */
         leaveChat.mutate(chat.id, {
           onSuccess: () => {
-            toast(`Removed ${chatTitle(chat)}`, {
+            toastInfo(`Removed ${chatTitle(chat)}`, {
               description: "It's out of your list — nothing was deleted.",
               action: { label: "Undo", onClick: () => restoreChat.mutate(chat.id) },
             });
           },
-          onError: (err) => toast.error((err as Error)?.message ?? "Couldn't remove this chat"),
+          onError: (err) => toastBad((err as Error)?.message ?? "Couldn't remove this chat"),
         });
       } else if (action === "archive") {
         patchChat(
@@ -245,7 +245,7 @@ export function ChatList({
   const commitPinnedOrder = useCallback(
     (orderedIds: string[]) => {
       reorderPinnedChats.mutate(orderedIds, {
-        onError: (err) => toast.error((err as Error)?.message ?? "Couldn't reorder chats"),
+        onError: (err) => toastBad((err as Error)?.message ?? "Couldn't reorder chats"),
       });
     },
     [reorderPinnedChats]
@@ -349,7 +349,7 @@ export function ChatList({
                   document.body.appendChild(a);
                   a.click();
                   a.remove();
-                  toast("Export started — check your downloads");
+                  toastInfo("Export started — check your downloads");
                 }}
                 className="w-full px-4 py-2 text-start text-[14px] text-ink transition-colors hover:bg-hover-2 focus:bg-hover-2 focus:outline-none"
               >

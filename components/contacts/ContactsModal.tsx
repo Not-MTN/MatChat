@@ -2,7 +2,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastInfo, toastOk } from "@/lib/ui-toast";
 import {
   useAddContact,
   useContacts,
@@ -98,9 +98,9 @@ function Body({
       {
         onSuccess: () => {
           setEditId(null);
-          toast.success("Contact updated");
+          toastOk("Contact updated");
         },
-        onError: (err) => toast((err as Error)?.message || "Couldn't update that contact"),
+        onError: (err) => toastInfo((err as Error)?.message || "Couldn't update that contact"),
       }
     );
   };
@@ -113,19 +113,19 @@ function Body({
         onClose();
         onOpenChat(chat.id);
       },
-      onError: (err) => toast((err as Error)?.message || "Couldn't open that chat"),
+      onError: (err) => toastInfo((err as Error)?.message || "Couldn't open that chat"),
     });
   };
 
   const doAdd = (userId: string) => {
     addContact.mutate(userId, {
-      onError: (err) => toast((err as Error)?.message || "Couldn't add that person"),
+      onError: (err) => toastInfo((err as Error)?.message || "Couldn't add that person"),
     });
   };
 
   const doRemove = (userId: string) => {
     removeContact.mutate(userId, {
-      onError: (err) => toast((err as Error)?.message || "Couldn't remove that contact"),
+      onError: (err) => toastInfo((err as Error)?.message || "Couldn't remove that contact"),
     });
   };
 
@@ -137,13 +137,13 @@ function Body({
       : parseCsv(text);
 
     if (people.length === 0) {
-      toast("No email or username entries found in that file.");
+      toastInfo("No email or username entries found in that file.");
       return;
     }
     importContacts.mutate(people, {
       onSuccess: (r) => {
         if (r.added === 0 && r.already === 0) {
-          toast(`None of those ${r.notFound} entries matched a MatChat account.`);
+          toastInfo(`None of those ${r.notFound} entries matched a MatChat account.`);
           return;
         }
         const parts = [
@@ -151,9 +151,9 @@ function Body({
           r.already > 0 ? `${r.already} already saved` : null,
           r.notFound > 0 ? `${r.notFound} not on MatChat` : null,
         ].filter(Boolean);
-        toast.success(parts.join(" · "));
+        toastOk(parts.join(" · "));
       },
-      onError: (err) => toast((err as Error)?.message || "Import failed"),
+      onError: (err) => toastInfo((err as Error)?.message || "Import failed"),
     });
   };
 

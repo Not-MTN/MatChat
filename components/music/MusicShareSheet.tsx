@@ -36,7 +36,17 @@ export function MusicShareSheet({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center" role="presentation">
-      <div className="mc-backdrop absolute inset-0" onClick={close} />
+      <div
+        className="mc-backdrop absolute inset-0"
+        onClick={close}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            close();
+          }
+        }}
+        role="presentation"
+      />
       <div className="relative z-10 mb-4 w-full max-w-sm px-3 sm:mb-0">
         {submenu === "choose" ? (
           <div className="modal-in overflow-hidden rounded-2xl border border-line/60 bg-pop shadow-pop">

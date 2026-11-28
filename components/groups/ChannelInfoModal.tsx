@@ -2,7 +2,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import {
   useAddChannelMembers,
   useChannelDetail,
@@ -113,30 +113,30 @@ function Body({
       onSuccess: () => {
         setEditingName(false);
         setNameSaving(false);
-        toast.success("Channel renamed");
+        toastOk("Channel renamed");
       },
       onError: (err) => {
         setNameSaving(false);
-        toast((err as Error)?.message || "Couldn't rename the channel");
+        toastInfo((err as Error)?.message || "Couldn't rename the channel");
       },
     });
   };
 
   const doRemove = (userId: string, label: string) => {
     remove.mutate(userId, {
-      onSuccess: () => toast.success(`${label} removed`),
-      onError: (err) => toast((err as Error)?.message || "Couldn't remove that subscriber"),
+      onSuccess: () => toastOk(`${label} removed`),
+      onError: (err) => toastInfo((err as Error)?.message || "Couldn't remove that subscriber"),
     });
   };
 
   const doAdd = (u: { id: string; username: string; name: string | null; displayName: string | null; image: string | null }) => {
     if (maxOthers <= 0) {
-      toast(`This channel is full (${MAX_CHANNEL_MEMBERS} people)`);
+      toastInfo(`This channel is full (${MAX_CHANNEL_MEMBERS} people)`);
       return;
     }
     add.mutate([u.id], {
-      onSuccess: () => toast.success(`${userLabel(u)} added`),
-      onError: (err) => toast((err as Error)?.message || "Couldn't add that person"),
+      onSuccess: () => toastOk(`${userLabel(u)} added`),
+      onError: (err) => toastInfo((err as Error)?.message || "Couldn't add that person"),
     });
   };
 
@@ -154,11 +154,11 @@ function Body({
         onSuccess: () => {
           setDescSaving(false);
           setEditingDesc(false);
-          toast.success("Description updated");
+          toastOk("Description updated");
         },
         onError: (err) => {
           setDescSaving(false);
-          toast((err as Error)?.message || "Couldn't update the description");
+          toastInfo((err as Error)?.message || "Couldn't update the description");
         },
       }
     );
@@ -168,8 +168,8 @@ function Body({
       { isPublic },
       {
         onSuccess: () =>
-          toast.success(isPublic ? "Channel is now public" : "Channel is now private"),
-        onError: (err) => toast((err as Error)?.message || "Couldn't change visibility"),
+          toastOk(isPublic ? "Channel is now public" : "Channel is now private"),
+        onError: (err) => toastInfo((err as Error)?.message || "Couldn't change visibility"),
       }
     );
   };
@@ -179,8 +179,8 @@ function Body({
       { userId, role },
       {
         onSuccess: () =>
-          toast.success(role === "admin" ? "Now an admin — they can post" : "Posting rights removed"),
-        onError: (err) => toast((err as Error)?.message || "Couldn't change that role"),
+          toastOk(role === "admin" ? "Now an admin — they can post" : "Posting rights removed"),
+        onError: (err) => toastInfo((err as Error)?.message || "Couldn't change that role"),
       }
     );
   };
@@ -191,12 +191,12 @@ function Body({
     remove.mutate(myId, {
       onSuccess: () => {
         onLeft(channel.id);
-        toast(`Unsubscribed from ${name}`, {
+        toastInfo(`Unsubscribed from ${name}`, {
           description: "Its posts will stop arriving.",
           action: { label: "Undo", onClick: () => rejoin.mutate(channel.id) },
         });
       },
-      onError: (err) => toast((err as Error)?.message || "Couldn't unsubscribe"),
+      onError: (err) => toastInfo((err as Error)?.message || "Couldn't unsubscribe"),
     });
   };
 
@@ -204,10 +204,10 @@ function Body({
     if (!channel) return;
     deleteChannel.mutate(channel.id, {
       onSuccess: () => {
-        toast.success("Channel deleted");
+        toastOk("Channel deleted");
         onLeft(channel.id);
       },
-      onError: (err) => toast.error((err as Error)?.message || "Couldn't delete the channel"),
+      onError: (err) => toastBad((err as Error)?.message || "Couldn't delete the channel"),
     });
   };
 

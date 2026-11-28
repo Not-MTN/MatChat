@@ -11,6 +11,7 @@ import {
 import { MusicPlayerBridge } from "@/components/music/MusicPlayerBridge";
 import { setHapticsEnabled } from "@/lib/haptics";
 import { setSoundsEnabled } from "@/lib/sounds";
+import { setUiLanguage } from "@/lib/ui-toast";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
@@ -89,6 +90,12 @@ function PrefsProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setSoundsEnabled(prefs.sounds);
   }, [prefs.sounds]);
+
+  // Toasts fire from plain callbacks too — keep the module-level language
+  // mirror (lib/ui-toast.ts) current so feedback lands in the user's language.
+  useEffect(() => {
+    setUiLanguage(prefs.language);
+  }, [prefs.language]);
 
   useEffect(() => {
     if (!ready) return;

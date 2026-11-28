@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useT } from "@/lib/i18n";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import { clearUsage, readUsage, usageRows, usageTotal } from "@/lib/usage-stats";
 
 /**
@@ -36,7 +36,7 @@ export function UsageRow() {
   const clear = () => {
     clearUsage();
     setTally(readUsage());
-    toast(t("Cleared the usage tally"));
+    toastInfo("Cleared the usage tally");
   };
 
   return (

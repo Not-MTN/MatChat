@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { Modal } from "@/components/ui/Modal";
 import { useT } from "@/lib/i18n";
 import { useChats } from "@/lib/chat-queries";
@@ -40,7 +40,7 @@ export function CreateUserPlaylistModal({
     e.preventDefault();
     if (!title.trim()) return;
     if (visibility === "collaborative" && !chatId) {
-      toast.error(t("Select a group for this collaborative playlist"));
+      toastBad("Select a group for this collaborative playlist");
       return;
     }
     try {
@@ -52,13 +52,13 @@ export function CreateUserPlaylistModal({
         chatId: visibility === "collaborative" ? chatId : null,
         songIds: initialSongId ? [initialSongId] : undefined,
       });
-      toast.success(t("Playlist created"));
+      toastOk("Playlist created");
       setTitle("");
       setDescription("");
       onCreated?.(res.playlist.id);
       onClose();
     } catch (err) {
-      toast.error((err as Error)?.message || t("Could not create playlist"));
+      toastBad((err as Error)?.message || t("Could not create playlist"));
     }
   };
 
@@ -246,10 +246,10 @@ export function AddSongToUserPlaylistModal({
                       op: "add",
                       songIds: [songId],
                     });
-                    toast.success(`${t("Added to")} ${pl.title}`);
+                    toastOk(`${t("Added to")} ${pl.title}`);
                     onClose();
                   } catch (err) {
-                    toast.error((err as Error)?.message || t("Could not add song"));
+                    toastBad((err as Error)?.message || t("Could not add song"));
                   }
                 }}
                 className="flex w-full items-center justify-between rounded-xl border border-line bg-inset/40 px-3 py-2.5 text-start hover:bg-hover"

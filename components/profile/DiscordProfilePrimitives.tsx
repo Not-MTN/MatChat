@@ -680,10 +680,20 @@ export function ProfileExtendedShowcase({
             <div
               className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
               onClick={() => setActiveHighlightIdx(null)}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setActiveHighlightIdx(null);
+                }
+              }}
+              role="presentation"
             >
               <div
                 className="w-full max-w-xs overflow-hidden rounded-2xl border border-white/15 bg-panel shadow-2xl"
                 onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                role="presentation"
               >
                 {highlights[activeHighlightIdx]!.mediaUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
@@ -1113,6 +1123,7 @@ export function DiscordBadgeRow({
           <span
             key={id}
             className="relative inline-flex"
+            role="img"
             onMouseEnter={() => setHovered(id)}
             onMouseLeave={() => setHovered((prev) => (prev === id ? null : prev))}
             onFocus={() => setHovered(id)}

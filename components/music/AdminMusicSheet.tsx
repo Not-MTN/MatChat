@@ -18,7 +18,7 @@ import {
   formatDuration,
   type UploadMeta,
 } from "@/components/chat/uploads";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import { coverTagToFile, readAudioTags, type TagTextField } from "@/lib/music/audio-tags";
 import { isUsableName, looksLikeJunkName } from "@/lib/music/name-quality";
 import { lyricMatchKey } from "@/lib/music/lyrics";
@@ -92,7 +92,17 @@ export function AdminMusicSheet({ open, onClose }: { open: boolean; onClose: () 
 
   return (
     <div className="music-root fixed inset-0 z-[60]" data-admin-music="">
-      <div className="mc-backdrop fade-in absolute inset-0" onClick={onClose} />
+      <div
+        className="mc-backdrop fade-in absolute inset-0"
+        onClick={onClose}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        role="presentation"
+      />
       <div
         role="dialog"
         aria-modal="true"
@@ -228,7 +238,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
     } catch (err) {
       if (seq !== artSeq.current) return;
       setArtProg(null);
-      toast.error((err as Error)?.message || "Cover upload failed");
+      toastBad((err as Error)?.message || "Cover upload failed");
     }
   }, []);
 
@@ -399,7 +409,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
     } catch (err) {
       if (seq !== audioSeq.current) return;
       setAudioProg(null);
-      toast.error((err as Error)?.message || "Audio upload failed");
+      toastBad((err as Error)?.message || "Audio upload failed");
     }
   }, [autoDetect]);
 
@@ -436,13 +446,13 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
         ...(meta.chorusSec.trim() && Number(meta.chorusSec) >= 0 ? { chorusStartMs: Math.round(Number(meta.chorusSec) * 1000) } : {}),
         ...(meta.canvasVideoUrl.trim() ? { canvasUrl: meta.canvasVideoUrl.trim() } : {}),
       });
-      toast.success(`“${meta.title.trim()}” added`);
+      toastOk(`“${meta.title.trim()}” added`);
       saveLastMeta({ artist: meta.artist.trim(), album: meta.album.trim(), genre: meta.genre.trim(), year: meta.year.trim() });
       setMeta((m) => ({ ...m, title: "" }));
       setAudio(null); setLocalAudioFile(null); setDurationMs(null); audioSeq.current++; setAudioProg(null); setAudioSha(null); setSyncedLyrics(null); setWavePeaks(null);
       onAdded();
     } catch (err) {
-      toast.error((err as Error)?.message || "Couldn't add the song");
+      toastBad((err as Error)?.message || "Couldn't add the song");
     } finally { setBusy(false); }
   };
 
@@ -458,8 +468,8 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
     const files = Array.from(e.dataTransfer.files);
     const audios = files.filter((f) => f.type.startsWith("audio/"));
     const images = files.filter((f) => f.type.startsWith("image/"));
-    if (!audios.length && !images.length) { toast.error("Drop audio and/or cover image"); return; }
-    if (audios.length > 1) toast("Dropped multiple audio files — use Bulk tab for faster album upload");
+    if (!audios.length && !images.length) { toastBad("Drop audio and/or cover image"); return; }
+    if (audios.length > 1) toastInfo("Dropped multiple audio files — use Bulk tab for faster album upload");
     void pickBoth(audios[0] ?? null, images[0] ?? null);
   }, [pickBoth]);
 
@@ -488,7 +498,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
   if (!art && artProg == null) missing.push("Cover art");
 
   return (
-    <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} data-add-song-form="" onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
+    <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} data-add-song-form="" role="presentation" onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
       {(audioProg != null || artProg != null) && (
         <div className="space-y-1.5">
           {audioProg != null && <div><p className="text-[11px] font-semibold text-accent"><PersianText text={"Audio ·"} /> {Math.round(audioProg * 100)}% {audioProg > 0.95 ? "— finalizing" : ""}</p><div className="mt-0.5 h-1 overflow-hidden rounded-full bg-inset"><div className="h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${Math.round(audioProg * 100)}%` }} /></div></div>}
@@ -500,7 +510,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
           <span className="text-lg" aria-hidden="true">🎵</span>
           <span className="text-[12px] font-semibold text-ink truncate max-w-[110px]">{audio ? audio.file.name.slice(0, 22) : localAudioFile ? localAudioFile.name.slice(0, 22) : localizedUi("Audio file *")}</span>
           <span className="text-[10px] text-fog">{audio ? formatBytes(audio.file.size) : localAudioFile ? formatBytes(localAudioFile.size) + " · uploading…" : "MP3, M4A, OGG…"}</span>
-          {(audio || localAudioFile) && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearAudio(); }} className="absolute end-1 top-1 rounded-full bg-panel px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
+          {(audio || localAudioFile) && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearAudio(); }} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); clearAudio(); } }} className="absolute end-1 top-1 rounded-full bg-panel px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
         <button type="button" onClick={() => artInput.current?.click()} className={`group relative flex min-h-24 flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border border-dashed p-3 text-center transition-colors ${art ? "border-accent/50 bg-accent/5" : "border-line hover:bg-hover"}`}>
           {art ? (
@@ -509,7 +519,7 @@ function AddSongForm({ onAdded }: { onAdded: () => void }) {
           ) : <><span className="text-lg" aria-hidden="true">🖼️</span><span className="text-[12px] font-semibold text-ink"><PersianText text={"Cover art *"} /></span><span className="text-[10px] text-fog">{detectionDone ? <PersianText text="Not found in file — pick one" /> : <PersianText text={"JPG / PNG (auto-compressed)"} />}</span></>}
           {art && coverFromTag ? <span className="rounded-full bg-accent/10 px-1.5 py-0.5 text-[9px] font-semibold text-accent"><PersianText text="from file" /></span> : null}
           {art && coverFromOnline ? <span className="rounded-full bg-accent/10 px-1.5 py-0.5 text-[9px] font-semibold text-accent"><PersianText text="found online" /></span> : null}
-          {art && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearArt(); }} className="absolute end-1 top-1 rounded-full bg-panel/90 px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
+          {art && <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); clearArt(); }} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); clearArt(); } }} className="absolute end-1 top-1 rounded-full bg-panel/90 px-1.5 py-0.5 text-[10px] text-mist hover:text-danger">✕</span>}
         </button>
       </div>
       <input ref={audioInput} type="file" accept="audio/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; if (f) void pickAudio(f); }} />
@@ -645,8 +655,8 @@ function ManageSongs() {
     }
     setDupGroups(groups);
     setScanRan(true);
-    if (bad.size === 0 && groups.length === 0) toast.success("No junk names or duplicates found in the catalog");
-    else toast(`${bad.size} junk name(s) · ${groups.length} duplicate group(s) — see the panels above the list`);
+    if (bad.size === 0 && groups.length === 0) toastOk("No junk names or duplicates found in the catalog");
+    else toastInfo(`${bad.size} junk name(s) · ${groups.length} duplicate group(s) — see the panels above the list`);
   }, [items]);
 
   /** Re-analyze one row from its stored audio: real BPM/key/waveform peaks and
@@ -688,9 +698,9 @@ function ManageSongs() {
         audioSha256: s.audioSha256 ?? sha,
         syncedLyrics: s.syncedLyrics ?? lyrics,
       });
-      toast.success(`“${s.title}” filled in`);
+      toastOk(`“${s.title}” filled in`);
     } catch (err) {
-      toast.error((err as Error).message || "Analysis failed");
+      toastBad((err as Error).message || "Analysis failed");
     } finally {
       setAnalyzingId(null);
     }
@@ -722,7 +732,7 @@ function ManageSongs() {
         syncedLyrics: s.syncedLyrics ?? (result.lyrics ?? null),
       });
     } catch {
-      toast.error("Couldn't check online — edit by hand");
+      toastBad("Couldn't check online — edit by hand");
       setEditing({
         id: s.id, title: s.title, artist: s.artist, album: s.album,
         genre: s.genre ?? "", year: s.year?.toString() ?? "",
@@ -748,9 +758,9 @@ function ManageSongs() {
         artworkUrl: `/api/music/files/${up.key.split("/").map(encodeURIComponent).join("/")}`,
         artworkKey: up.key,
       });
-      toast.success("Cover staged — press Save to apply it");
+      toastOk("Cover staged — press Save to apply it");
     } catch (e) {
-      toast.error((e as Error).message || "Cover upload failed");
+      toastBad((e as Error).message || "Cover upload failed");
     }
   };
 
@@ -812,12 +822,12 @@ function ManageSongs() {
                       <button type="button" onClick={() => {
                         deleteSong.mutate(r.id, {
                           onSuccess: () => {
-                            toast("Removed from catalog");
+                            toastInfo("Removed from catalog");
                             setDupGroups((gs) => gs
                               .map((x) => ({ ...x, rows: x.rows.filter((y) => y.id !== r.id) }))
                               .filter((x) => x.rows.length > 1));
                           },
-                          onError: (err) => toast.error((err as Error).message),
+                          onError: (err) => toastBad((err as Error).message),
                         });
                         setConfirmId(null);
                       }} className="rounded-full bg-danger/15 px-2.5 py-1 text-[11px] font-bold text-danger"><PersianText text="Delete" /></button>
@@ -866,7 +876,7 @@ function ManageSongs() {
                 <button type="button" onClick={() => setEditing({ id: s.id, title: s.title, artist: s.artist, album: s.album, genre: s.genre ?? "", year: s.year?.toString() ?? "", trackNumber: s.trackNumber != null ? String(s.trackNumber) : "" })} className="rounded-lg px-2 py-1 text-xs font-semibold text-accent" aria-label={`Edit ${s.title}`}>Edit</button>
                 {confirmId === s.id ? (
                   <span className="flex gap-1.5">
-                    <button type="button" onClick={() => { deleteSong.mutate(s.id, { onSuccess: () => toast("Removed from catalog"), onError: (err) => toast.error((err as Error).message) }); setConfirmId(null); }} className="rounded-full bg-danger/15 px-2.5 py-1 text-[11px] font-bold text-danger"><PersianText text={"Delete"} /></button>
+                    <button type="button" onClick={() => { deleteSong.mutate(s.id, { onSuccess: () => toastInfo("Removed from catalog"), onError: (err) => toastBad((err as Error).message) }); setConfirmId(null); }} className="rounded-full bg-danger/15 px-2.5 py-1 text-[11px] font-bold text-danger"><PersianText text={"Delete"} /></button>
                     <button type="button" onClick={() => setConfirmId(null)} className="rounded-full px-2 py-1 text-[11px] font-semibold text-mist"><PersianText text={"Keep"} /></button>
                   </span>
                 ) : (
@@ -877,9 +887,9 @@ function ManageSongs() {
                 <form className="grid gap-2 border-t border-line px-3 py-3" onSubmit={(event) => {
                   event.preventDefault();
                   const year = editing.year.trim();
-                  if (year && (!/^\d{4}$/.test(year) || Number(year) < 1900 || Number(year) > 2100)) { toast.error("Enter a year from 1900 to 2100"); return; }
+                  if (year && (!/^\d{4}$/.test(year) || Number(year) < 1900 || Number(year) > 2100)) { toastBad("Enter a year from 1900 to 2100"); return; }
                   const trackNumber = editing.trackNumber.trim();
-                  if (trackNumber && (!/^\d+$/.test(trackNumber) || Number(trackNumber) < 1 || Number(trackNumber) > 9999)) { toast.error("Enter a track number from 1 to 9999"); return; }
+                  if (trackNumber && (!/^\d+$/.test(trackNumber) || Number(trackNumber) < 1 || Number(trackNumber) > 9999)) { toastBad("Enter a track number from 1 to 9999"); return; }
                   updateSong.mutate({
                     id: editing.id, title: editing.title.trim(), artist: editing.artist.trim(), album: editing.album.trim(),
                     genre: editing.genre.trim() || null, year: year ? Number(year) : null,
@@ -887,7 +897,7 @@ function ManageSongs() {
                     ...(editing.syncedLyrics ? { syncedLyrics: editing.syncedLyrics } : {}),
                     ...(editing.artworkUrl && editing.artworkKey ? { artworkUrl: editing.artworkUrl, artworkKey: editing.artworkKey } : {}),
                   },
-                    { onSuccess: () => { toast.success("Song updated"); setEditing(null); }, onError: (err) => toast.error((err as Error).message) });
+                    { onSuccess: () => { toastOk("Song updated"); setEditing(null); }, onError: (err) => toastBad((err as Error).message) });
                 }}>
                   {(["title", "artist", "album", "genre", "year", "trackNumber"] as const).map((field) => <label key={field} className="text-xs capitalize text-mist">{field}
                     <input className="mc-input mt-1 w-full" value={editing[field]} required={field === "title" || field === "artist" || field === "album"}

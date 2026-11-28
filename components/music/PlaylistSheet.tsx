@@ -30,7 +30,7 @@ import {
 import { formatDuration } from "@/components/chat/uploads";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCurrentUserId } from "@/lib/current-user";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import { Artwork } from "./MiniPlayerBar";
 import { MUSIC_PAGE_PAD_BOTTOM } from "./music-section";
 import { songToTrack } from "@/lib/music/song-track";
@@ -82,7 +82,7 @@ export function PlaylistSheet({
   const moveSong = (index: number, offset: number) => {
     const target = index + offset;
     if (songsOp.isPending || target < 0 || target >= songs.length) return;
-    songsOp.mutate({ id: playlistId, op: "move", songId: songs[index]!.id, neighborId: songs[target]!.id, direction: offset < 0 ? "up" : "down" }, { onError: () => toast.error(localizedUi("Playlist changed or could not be updated. Try again.")) });
+    songsOp.mutate({ id: playlistId, op: "move", songId: songs[index]!.id, neighborId: songs[target]!.id, direction: offset < 0 ? "up" : "down" }, { onError: () => toastBad("Playlist changed or could not be updated. Try again.") });
   };
 
   const playAll = (start = 0) => {
@@ -135,7 +135,7 @@ export function PlaylistSheet({
                 onClick={() => {
                   deletePl.mutate(detail.id, {
                     onSuccess: () => {
-                      toast("Playlist deleted");
+                      toastInfo("Playlist deleted");
                       onBack();
                     },
                   });
@@ -245,9 +245,9 @@ export function PlaylistSheet({
                       });
                       if (!res.ok) throw new Error("Failed");
                       void qc.invalidateQueries({ queryKey: ["me"] });
-                      toast.success(localizedUi("Pinned playlist to your Discord Profile"));
+                      toastOk("Pinned playlist to your Discord Profile");
                     } catch {
-                      toast.error(localizedUi("Could not pin playlist"));
+                      toastBad("Could not pin playlist");
                     }
                   }}
                   className="rounded-full border border-line bg-panel px-3.5 py-2 text-[12px] font-semibold text-ink hover:bg-hover"
@@ -277,7 +277,7 @@ export function PlaylistSheet({
                 count={songs.length}
                 onMove={(offset) => moveSong(i, offset)}
                 onRemove={() => {
-                  songsOp.mutate({ id: playlistId, op: "remove", songIds: [s.id] }, { onError: () => toast.error(localizedUi("Could not remove song")) });
+                  songsOp.mutate({ id: playlistId, op: "remove", songIds: [s.id] }, { onError: () => toastBad("Could not remove song") });
                 }}
               />
             ))}
@@ -304,14 +304,14 @@ export function PlaylistSheet({
                 onAdd={(id) => {
                   songsOp.mutate(
                     { id: playlistId, op: "add", songIds: [id] },
-                    { onSuccess: () => toast("Added"), onError: () => toast.error(localizedUi("Could not add song")) }
+                    { onSuccess: () => toastInfo("Added"), onError: () => toastBad("Could not add song") }
                   );
                 }}
                 onAddMany={(ids) => {
                   setAdding(true);
                   songsOp.mutate(
                     { id: playlistId, op: "add", songIds: ids },
-                    { onSuccess: () => toast(`Added ${ids.length} songs`), onError: () => toast.error(localizedUi("Could not add songs")), onSettled: () => setAdding(false) }
+                    { onSuccess: () => toastInfo(`Added ${ids.length} songs`), onError: () => toastBad("Could not add songs"), onSettled: () => setAdding(false) }
                   );
                 }}
                 adding={adding || songsOp.isPending}
@@ -460,7 +460,7 @@ function PlaylistRow({
         type="button"
         onClick={() => {
           const added = addToQueue(track);
-          toast(added ? "Added to queue" : "Already in queue");
+          toastInfo(added ? "Added to queue" : "Already in queue");
         }}
         aria-label={`Add ${song.title} to queue`}
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover hover:text-ink"
@@ -546,12 +546,12 @@ export function NewPlaylistDialog({
         onCreated(playlist.id);
       } else {
         const { playlist, mode: engine } = await aiPl.mutateAsync(prompt.trim());
-        toast(engine === "ai" ? "Playlist created by AI" : "Created with the offline smart engine");
+        toastInfo(engine === "ai" ? "Playlist created by AI" : "Created with the offline smart engine");
         onCreated(playlist.id);
       }
       onClose();
     } catch (err) {
-      toast.error((err as Error)?.message || "Couldn't create the playlist");
+      toastBad((err as Error)?.message || "Couldn't create the playlist");
     } finally {
       setBusy(false);
     }
@@ -561,12 +561,23 @@ export function NewPlaylistDialog({
 
   return (
     <div className="fixed inset-0 z-[60]" data-new-playlist="">
-      <div className="mc-backdrop fade-in absolute inset-0" onClick={onClose} />
+      <div
+        className="mc-backdrop fade-in absolute inset-0"
+        onClick={onClose}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        role="presentation"
+      />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={translateStaticLabel("New playlist")}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
         className="absolute inset-x-4 top-1/2 mx-auto max-w-md -translate-y-1/2 rounded-3xl border border-line bg-pop p-5 shadow-modal"
       >
         <h2 className="text-[15px] font-bold text-ink"><PersianText text={"New playlist"} /></h2>

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { Trans, useT } from "@/lib/i18n";
 
 type Provider = "telegram" | "bale";
@@ -55,7 +55,7 @@ export function RecoveryBotsSection({ embedded = false }: { embedded?: boolean }
       return next;
     } catch (error) {
       if (!options?.silent && mountedRef.current) {
-        toast.error(error instanceof Error ? error.message : "Could not load recovery bots.");
+        toastBad(error instanceof Error ? error.message : "Could not load recovery bots.");
       }
       return null;
     } finally {
@@ -82,7 +82,7 @@ export function RecoveryBotsSection({ embedded = false }: { embedded?: boolean }
       const entry = latest.find((item) => item.provider === activeProvider);
       if (entry?.linked) {
         setPairing(null);
-        toast.success(`${LABEL[activeProvider]} recovery linked`);
+        toastOk(`${LABEL[activeProvider]} recovery linked`);
       }
     };
 
@@ -131,7 +131,7 @@ export function RecoveryBotsSection({ embedded = false }: { embedded?: boolean }
       }
     } catch (error) {
       if (mountedRef.current) {
-        toast.error(error instanceof Error ? error.message : `Could not link ${LABEL[provider]}.`);
+        toastBad(error instanceof Error ? error.message : `Could not link ${LABEL[provider]}.`);
       }
     } finally {
       if (mountedRef.current) setBusy(null);
@@ -150,10 +150,10 @@ export function RecoveryBotsSection({ embedded = false }: { embedded?: boolean }
       if (!response.ok) throw new Error("Could not unlink that recovery bot.");
       if (mountedRef.current) setPairing(null);
       await load();
-      if (mountedRef.current) toast.success(`${LABEL[provider]} recovery unlinked`);
+      if (mountedRef.current) toastOk(`${LABEL[provider]} recovery unlinked`);
     } catch (error) {
       if (mountedRef.current) {
-        toast.error(error instanceof Error ? error.message : "Could not unlink that recovery bot.");
+        toastBad(error instanceof Error ? error.message : "Could not unlink that recovery bot.");
       }
     } finally {
       if (mountedRef.current) setBusy(null);
@@ -163,9 +163,9 @@ export function RecoveryBotsSection({ embedded = false }: { embedded?: boolean }
   const copyCommand = async (command: string) => {
     try {
       await navigator.clipboard.writeText(command);
-      toast.success(t("Copied pairing command"));
+      toastOk("Copied pairing command");
     } catch {
-      toast.error(t("Could not copy automatically — select and copy the command."));
+      toastBad("Could not copy automatically — select and copy the command.");
     }
   };
 

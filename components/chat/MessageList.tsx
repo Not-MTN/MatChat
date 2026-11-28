@@ -64,6 +64,9 @@ import {
  * exactly one sender avatar at the bottom of each received cluster, and a small
  * centered pill whenever the date changes.
  */
+/** Stable no-op for row handlers that have no action to bind. */
+const NOOP = () => {};
+
 export const MessageGroup = React.memo(function MessageGroup({
   messages,
   currentUserId,
@@ -164,6 +167,7 @@ export const MessageGroup = React.memo(function MessageGroup({
    */
   onLongPressSelect?: (message: MessageRow) => void;
 }) {
+  "use no memo"; // virtualizer returns non-memoizable functions — compile skip is intentional
   const avatarSize = 30;
   const { openPopout } = useProfileCard();
 
@@ -174,6 +178,30 @@ export const MessageGroup = React.memo(function MessageGroup({
   const readByChatId = messages[0]?.chatId ?? null;
 
   const visibleMessages = useMemo(() => messages.filter((message) => !message.deletedAt), [messages]);
+  /*
+   * Stable per-row action bindings. Row-scoped closures (`() => onStartReply(m)`)
+   * get a fresh identity on every render, which defeats React.memo on Bubble and
+   * SwipeReplyRow and rebuilds every visible row on every parent update. These
+   * maps bind each message id to its action once per data change instead; the
+   * dispatchers read the latest callbacks through refs so a stale closure can
+   * never fire.
+   */
+  const replyRef = useRef(onStartReply);
+  const longPressRef = useRef(onLongPressSelect);
+  useEffect(() => {
+    replyRef.current = onStartReply;
+    longPressRef.current = onLongPressSelect;
+  });
+  const rowReply = useMemo(() => {
+    const map = new Map<string, () => void>();
+    for (const message of visibleMessages) map.set(message.id, () => replyRef.current?.(message));
+    return map;
+  }, [visibleMessages]);
+  const rowLongPress = useMemo(() => {
+    const map = new Map<string, () => void>();
+    for (const message of visibleMessages) map.set(message.id, () => longPressRef.current?.(message));
+    return map;
+  }, [visibleMessages]);
   const listRef = useRef<HTMLDivElement | null>(null);
   const [margin, setMargin] = useState(0);
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -182,6 +210,7 @@ export const MessageGroup = React.memo(function MessageGroup({
   const pinned = useMemo(() => new Set([focusedId, readByMessageId, moreMenuFor, reactionPickerFor, ...playingIds].filter((id): id is string => !!id)),
     [focusedId, readByMessageId, moreMenuFor, reactionPickerFor, playingIds]);
   const indexById = useMemo(() => new Map(visibleMessages.map((message, index) => [message.id, index])), [visibleMessages]);
+  // eslint-disable-next-line react-hooks/incompatible-library -- @tanstack/react-virtual returns functions React cannot memoize; "use no memo" above opts this component out of compilation deliberately.
   const virtualizer = useVirtualizer({ count: visibleMessages.length, enabled, getScrollElement: () => scrollRef?.current ?? null,
     getItemKey: (index) => visibleMessages[index]?.id ?? index, estimateSize: (index) => visibleMessages[index]?.attachments?.length ? 220 : 76,
     overscan: 8, scrollMargin: margin,
@@ -284,8 +313,8 @@ export const MessageGroup = React.memo(function MessageGroup({
                */}
               <SwipeReplyRow
                 enabled={!!onStartReply && !selectable}
-                onReply={() => onStartReply?.(m)}
-                onLongPress={onLongPressSelect ? () => onLongPressSelect(m) : undefined}
+                onReply={rowReply.get(m.id) ?? NOOP}
+                onLongPress={onLongPressSelect ? rowLongPress.get(m.id) : undefined}
               >
               <div className={`flex w-full ${mine ? "justify-end" : "justify-start"}`}>
               {!mine && (
@@ -353,7 +382,7 @@ export const MessageGroup = React.memo(function MessageGroup({
                 onStartTimed={onStartTimed}
                 timedOpening={timedOpening}
                 onShowReadBy={group ? setReadByMessageId : undefined}
-                onReply={onStartReply ? () => onStartReply(m) : undefined}
+                onReply={onStartReply ? rowReply.get(m.id) : undefined}
               />
               </div>
               </SwipeReplyRow>

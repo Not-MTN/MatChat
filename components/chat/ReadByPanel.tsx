@@ -63,6 +63,13 @@ export function ReadByPanel({
     <div
       className="mc-backdrop fade-in fixed inset-0 z-[80] flex flex-col overflow-y-auto p-4 backdrop-blur-[2px]"
       onClick={onClose}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
       role="presentation"
     >
       <div
@@ -71,6 +78,7 @@ export function ReadByPanel({
         aria-label={translateStaticLabel("Who has seen this message")}
         className="mc-modal mx-auto my-auto w-full max-w-sm overflow-hidden rounded-2xl border border-line/60 bg-pop/95 shadow-pop backdrop-blur-sm"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
       >
         <div className="p-4">
           <h2 className="text-sm font-semibold text-ink"><PersianText text={"Seen by"} /></h2>

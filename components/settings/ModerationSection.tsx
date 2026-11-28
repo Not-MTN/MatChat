@@ -3,7 +3,7 @@ import { useT as useUiText, usePlural } from "@/lib/i18n";
 import { Trans as PersianText } from "@/lib/i18n";
 import { Trans } from "@/lib/i18n";
 import React, { useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import { useAdminReportDetail, useAdminReports, useMe, useResolveReport, useReportAccountAction } from "@/lib/chat-queries";
 
 /** Staff-only report queue and single-target preview. */
@@ -61,15 +61,15 @@ export function ModerationSection() {
                 {!confirm ? <button type="button" className="mt-2 text-sm font-semibold text-danger" onClick={() => { setReason(""); setConfirm(detail.data!.target.accountStatus === "suspended" ? "reinstate" : "suspend"); }}>{detail.data.target.accountStatus === "suspended" ? localizedUi("Reinstate account") : localizedUi("Suspend account")}</button> : <div className="mt-2 space-y-2">
                   <p className="text-xs text-mist">{confirm === "suspend" ? localizedUi("This signs the account out and cancels its pending scheduled messages.") : localizedUi("This allows the account to sign in again; old sessions remain revoked.")} <PersianText text={"The reason is recorded in the audit log."} /></p>
                   <label className="block text-xs text-mist"><Trans text={"Reason"} /> <textarea value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel p-2 text-ink" /></label>
-                  <div className="flex gap-2"><button type="button" disabled={reason.trim().length < 5 || accountAction.isPending} className="rounded-lg bg-danger px-3 py-2 text-sm text-white disabled:opacity-40" onClick={() => accountAction.mutate({ id, action: confirm, reason: reason.trim() }, { onSuccess: () => { toast.success(confirm === "suspend" ? "Account suspended" : "Account reinstated"); setConfirm(null); setReason(""); }, onError: (err) => toast.error((err as Error)?.message || "Couldn't change the account") })}><PersianText text={"Confirm"} /> {confirm}</button><button type="button" className="text-sm text-mist" onClick={() => setConfirm(null)}><Trans text={"Cancel"} /></button></div>
+                  <div className="flex gap-2"><button type="button" disabled={reason.trim().length < 5 || accountAction.isPending} className="rounded-lg bg-danger px-3 py-2 text-sm text-white disabled:opacity-40" onClick={() => accountAction.mutate({ id, action: confirm, reason: reason.trim() }, { onSuccess: () => { toastOk(confirm === "suspend" ? "Account suspended" : "Account reinstated"); setConfirm(null); setReason(""); }, onError: (err) => toastBad((err as Error)?.message || "Couldn't change the account") })}><PersianText text={"Confirm"} /> {confirm}</button><button type="button" className="text-sm text-mist" onClick={() => setConfirm(null)}><Trans text={"Cancel"} /></button></div>
                 </div>}
               </div>}
               <div className="flex flex-wrap gap-2">
                 {detail.data.report.status === "open" && (["dismissed", "actioned"] as const).map((status) => <button key={status} type="button" disabled={resolve.isPending}
                   className="rounded-xl border border-line px-3 py-2 text-sm text-ink disabled:opacity-50"
                   onClick={() => resolve.mutate({ id, status }, {
-                    onSuccess: (result) => { toast(result.resolved ? "Report resolved" : "Another operator already resolved it"); setId(null); },
-                    onError: (err) => toast.error((err as Error)?.message || "Couldn't resolve report"),
+                    onSuccess: (result) => { toastInfo(result.resolved ? "Report resolved" : "Another operator already resolved it"); setId(null); },
+                    onError: (err) => toastBad((err as Error)?.message || "Couldn't resolve report"),
                   })}>{status === "dismissed" ? "Dismiss" : localizedUi("Mark actioned")}</button>)}
               </div>
             </>}

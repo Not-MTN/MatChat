@@ -27,7 +27,7 @@ import {
 import { Artwork } from "./MiniPlayerBar";
 import { Lyrics } from "./Lyrics";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import { LiveAudioVisualizer, BassShaderCanvas } from "./AudioStudioSheet";
 import { setKaraokeMode, useDspState } from "@/lib/audio-dsp";
 import { startSmartRadio } from "@/lib/music/client";
@@ -175,7 +175,7 @@ export function FullPlayerSheet({
           root.appendChild(ctrls);
         };
         renderPip();
-        toast.success("Floating PiP Mini Player opened");
+        toastOk("Floating PiP Mini Player opened");
         return;
       } catch {
         // Fall through to Canvas Video PiP
@@ -213,9 +213,9 @@ export function FullPlayerSheet({
       pipVideoRef.current.srcObject = stream;
       await pipVideoRef.current.play();
       await pipVideoRef.current.requestPictureInPicture();
-      toast.success("Floating PiP Mini Player opened");
+      toastOk("Floating PiP Mini Player opened");
     } catch {
-      toast.error("Picture-in-Picture is not supported in this browser");
+      toastBad("Picture-in-Picture is not supported in this browser");
     }
   };
 
@@ -297,13 +297,24 @@ export function FullPlayerSheet({
 
   return (
     <div className="music-root fixed inset-0 z-[60]" data-full-player="" role="presentation">
-      <div className="mc-backdrop fade-in absolute inset-0 bg-black/65" onClick={onClose} />
+      <div
+        className="mc-backdrop fade-in absolute inset-0 bg-black/65"
+        onClick={onClose}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        role="presentation"
+      />
 
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("Now playing")}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
         className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] w-full max-w-[448px] flex-col overflow-hidden rounded-t-[32px] border border-white/12 bg-[#0d1017] shadow-[0_32px_90px_rgba(0,0,0,0.75)] sm:bottom-auto sm:top-1/2 sm:max-h-[min(790px,91dvh)] sm:-translate-y-1/2 sm:rounded-[32px]"
         style={{ animation: "playerSheetIn 0.28s cubic-bezier(0.22,1,0.36,1)" }}
       >
@@ -793,8 +804,8 @@ export function FullPlayerSheet({
                       artist: track.artist,
                       seedTrack: track,
                     }).then((ok) => {
-                      if (ok) toast.success(`${track.title} Radio started`);
-                      else toast.error(t("No radio tracks available"));
+                      if (ok) toastOk(`${track.title} Radio started`);
+                      else toastBad("No radio tracks available");
                     });
                   }}
                   className="mc-press flex items-center gap-2 rounded-xl border border-white/8 bg-white/4 px-3 py-2 text-start text-xs font-semibold text-ink transition hover:bg-white/10"
@@ -816,9 +827,9 @@ export function FullPlayerSheet({
                       });
                       if (!res.ok) throw new Error("Failed");
                       void qc.invalidateQueries({ queryKey: ["me"] });
-                      toast.success(t("Pinned as your Profile Anthem"));
+                      toastOk("Pinned as your Profile Anthem");
                     } catch {
-                      toast.error(t("Could not set Profile Anthem"));
+                      toastBad("Could not set Profile Anthem");
                     }
                   }}
                   className="mc-press flex items-center gap-2 rounded-xl border border-white/8 bg-white/4 px-3 py-2 text-start text-xs font-semibold text-ink transition hover:bg-white/10"
@@ -860,13 +871,13 @@ export function FullPlayerSheet({
                     if (offlineProgress !== undefined) return;
                     if (isTrackCachedOffline(track)) {
                       await removeTrackOffline(track);
-                      toast(t("Removed offline download"));
+                      toastInfo("Removed offline download");
                     } else {
                       setOfflineProgress(null);
                       try {
                         const ok = await cacheTrackOffline(track, setOfflineProgress);
-                        if (ok) toast.success(t("Saved for offline playback"));
-                        else toast.error(t("Could not cache this stream offline"));
+                        if (ok) toastOk("Saved for offline playback");
+                        else toastBad("Could not cache this stream offline");
                       } finally { setOfflineProgress(undefined); }
                     }
                   }}

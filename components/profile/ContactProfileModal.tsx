@@ -2,7 +2,7 @@
 import { Trans as PersianText, useT as usePersianText, useT as useUiText } from "@/lib/i18n";
 import React, { useState } from "react";
 import { ReportForm } from "@/components/chat/ReportForm";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import {
   useAddContact,
   useContacts,
@@ -133,13 +133,13 @@ export function ContactProfileModal({
     if (!userId) return;
     if (isSaved) {
       removeContact.mutate(userId, {
-        onSuccess: () => toast.success("Removed from contacts"),
-        onError: (err) => toast((err as Error)?.message || "Couldn't remove this contact"),
+        onSuccess: () => toastOk("Removed from contacts"),
+        onError: (err) => toastInfo((err as Error)?.message || "Couldn't remove this contact"),
       });
     } else {
       addContact.mutate(userId, {
-        onSuccess: () => toast.success("Added to contacts"),
-        onError: (err) => toast((err as Error)?.message || "Couldn't add this contact"),
+        onSuccess: () => toastOk("Added to contacts"),
+        onError: (err) => toastInfo((err as Error)?.message || "Couldn't add this contact"),
       });
     }
   };
@@ -151,7 +151,7 @@ export function ContactProfileModal({
         window.dispatchEvent(new CustomEvent("matchat:open-chat", { detail: { chatId: id } }));
         onClose();
       },
-      onError: (err) => toast.error((err as Error)?.message || "Couldn't open chat"),
+      onError: (err) => toastBad((err as Error)?.message || "Couldn't open chat"),
     });
   };
 
@@ -254,9 +254,9 @@ export function ContactProfileModal({
                             { userId, blocked: blocking },
                             {
                               onSuccess: () =>
-                                toast.success(blocking ? "Blocked" : "Unblocked"),
+                                toastOk(blocking ? "Blocked" : "Unblocked"),
                               onError: (err) =>
-                                toast.error((err as Error)?.message || "Couldn't update block"),
+                                toastBad((err as Error)?.message || "Couldn't update block"),
                             }
                           );
                         }}
@@ -639,7 +639,7 @@ export function ContactProfileModal({
                             !profile.isSelf
                               ? () => {
                                   handleOpenDm();
-                                  toast.success("Opened DM — launch your game challenge from the + bar!");
+                                  toastOk("Opened DM — launch your game challenge from the + bar!");
                                 }
                               : undefined
                           }

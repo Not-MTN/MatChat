@@ -1,7 +1,7 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toastBad } from "@/lib/ui-toast";
 import { Modal } from "@/components/ui/Modal";
 import { Trans, useT } from "@/lib/i18n";
 import { chatTitle, type ChatSummary } from "@/lib/chat-format";
@@ -38,7 +38,7 @@ export function RemindersInbox({ open, onClose, onOpenMessage, userId, chats, in
       const res = await fetch("/api/reminders", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
       if (!res.ok) throw new Error();
       await cache.invalidateQueries({ queryKey: ["reminders", userId] });
-    } catch { toast.error(t("Could not remove reminder.")); }
+    } catch { toastBad("Could not remove reminder."); }
   };
   const openMessage = (chatId: string, messageId: string) => { onClose(); onOpenMessage(chatId, messageId); };
   const chatName = (id: string) => { const c = chats.find((item) => item.id === id); return c ? chatTitle(c) : t("Conversation"); };

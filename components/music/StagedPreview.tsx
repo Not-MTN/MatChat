@@ -89,6 +89,24 @@ export function AudioPreviewPlayer({
     setProgress(pct);
   };
 
+  // Keyboard parity for the seek bars (arrow keys nudge 5s).
+  const seekBy = (deltaSec: number) => {
+    const el = audioRef.current;
+    if (!el || !duration) return;
+    const t = Math.max(0, Math.min(duration, el.currentTime + deltaSec));
+    el.currentTime = t;
+    setProgress(t / duration);
+  };
+  const barKeyboard = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      seekBy(-5);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      seekBy(5);
+    }
+  };
+
   if (!src) return null;
 
   const fmt = (s: number) => {
@@ -118,7 +136,17 @@ export function AudioPreviewPlayer({
             </svg>
           )}
         </button>
-        <div className="h-1 flex-1 cursor-pointer rounded-full bg-panel" onClick={seek}>
+        <div
+          className="h-1 flex-1 cursor-pointer rounded-full bg-panel"
+          role="slider"
+          tabIndex={0}
+          aria-label="Seek"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(duration || 0)}
+          aria-valuenow={Math.round(currentTime)}
+          onClick={seek}
+          onKeyDown={barKeyboard}
+        >
           <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${progress * 100}%` }} />
         </div>
         <span className="text-[10px] tabular-nums text-mist">
@@ -152,7 +180,17 @@ export function AudioPreviewPlayer({
         </button>
         <div className="min-w-0 flex-1">
           <p className="truncate text-[12px] font-semibold text-ink">{title || localizedUi("Preview")}</p>
-          <div className="mt-1 h-1.5 cursor-pointer rounded-full bg-inset" onClick={seek}>
+          <div
+            className="mt-1 h-1.5 cursor-pointer rounded-full bg-inset"
+            role="slider"
+            tabIndex={0}
+            aria-label="Seek"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(duration || 0)}
+            aria-valuenow={Math.round(currentTime)}
+            onClick={seek}
+            onKeyDown={barKeyboard}
+          >
             <div className="h-full rounded-full bg-accent transition-[width] duration-100" style={{ width: `${progress * 100}%` }} />
           </div>
           <div className="mt-1 flex justify-between text-[10px] tabular-nums text-fog">

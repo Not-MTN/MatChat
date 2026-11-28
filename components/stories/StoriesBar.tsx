@@ -9,7 +9,7 @@ import { MusicPicker } from "@/components/music/MusicPicker";
 import { uploadFile } from "@/components/chat/uploads";
 import { playQueue, type MusicTrack } from "@/lib/player";
 import { useT } from "@/lib/i18n";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import type { StoryRingDto } from "@/lib/stories";
 import {
   CameraStoryIcon,
@@ -114,7 +114,7 @@ export function StoriesBar({
           body: JSON.stringify(reaction ? { reaction } : {}),
         });
         void qc.invalidateQueries({ queryKey: ["stories", currentUserId] });
-        if (reaction) toast.success(`${t("Sent")} ${reaction}`);
+        if (reaction) toastOk(`${t("Sent")} ${reaction}`);
       } catch {}
     },
     [qc, currentUserId, t]
@@ -205,7 +205,7 @@ export function StoriesBar({
       const uploaded = await uploadFile(file, { kind: "photo" });
       setMediaUrl(uploaded.url);
     } catch (err) {
-      toast.error((err as Error).message || t("Could not upload photo"));
+      toastBad((err as Error).message || t("Could not upload photo"));
     } finally {
       setUploading(false);
     }
@@ -233,17 +233,17 @@ export function StoriesBar({
       });
       const data = (await res.json().catch(() => null)) as { error?: string } | null;
       if (!res.ok) {
-        toast.error(data?.error || t("Could not publish story"));
+        toastBad(data?.error || t("Could not publish story"));
         return;
       }
-      toast.success(t("Story posted for 24 hours!"));
+      toastOk("Story posted for 24 hours!");
       setCaption("");
       setMediaUrl(null);
       setPickedTrack(null);
       setComposerOpen(false);
       void qc.invalidateQueries({ queryKey: ["stories", currentUserId] });
     } catch {
-      toast.error(t("Could not publish story"));
+      toastBad("Could not publish story");
     } finally {
       setSubmitting(false);
     }
@@ -254,7 +254,7 @@ export function StoriesBar({
       await fetch(`/api/stories/${encodeURIComponent(storyId)}`, {
         method: "DELETE",
       });
-      toast.success(t("Story deleted"));
+      toastOk("Story deleted");
       setViewerRingIndex(null);
       void qc.invalidateQueries({ queryKey: ["stories", currentUserId] });
     } catch {}
@@ -270,7 +270,7 @@ export function StoriesBar({
         body: JSON.stringify({ userId: activeStory.userId }),
       });
       if (!chatRes.ok) {
-        toast.error(t("Could not open DM for story reply"));
+        toastBad("Could not open DM for story reply");
         return;
       }
       const { id: dmChatId } = (await chatRes.json()) as { id: string };
@@ -287,10 +287,10 @@ export function StoriesBar({
         }),
       });
       if (!msgRes.ok) {
-        toast.error(t("Could not send story reply"));
+        toastBad("Could not send story reply");
         return;
       }
-      toast.success(t("Reply sent to Direct Messages!"));
+      toastOk("Reply sent to Direct Messages!");
       setReplyDraft("");
       void qc.invalidateQueries({ queryKey: ["chats"] });
     } finally {
@@ -363,9 +363,12 @@ export function StoriesBar({
           <div className="flex items-center justify-between"><h2 className="text-lg font-bold">{t("Story archive")}</h2><button type="button" onClick={() => setArchiveOpen(false)} className="min-h-11 px-3">{t("Close")}</button></div>
           <p className="text-sm text-mist">{t("Only you can see these stories. They are kept for 30 days.")}</p>
           {archiveQ.isPending ? <p role="status">{t("Loading…")}</p> : archiveQ.isError ? <p role="alert">{t("Could not load archive")}</p> : !archiveQ.data?.stories.length ? <p>{t("No stories yet")}</p> : <ul className="space-y-2">{archiveQ.data.stories.map((story) => <li key={story.id} className="flex items-center gap-3 rounded-xl border border-line p-3">
-            {story.mediaUrl && <img src={story.mediaUrl} alt="" loading="lazy" decoding="async" className="h-14 w-14 rounded-lg object-cover" />}
+            {story.mediaUrl && (
+              // eslint-disable-next-line @next/next/no-img-element -- signed, deployment-specific media URLs (blob stores) cannot be statically optimized by next/image.
+              <img src={story.mediaUrl} alt="" loading="lazy" decoding="async" className="h-14 w-14 rounded-lg object-cover" />
+            )}
             <div className="min-w-0 flex-1"><p className="truncate font-semibold">{story.caption || (story.kind === "music" ? t("Music story") : t("Photo story"))}</p><time className="text-xs text-mist" dateTime={story.createdAt}>{new Date(story.createdAt).toLocaleString()}</time></div>
-            <button type="button" className="min-h-11 px-2 text-danger" onClick={async () => { const response = await fetch(`/api/stories/${encodeURIComponent(story.id)}`, { method: "DELETE" }); if (!response.ok) { toast.error(t("Could not delete story")); return; } void qc.invalidateQueries({ queryKey: ["story-archive", currentUserId] }); void qc.invalidateQueries({ queryKey: ["stories", currentUserId] }); }}>{t("Delete")}</button>
+            <button type="button" className="min-h-11 px-2 text-danger" onClick={async () => { const response = await fetch(`/api/stories/${encodeURIComponent(story.id)}`, { method: "DELETE" }); if (!response.ok) { toastBad("Could not delete story"); return; } void qc.invalidateQueries({ queryKey: ["story-archive", currentUserId] }); void qc.invalidateQueries({ queryKey: ["stories", currentUserId] }); }}>{t("Delete")}</button>
           </li>)}</ul>}
         </div>
       </Modal>}
@@ -630,7 +633,7 @@ export function StoriesBar({
                             };
                             const existing = meData.profileStyle?.storyHighlights ?? [];
                             if (existing.length >= 8) {
-                              toast.error("Maximum 8 highlights pinned");
+                              toastBad("Maximum 8 highlights pinned");
                               return;
                             }
                             const nextStyle = {
@@ -658,12 +661,12 @@ export function StoriesBar({
                               body: JSON.stringify({ profileStyle: nextStyle }),
                             });
                             if (saveRes.ok) {
-                              toast.success("Pinned permanently to Profile Highlights!");
+                              toastOk("Pinned permanently to Profile Highlights!");
                               void qc.invalidateQueries({ queryKey: ["me"] });
                               void qc.invalidateQueries({ queryKey: ["user-profile"] });
                             }
                           } catch {
-                            toast.error("Couldn't pin highlight");
+                            toastBad("Couldn't pin highlight");
                           }
                         }}
                         className="inline-flex items-center gap-1 rounded-lg bg-amber-500/30 px-2 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/45"
@@ -716,6 +719,17 @@ export function StoriesBar({
                 const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
                 if (ratio < 0.3) stepStory(-1);
                 else if (ratio > 0.7) stepStory(1);
+              }}
+              role="presentation"
+              onKeyDown={(e) => {
+                // Arrow keys step stories — keyboard parity for edge-tap zones.
+                if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  stepStory(-1);
+                } else if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  stepStory(1);
+                }
               }}
               className="my-3 flex flex-1 cursor-pointer flex-col items-center justify-center gap-3 overflow-y-auto text-center touch-pan-x"
             >

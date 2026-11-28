@@ -1,7 +1,7 @@
 "use client";
 import { Trans, useT } from "@/lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { getPlaybackPositionMs, seek, type MusicTrack } from "@/lib/player";
 import { parseLrc, type LyricsResult } from "@/lib/music/lyrics";
 import { loadLyrics } from "@/lib/music/lyrics-client";
@@ -292,9 +292,9 @@ export function Lyrics({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ profileStyle: nextStyle }),
       });
-      if (res.ok) toast.success("Pinned synced lyric quote to your Profile!");
+      if (res.ok) toastOk("Pinned synced lyric quote to your Profile!");
     } catch {
-      toast.error("Couldn't pin lyric quote");
+      toastBad("Couldn't pin lyric quote");
     }
   };
 
@@ -333,12 +333,12 @@ export function Lyrics({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ trackId: track.trackId, syncedLyrics: lrc }),
         });
-        if (res.ok) toast.success("Saved synced .LRC lyrics to catalog!");
+        if (res.ok) toastOk("Saved synced .LRC lyrics to catalog!");
       } finally {
         setSavingSync(false);
       }
     } else {
-      toast.success("Applied synced .LRC lyrics for this session!");
+      toastOk("Applied synced .LRC lyrics for this session!");
     }
   };
 

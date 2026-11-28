@@ -10,7 +10,7 @@ import {
 } from "@/lib/sticker-packs";
 import { clearRecent, recordRecent, useRecent } from "@/lib/recent-picks";
 import { PackMakerModal, refreshCustomEmojiPacks, useCustomEmojiPacks } from "./CustomEmoji";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import {
   OfflineSignalGraphic,
   PackEmblemIcon,
@@ -497,9 +497,9 @@ export function GifPanel({
       const result = await response.json() as { error?: string; saved?: boolean };
       if (!response.ok) throw new Error(result.error || "Could not save GIF");
       await refreshCustomEmojiPacks();
-      toast.success(result.saved ? localizedUi("Saved as emoji") : localizedUi("Already saved as emoji"));
+      toastOk(result.saved ? localizedUi("Saved as emoji") : localizedUi("Already saved as emoji"));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : localizedUi("Could not save GIF"));
+      toastBad(error instanceof Error ? error.message : localizedUi("Could not save GIF"));
     } finally { setSavingGif(null); }
   };
 

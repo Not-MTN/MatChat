@@ -83,7 +83,17 @@ export function MenuDrawer({
 
   return (
     <div className="fixed inset-0 z-50">
-      <div className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]" onClick={onClose} />
+      <div
+        className="mc-backdrop fade-in absolute inset-0 backdrop-blur-[2px]"
+        onClick={onClose}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        role="presentation"
+      />
 
       <aside
         ref={asideRef}

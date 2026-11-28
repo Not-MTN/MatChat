@@ -9,7 +9,7 @@ import { isUsableName } from "@/lib/music/name-quality";
 import { lyricMatchKey } from "@/lib/music/lyrics";
 import { identifyTrack } from "@/lib/music/identify-client";
 import { sha256Hex } from "@/lib/music/analyze-client";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import { AudioPreviewPlayer } from "./StagedPreview";
 
 const LAST_META_KEY = "mc_last_music_meta";
@@ -102,7 +102,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
 
   const addFiles = useCallback((files: File[]) => {
     const audios = files.filter((f) => f.type.startsWith("audio/") || /\.(mp3|m4a|ogg|flac|wav|aac|wma)$/i.test(f.name));
-    if (!audios.length) { toast.error("No audio files found"); return; }
+    if (!audios.length) { toastBad("No audio files found"); return; }
     const newItems: BulkItem[] = audios.map((file) => {
       const parsed = titleFromFilename(file.name);
       const at = tryParseArtistTitle(file.name);
@@ -242,7 +242,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
     } catch (e) {
       if (seq !== coverSeq.current) return;
       setCoverProg(null);
-      toast.error((e as Error).message || "Cover upload failed");
+      toastBad((e as Error).message || "Cover upload failed");
     }
   }, []);
 
@@ -322,7 +322,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
       numbered ? `${numbered} track(s) numbered` : "",
       bestYear ? `year set to ${bestYear}` : "",
     ].filter(Boolean);
-    toast(parts.length ? `Album pass: ${parts.join(" · ")}` : "Album pass: nothing to fix");
+    toastInfo(parts.length ? `Album pass: ${parts.join(" · ")}` : "Album pass: nothing to fix");
   }, [items]);
   // The uploader only has to answer for gaps: a track without an artist takes
   // the shared one, a track without an album takes the shared one, and a track
@@ -383,7 +383,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
           ready.push({ ...it, key: u.key, url: u.url, mime: u.mime, coverKey: u.cover?.key, coverUrl: u.cover?.url, status: "uploaded", progress: 1, title: it.title, artist: it.artist, durationMs: it.durationMs });
         }
       }
-      if (ready.length === 0) { toast.error("No files uploaded"); return; }
+      if (ready.length === 0) { toastBad("No files uploaded"); return; }
 
       const payload = ready.map((it) => {
         // Per-file values win; the shared fields fill only what the file didn't say.
@@ -421,7 +421,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
             if (err) return { ...x, status: "error" as const, error: err.error };
             return { ...x, status: "done" as const };
           }));
-          if (okCount > 0) toast.success(`Added ${okCount} songs${errCount ? `, ${errCount} failed` : ""}`);
+          if (okCount > 0) toastOk(`Added ${okCount} songs${errCount ? `, ${errCount} failed` : ""}`);
           if (errCount === 0) {
             saveLastMeta({ artist: shared.artist.trim(), album: shared.album.trim(), genre: shared.genre.trim(), year: shared.year.trim() });
             setTimeout(() => { setItems((prev) => prev.filter((x) => x.status !== "done")); onAdded(); }, 800);
@@ -431,7 +431,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
           // Retrying creates duplicate catalog rows, so require a catalog check.
           setItems((prev) => prev.map((x) => ready.some((r) => r.id === x.id)
             ? { ...x, status: "uncertain", error: "Result unknown. Check the catalog before adding this song again." } : x));
-          toast.error("Batch result unknown. Check the catalog before retrying.");
+          toastBad("Batch result unknown. Check the catalog before retrying.");
         }
       } else {
         let totalOk = 0;
@@ -454,8 +454,8 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
             setItems((prev) => prev.map((x) => (batchItems.find((b) => b.id === x.id) ? { ...x, status: "uncertain" as const, error: "Result unknown. Check the catalog before adding this song again." } : x)));
           }
         }
-        if (totalOk) toast.success(`Added ${totalOk} songs. Check any failed or unknown items below.`);
-        else toast.error("No songs were confirmed added. Check the items below.");
+        if (totalOk) toastOk(`Added ${totalOk} songs. Check any failed or unknown items below.`);
+        else toastBad("No songs were confirmed added. Check the items below.");
         saveLastMeta({ artist: shared.artist.trim(), album: shared.album.trim(), genre: shared.genre.trim(), year: shared.year.trim() });
       }
     } finally { setBusy(false); }
@@ -489,7 +489,7 @@ export function BulkAddForm({ onAdded }: { onAdded: () => void }) {
   const artGaps = pending.filter((i) => !cover && !i.coverFile && i.tagsRead).length;
 
   return (
-    <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
+    <div className={`space-y-3.5 ${isDragging ? "ring-2 ring-accent rounded-2xl" : ""}`} role="presentation" onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
       <p className="text-[11px] text-fog"><PersianText text="Bulk add: each file's own tags fill title, artist, album and cover — junk names are searched online. The shared fields only need typing when no file knows them." /></p>
       <div className="grid grid-cols-2 gap-2.5">
         <div><label className={label}><PersianText text={"Artist * (shared)"} /> {sharedBadge("artist")}</label><input className={field} value={shared.artist} onChange={(e) => setSharedField("artist", e.target.value)} placeholder={translateStaticLabel("Artist for all")} maxLength={200} /></div>

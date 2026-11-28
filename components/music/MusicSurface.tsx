@@ -30,7 +30,7 @@ import {
   usePlayerState,
   type MusicTrack,
 } from "@/lib/player";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import { formatBytes, formatDuration } from "@/components/chat/uploads";
 import { Artwork } from "./MiniPlayerBar";
 import { ArrowBack } from "@/components/chat/icons";
@@ -1207,7 +1207,7 @@ function LibraryTab({
               {localizedUi("Remove all")}
             </button>
           </div>
-          <p className="mb-2 px-1 text-[11px] text-fog">{localizedUi("The browser can remove downloads when storage is needed.")} <button type="button" className="text-accent underline" onClick={() => void requestOfflinePersistence().then((granted) => toast(granted === true ? localizedUi("Persistent storage granted, where supported.") : granted === false ? localizedUi("Persistent storage was not granted. Downloads may be removed.") : localizedUi("Persistent storage is unavailable in this browser.")))}>{localizedUi("Request persistent storage")}</button></p>
+          <p className="mb-2 px-1 text-[11px] text-fog">{localizedUi("The browser can remove downloads when storage is needed.")} <button type="button" className="text-accent underline" onClick={() => void requestOfflinePersistence().then((granted) => toastInfo(granted === true ? localizedUi("Persistent storage granted, where supported.") : granted === false ? localizedUi("Persistent storage was not granted. Downloads may be removed.") : localizedUi("Persistent storage is unavailable in this browser.")))}>{localizedUi("Request persistent storage")}</button></p>
           <ul className="overflow-hidden rounded-2xl border border-line bg-panel">
             {offlineEntries.map((entry, idx) => (
               <li
@@ -1605,7 +1605,7 @@ function TrackRow({
 
   const onAddQueue = () => {
     const added = addToQueue(track);
-    toast(added ? "Added to queue" : "Already in queue");
+    toastInfo(added ? "Added to queue" : "Already in queue");
   };
 
   return (

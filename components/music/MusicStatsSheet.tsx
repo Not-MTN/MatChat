@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import { Modal } from "@/components/ui/Modal";
 import { useT } from "@/lib/i18n";
 import { useChats } from "@/lib/chat-queries";
@@ -64,10 +64,10 @@ export function MusicStatsSheet({
         }),
       });
       if (!res.ok) {
-        toast.error(t("Could not publish Story"));
+        toastBad("Could not publish Story");
         return;
       }
-      toast.success(t("Sound Aura card posted to your 24h Story!"));
+      toastOk("Sound Aura card posted to your 24h Story!");
       void qc.invalidateQueries({ queryKey: ["stories"] });
     } finally {
       setSharingBusy(false);
@@ -96,10 +96,10 @@ export function MusicStatsSheet({
         }),
       });
       if (!res.ok) {
-        toast.error(t("Could not share card"));
+        toastBad("Could not share card");
         return;
       }
-      toast.success(t("Shared Sound Aura card to chat!"));
+      toastOk("Shared Sound Aura card to chat!");
       setSharePickerOpen(false);
     } finally {
       setSharingBusy(false);

@@ -2,7 +2,7 @@
 import { useT as useUiText } from "@/lib/i18n";
 import { Trans as PersianText, useT as usePersianText } from "@/lib/i18n";
 import React, { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import type { MessageAttachment } from "@/lib/chat-format";
 import {
   matchatTrackFromAttachment,
@@ -412,6 +412,17 @@ function AttachmentImage({
             }
           : undefined
       }
+      onKeyDown={
+        error
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                void load();
+              }
+            }
+          : undefined
+      }
     >
       {error ? "Couldn't open — tap to retry" : progress ? progressBytesLabel(progress) : "…"}
     </span>
@@ -452,6 +463,7 @@ function PhotoBubble({
     return (
       <div
         className="media-ring relative mt-1.5 select-none overflow-hidden rounded-xl ring-1 ring-white/10 no-print"
+        role="presentation"
         onContextMenu={(e) => e.preventDefault()}
         onDragStart={(e) => e.preventDefault()}
       >
@@ -595,6 +607,7 @@ function VideoBubble({
       className={`media-ring relative mt-1.5 max-w-[320px] overflow-hidden rounded-xl ring-1 ring-white/10 ${
         timed ? "select-none no-print" : ""
       }`}
+      role="presentation"
       onContextMenu={timed ? (e) => e.preventDefault() : undefined}
       onDragStart={timed ? (e) => e.preventDefault() : undefined}
     >
@@ -1320,11 +1333,11 @@ function FileCard({ a, mine }: { a: MessageAttachment; mine: boolean }) {
         // download; fall back to a real download so the file is never lost.
         if (!win) {
           saveLocal(local);
-          toast("File downloaded", { description: `${a.filename || "File"} — saved to your device.` });
+          toastInfo("File downloaded", { description: `${a.filename || "File"} — saved to your device.` });
         }
       } else {
         saveLocal(local);
-        toast("File downloaded", { description: `${a.filename || "File"} — saved to your device.` });
+        toastInfo("File downloaded", { description: `${a.filename || "File"} — saved to your device.` });
       }
     } finally {
       setOpening(false);

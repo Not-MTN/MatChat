@@ -5,7 +5,7 @@ import {
   useT as useUiText,
 } from "@/lib/i18n";
 import React, { useCallback, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import { useMe, useUpdateMe, type UpdateMeFields } from "@/lib/chat-queries";
 import { userLabel, type ProfileSummary } from "@/lib/chat-format";
 import {
@@ -205,7 +205,7 @@ export function EditProfileModal({
             onSave={(fields) =>
               update.mutate(fields, {
                 onSuccess: () => {
-                  toast.success("Profile updated");
+                  toastOk("Profile updated");
                   onClose();
                 },
               })
@@ -322,20 +322,20 @@ function Editor({
   const handleExtractAvatarPalette = async () => {
     const src = image.trim() || me.image;
     if (!src) {
-      toast.error("Upload or set an avatar photo first");
+      toastBad("Upload or set an avatar photo first");
       return;
     }
     setExtractingPalette(true);
     try {
       const pal = await extractPaletteFromImage(src);
       if (!pal) {
-        toast.error("Couldn't sample that image (CORS restricted) — try an uploaded avatar");
+        toastBad("Couldn't sample that image (CORS restricted) — try an uploaded avatar");
         return;
       }
       setThemePrimary(pal.primary);
       setThemeAccent(pal.accent);
       setBannerColor(pal.banner);
-      toast.success("Matched theme & banner palette from your avatar!");
+      toastOk("Matched theme & banner palette from your avatar!");
     } finally {
       setExtractingPalette(false);
     }
@@ -345,7 +345,7 @@ function Editor({
   const saveCurrentLook = () => {
     const slots = styleDraft.savedLooks ?? [];
     if (slots.length >= 4) {
-      toast.error("Up to 4 Looks can be saved — delete one first");
+      toastBad("Up to 4 Looks can be saved — delete one first");
       return;
     }
     const look: SavedProfileLook = {
@@ -373,7 +373,7 @@ function Editor({
     };
     patchStyle({ savedLooks: [...slots, look] });
     setLookNameDraft("");
-    toast.success(`Saved "${look.name}" outfit slot!`);
+    toastOk(`Saved "${look.name}" outfit slot!`);
   };
 
   const applySavedLook = (look: SavedProfileLook) => {
@@ -405,7 +405,7 @@ function Editor({
       profileEffect: look.profileEffect ?? "none",
       nameplateStyle: look.nameplateStyle ?? "none",
     });
-    toast.success(`${localizedUi("Applied")}: ${localizedUi(look.name)}`);
+    toastOk(`${localizedUi("Applied")}: ${localizedUi(look.name)}`);
   };
 
   const styleChanged =
@@ -943,7 +943,7 @@ function Editor({
                       type="button"
                       onClick={() => {
                         if (!newSocialLabel.trim() || !/^https?:\/\//i.test(newSocialUrl.trim())) {
-                          toast.error("Enter a label and https:// URL");
+                          toastBad("Enter a label and https:// URL");
                           return;
                         }
                         patchStyle({
@@ -2457,7 +2457,7 @@ function MediaUploadField({
     async (file: File | undefined | null) => {
       if (!file || busy) return;
       if (!file.type.startsWith("image/")) {
-        toast("Pick an image file", { description: "JPG, PNG, WebP or GIF." });
+        toastInfo("Pick an image file", { description: "JPG, PNG, WebP or GIF." });
         return;
       }
       setBusy(true);
@@ -2479,9 +2479,9 @@ function MediaUploadField({
           onProgress: setProgress,
         });
         onChange(meta.url);
-        toast("Image ready", { description: "Press Save changes to keep it." });
+        toastInfo("Image ready", { description: "Press Save changes to keep it." });
       } catch (err) {
-        toast("Couldn't upload image", {
+        toastInfo("Couldn't upload image", {
           description: (err as Error)?.message,
         });
       } finally {

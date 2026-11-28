@@ -138,6 +138,16 @@ export function Modal({
     <div
       className={`mc-backdrop fade-in fixed inset-0 ${aboveCalls ? "z-[100]" : abovePlayer ? "z-[70]" : "z-50"} flex flex-col overflow-y-auto ${fullscreen ? "p-0 bg-black" : "p-4 backdrop-blur-[3px]"}`}
       onClick={onClose}
+      onKeyDown={(e) => {
+        // Keyboard parity for the click-outside-to-close affordance — only
+        // when the key lands on the backdrop itself; keys inside the dialog
+        // belong to the dialog (and Esc is handled there too).
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
       role="presentation"
     >
       {/* `m-auto` centers the dialog yet lets it scroll fully when taller than the
@@ -145,6 +155,7 @@ export function Modal({
       <div
         ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
         className={`modal-in relative m-auto w-full ${fullscreen ? "max-w-none min-h-[100dvh] bg-black" : `${width} rounded-2xl border border-line/60 bg-panel/95 shadow-modal backdrop-blur-sm`}`}
         role="dialog"
         aria-modal="true"

@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Modal } from "@/components/ui/Modal";
 import { Avatar } from "@/components/ui/Avatar";
 import { useT } from "@/lib/i18n";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import type { BlendResult } from "@/lib/music/blend";
 import { BlendNodesIcon, CloseXIcon } from "@/components/ui/AppIcons";
 
@@ -92,14 +92,14 @@ export function MusicBlendModal({
         error?: string;
       } | null;
       if (!res.ok || !data?.blend) {
-        toast.error(data?.error || t("Could not create Blend playlist"));
+        toastBad(data?.error || t("Could not create Blend playlist"));
         return;
       }
       setResult(data.blend);
       void qc.invalidateQueries({ queryKey: ["music", "playlists"] });
-      toast.success(`${data.blend.tasteMatchPct}% ${t("Taste Match")}!`);
+      toastOk(`${data.blend.tasteMatchPct}% ${t("Taste Match")}!`);
     } catch {
-      toast.error(t("Could not create Blend playlist"));
+      toastBad("Could not create Blend playlist");
     } finally {
       setCreatingPeerId(null);
     }

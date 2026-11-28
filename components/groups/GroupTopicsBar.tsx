@@ -7,7 +7,7 @@ import { useT } from "@/lib/i18n";
 import { subscribeRealtime } from "@/lib/realtime-client";
 import { setActiveChatTopic, useActiveChatTopic } from "@/lib/active-topic-store";
 import { useChatToolRequest, useGroupEvents, useGroupTopics } from "@/lib/chat-tools";
-import { toast } from "sonner";
+import { toastBad, toastOk } from "@/lib/ui-toast";
 import {
   CalendarEventIcon,
   CloseXIcon,
@@ -110,13 +110,13 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
     });
     const data = (await res.json().catch(() => null)) as { error?: string } | null;
     if (!res.ok) {
-      toast.error(data?.error || t("Could not create topic"));
+      toastBad(data?.error || t("Could not create topic"));
       return;
     }
     setTopicName("");
     setNewTopicOpen(false);
     void qc.invalidateQueries({ queryKey: ["group-topics", chatId] });
-    toast.success(t("Topic created"));
+    toastOk("Topic created");
   };
 
   const handleDeleteTopic = async (tid: string) => {
@@ -143,13 +143,13 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
       }),
     });
     if (!res.ok) {
-      toast.error(t("Could not schedule event"));
+      toastBad("Could not schedule event");
       return;
     }
     setEventTitle("");
     setEventDesc("");
     void qc.invalidateQueries({ queryKey: ["group-events", chatId] });
-    toast.success(t("Event scheduled!"));
+    toastOk("Event scheduled!");
   };
 
   const handleRsvp = async (eventId: string, status: "going" | "interested" | "none") => {
@@ -175,10 +175,10 @@ export function GroupTopicsBar({ chatId }: { chatId: string | null }) {
       }),
     });
     if (!res.ok) {
-      toast.error(t("Could not save moderation settings"));
+      toastBad("Could not save moderation settings");
       return;
     }
-    toast.success(t("Moderation settings saved"));
+    toastOk("Moderation settings saved");
     setModOpen(false);
   };
 

@@ -1,7 +1,7 @@
 "use client";
 import { useT } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import {
   getPlaybackPositionMs,
   getPlayerState,
@@ -155,7 +155,7 @@ export function ListeningBridge() {
         return id;
       });
       last.current = null;
-      toast("Live listening is shared with this chat");
+      toastInfo("Live listening is shared with this chat");
     };
     const join = (event: Event) => {
       const detail = (event as CustomEvent<FollowChat>).detail;
@@ -221,7 +221,7 @@ export function ListeningBridge() {
         setWaiting(true);
       }
       setProfileFollow({ hostId: detail.hostId, hostName: detail.hostName });
-      toast.success(
+      toastOk(
         detail.hostName
           ? `Listening along with ${detail.hostName}`
           : "Listening along"
@@ -279,7 +279,7 @@ export function ListeningBridge() {
       })
       .catch(() => {
         if (version === generation.current) {
-          toast.error("Couldn't update live listening. Check the track and connection.");
+          toastBad("Couldn't update live listening. Check the track and connection.");
         }
       });
   }, [hosting, userId, current, status, positionMs, pulse]);
@@ -447,7 +447,7 @@ export function ListeningBridge() {
       });
       if (!res.ok) {
         setActionError(t("Could not update the listening party"));
-        toast.error(t("Could not update the listening party"));
+        toastBad("Could not update the listening party");
         return null;
       }
       const data = (await res.json()) as {
@@ -464,7 +464,7 @@ export function ListeningBridge() {
       return data;
     } catch {
       setActionError(t("Could not update the listening party"));
-      toast.error(t("Could not update the listening party"));
+      toastBad("Could not update the listening party");
       return null;
     } finally {
       actionInFlight.current = false;

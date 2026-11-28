@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useState, type RefObject } from "react";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import type { MessageRow } from "@/lib/chat-format";
 
 /** Load missing history, reveal virtual rows, then highlight the target. */
@@ -24,7 +24,7 @@ export function useMessageJump(scrollRef: RefObject<HTMLDivElement | null>,
     let el = await reveal();
     if (!el) {
       const loaded = await loadMessageContext(messageId);
-      if (!loaded) { toast("Couldn't find that message"); return; }
+      if (!loaded) { toastInfo("Couldn't find that message"); return; }
       await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
       el = await reveal();
       if (!el) return;

@@ -20,7 +20,7 @@ import {
   type MusicTrack,
 } from "@/lib/player";
 import { formatDuration } from "@/components/chat/uploads";
-import { toast } from "sonner";
+import { toastInfo } from "@/lib/ui-toast";
 import { Artwork } from "./MiniPlayerBar";
 import { MUSIC_PAGE_PAD_BOTTOM } from "./music-section";
 import { Heart } from "./MusicSurface";
@@ -254,7 +254,7 @@ function AlbumRow({
         type="button"
         onClick={() => {
           const added = addToQueue(track);
-          toast(added ? "Added to queue" : "Already in queue");
+          toastInfo(added ? "Added to queue" : "Already in queue");
         }}
         aria-label={`Add ${song.title} to queue`}
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-fog transition-colors hover:bg-hover hover:text-ink"

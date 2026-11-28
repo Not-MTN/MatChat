@@ -224,7 +224,11 @@ the final result, because they are one session at different ages:
 - A **rematch** is a NEW card and a NEW session with the seats swapped, never
   an in-place reset: a finished game is a finished record, and the first-move
   advantage alternates. It requires fresh acceptance — consent is not
-  automatic.
+  automatic. It is offered one-click on both surfaces where finished games
+  live: the chat card's "Play again" and a "Play again" button on each
+  finished row of the Games hub's recently-finished list (no board load
+  needed). Both go through `useGameRematch` with the same per-game clientKey
+  replay guard, so tapping both cannot land two invites.
 
 ## Server-authoritative play
 

@@ -21491,6 +21491,34 @@ async function main() {
     );
   }
 
+  // ══ 65x. Media thumbnails in the rows (DESIGN_BACKLOG 6.5) ═════════════════
+  section("65x. Message rows preview thumbnails over the dominant colour, not originals");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const media = read("components/chat/MessageMedia.tsx");
+    check(
+      media.includes("a.thumbUrl ?? a.url"),
+      "a photo row renders the generated thumbnail, falling back to the original for legacy rows"
+    );
+    check(
+      media.includes("backgroundColor: a.dominantColor"),
+      "…over the dominant colour, so the row is coloured before any bytes arrive"
+    );
+    check(
+      media.includes("case \"gif\"") && media.split("src={a.url}").length > 2,
+      "animated GIFs and stickers keep their originals — their preview IS the animation"
+    );
+    const viewer = read("components/chat/MediaViewer.tsx");
+    check(
+      !viewer.includes("thumbUrl"),
+      "the media viewer alone loads the full original"
+    );
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

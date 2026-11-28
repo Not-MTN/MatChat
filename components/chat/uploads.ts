@@ -24,6 +24,9 @@ export interface UploadMeta {
   width?: number | null;
   height?: number | null;
   duration?: number | null;
+  /** Generated image variants (from the upload's thumbnail pass). */
+  thumbUrl?: string | null;
+  dominantColor?: string | null;
   enc?: { v: number; iv: string; len: number } | null;
 }
 
@@ -407,6 +410,8 @@ async function completeUpload(init: InitResponse, file: File, opts: UploadOption
     width: opts.width ?? null,
     height: opts.height ?? null,
     duration: opts.duration != null ? Math.round(opts.duration) : null,
+    thumbUrl: json.thumbUrl ?? null,
+    dominantColor: json.dominantColor ?? null,
   };
 }
 

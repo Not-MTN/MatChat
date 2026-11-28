@@ -1,0 +1,1 @@
+ALTER TABLE "upload_intents" ADD COLUMN "dominant_color" text;

@@ -561,6 +561,20 @@ export const attachments = pgTable("attachments", {
   /** Intrinsic image/video dimensions, when known. */
   width: integer("width"),
   height: integer("height"),
+  /**
+   * Generated thumbnail URL (DESIGN_BACKLOG 6.5) — a bounded WebP derived at
+   * upload time from the original. Rows load THIS instead of the original so
+   * scrolling a chat no longer downloads full-size media; the viewer alone
+   * touches the original. Null on legacy rows and non-images: render falls
+   * back to `url`.
+   */
+  thumbUrl: text("thumb_url"),
+  /**
+   * `#rrggbb` dominant colour of the image, sampled when the thumbnail is
+   * derived. Paints as the row's placeholder background — colour before even
+   * the thumb arrives. Cosmetic; null renders the neutral skeleton.
+   */
+  dominantColor: text("dominant_color"),
   /** Playback length in milliseconds for audio/video attachments. */
   duration: integer("duration"),
   /**
@@ -920,6 +934,12 @@ export const uploadIntents = pgTable("upload_intents", {
   actualSize: bigint("actual_size", { mode: "number" }),
   /** Real content type after sniffing the stored bytes. */
   detectedType: text("detected_type"),
+  /**
+   * `#rrggbb` dominant colour computed when the thumbnail variant was derived
+   * (DESIGN_BACKLOG 6.5). Stored on the intent so a retried completion is a
+   * pure row read — an idempotent ack, not a re-measure of the bytes.
+   */
+  dominantColor: text("dominant_color"),
   /** Which store the bytes went to, so completion reads from the same place. */
   storage: text("storage").default("blob").notNull(),
   /** Set when an attachment row consumes it; orphans keep `attachedAt` null. */

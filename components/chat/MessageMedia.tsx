@@ -382,7 +382,19 @@ function AttachmentImage({
   if (!encrypted) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
-      <img src={a.url} alt={alt} loading="lazy" draggable={false} className={className} />
+      <img
+        // The generated thumbnail is the row's preview (DESIGN_BACKLOG 6.5);
+        // the viewer alone loads the original. Legacy rows without variants
+        // fall back to the full image — the old behaviour, not a blank.
+        src={a.thumbUrl ?? a.url}
+        alt={alt}
+        loading="lazy"
+        draggable={false}
+        className={className}
+        // The dominant colour paints behind the thumb the instant the row
+        // renders — colour before even a few kilobytes arrive.
+        style={a.dominantColor ? { backgroundColor: a.dominantColor } : undefined}
+      />
     );
   }
   if (blobUrl) {

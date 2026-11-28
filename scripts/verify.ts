@@ -23191,6 +23191,62 @@ async function main() {
       "the poll-anonymity backfill is bounded by a fixed cutoff, so a replayed migration cannot anonymise new polls");
   }
 
+  // ══ THUMBNAILS (DESIGN_BACKLOG 6.5) ════════════════════════════════════════
+  section("Media thumbnails: derivation, key mapping, and the serve fallback");
+  {
+    const sharp = (await import("sharp")).default;
+    const { deriveThumb, thumbKeyFor, parentKeyOfThumb, isThumbableImage, THUMB_MAX_EDGE } =
+      await import("../lib/media/thumb");
+
+    // A real 900×600 solid teal frame: the thumb must shrink inside the box
+    // without enlarging and report the frame's colour as the placeholder.
+    const solid = await sharp({
+      create: { width: 900, height: 600, channels: 3, background: { r: 18, g: 140, b: 130 } },
+    })
+      .png()
+      .toBuffer();
+    const derived = await deriveThumb(solid);
+    check(!!derived, "an image derives a thumbnail + dominant colour");
+    const meta = derived ? await sharp(derived.webp).metadata() : null;
+    check(
+      !!meta && meta.format === "webp" && (meta.width ?? 0) <= THUMB_MAX_EDGE && (meta.height ?? 0) <= THUMB_MAX_EDGE && (meta.width ?? 0) === 480,
+      "the thumb is WebP bounded inside the box (480 wide for a 900×600 source)",
+      `format=${meta?.format} ${meta?.width}×${meta?.height}`
+    );
+    const dominant = derived?.dominantColor ?? "";
+    check(
+      /^#[0-9a-f]{6}$/.test(dominant) &&
+        Math.abs(parseInt(dominant.slice(1, 3), 16) - 18) < 20 &&
+        Math.abs(parseInt(dominant.slice(3, 5), 16) - 140) < 20 &&
+        Math.abs(parseInt(dominant.slice(5, 7), 16) - 130) < 20,
+      "the dominant colour is #rrggbb close to the frame's colour",
+      dominant
+    );
+    const tiny = await deriveThumb(Buffer.from([0x00, 0x01, 0x02]));
+    check(tiny === null, "garbage bytes derive nothing — a corrupt file is not a failed upload");
+
+    check(
+      parentKeyOfThumb(thumbKeyFor("attachments/photo/abc.jpg")) === "attachments/photo/abc.jpg" &&
+        parentKeyOfThumb("attachments/photo/abc.jpg") === null,
+      "thumb keys map back to their original, and originals are not thumbs"
+    );
+    check(
+      isThumbableImage("image/jpeg") && !isThumbableImage("image/gif") && !isThumbableImage("image/svg+xml") && !isThumbableImage("video/mp4"),
+      "still images get thumbs; animated GIFs and SVG keep their originals"
+    );
+
+    const route = readFileSync(join(process.cwd(), "app", "api", "files", "[...key]", "route.ts"), "utf8");
+    check(
+      route.includes("parentKeyOfThumb(joined)") && route.includes("deriveThumb"),
+      "the files route derives a missing thumb on demand and caches it — legacy rows get thumbs too"
+    );
+    const queries = readFileSync(join(process.cwd(), "lib", "queries.ts"), "utf8");
+    check(
+      queries.includes("parentKeyOfThumb(key) ?? key"),
+      "a thumbnail is authorized exactly like its original, never on its own"
+    );
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history", "games", "game_players"]) {

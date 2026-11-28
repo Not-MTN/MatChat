@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { isValidObjectKey } from "@/lib/storage";
+import { getObject, isValidObjectKey, putObject } from "@/lib/storage";
 import { streamObject } from "@/lib/stream-object";
 import { canReadObjectKey } from "@/lib/queries";
 import { forbidden, gateTwoStep, requireUser, unauthorized } from "@/lib/api";
 import { enforceLimit } from "@/lib/rate-limit";
+import { deriveThumb, parentKeyOfThumb } from "@/lib/media/thumb";
 
 /**
  * GET /api/files/[...key] — streams a stored attachment back to the browser.
@@ -47,6 +48,37 @@ export async function GET(
     // content is, and a distinct status keeps genuine "deleted file" 404s
     // meaningful for the client.
     return forbidden();
+  }
+
+  // A generated thumbnail key (…<original>.thumb.webp): serve the cached
+  // derived object, or derive it now from the authorized original and cache it
+  // — the fallback that gives legacy rows thumbnails too (DESIGN_BACKLOG 6.5).
+  const thumbParent = parentKeyOfThumb(joined);
+  if (thumbParent) {
+    const existing = await getObject(joined);
+    let body = existing?.body;
+    let contentType = existing?.contentType ?? "image/webp";
+    if (!body) {
+      const original = await getObject(thumbParent);
+      const derived = original ? await deriveThumb(original.body) : null;
+      if (!derived) return NextResponse.json({ error: "File not found" }, { status: 404 });
+      body = new Uint8Array(derived.webp);
+      contentType = "image/webp";
+      // Best-effort cache fill; a miss simply re-derives on the next request.
+      try {
+        await putObject({ key: joined, body, contentType });
+      } catch {
+        /* cache only */
+      }
+    }
+    return new NextResponse(Buffer.from(body), {
+      status: 200,
+      headers: {
+        "Content-Type": contentType,
+        // Derived, immutable-per-key art behind an authorized route.
+        "Cache-Control": "private, max-age=86400",
+      },
+    });
   }
 
   return streamObject(req, joined, {

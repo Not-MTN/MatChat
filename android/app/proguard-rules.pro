@@ -28,6 +28,4 @@
 # Compose: no reflection; keep the icon accessors actually used.
 -keepclassmembers class androidx.compose.material.icons.** { *; }
 
-# The web-app strings end up in a JSON blob read via FileProvider —
-# keep the raw resources from being stripped from the APK.
--keepresourcexmlelements **
+# (resources are managed by AGP/aapt2 — nothing to do here)

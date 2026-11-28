@@ -52,3 +52,8 @@ next-env.d.ts
 # Android release signing lives in android/keystore/. For v1 the keystore and
 # its password are committed (see android/keystore/README.md for the deliberate
 # tradeoff); CI prefers the ANDROID_KEYSTORE_* secrets when they exist.
+
+# Android build outputs (the generated project itself is committed).
+android/app/build/
+android/.gradle/
+android/local.properties

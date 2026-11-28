@@ -23,7 +23,7 @@
   "appVersionCode": 1,
   "shortcuts": [],
   "generatorApp": "bubblewrap-cli",
-  "webManifestUrl": "https://mat-chat-tau.vercel.app/manifest.webmanifest",
+  "webManifestUrl": "https://raw.githubusercontent.com/Not-MTN/MatChat/0c9c23990032c7447c6507cc607e97f5ada4965a/public/manifest.webmanifest",
   "fallbackType": "customtabs",
   "features": {},
   "alphaDependencies": {

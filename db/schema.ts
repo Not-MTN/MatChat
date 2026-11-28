@@ -653,6 +653,29 @@ export const reactions = pgTable("reactions", {
 }));
 
 /**
+ * Read marks for the Activity panel (DESIGN_BACKLOG 5.3).
+ *
+ * The feed itself is DERIVED at read time from replies, reactions, mentions and
+ * joins — the sources of truth are the message and membership tables, and an
+ * event that predates this panel is still in the feed. What needs its own
+ * store is the one thing that has no other home: whether THIS user has seen an
+ * item. `itemKey` is the derived item's stable identity ("reply:<messageId>",
+ * "reaction:<messageId>:<emoji>:<actorId>", "mention:<messageId>:<actorId>",
+ * "join:<chatId>:<userId>:<joinedAt>"), so re-deriving the feed never
+ * resurrects a read item.
+ */
+export const activityReads = pgTable("activity_reads", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  /** Stable identity of one derived feed item — see the table note. */
+  itemKey: text("item_key").notNull(),
+  readAt: timestamp("read_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  pk: primaryKey({ columns: [table.userId, table.itemKey] }),
+  /** The unread check: one user's marks, keyed. The PK prefix serves it. */
+  userKeyIdx: index("activity_reads_user_idx").on(table.userId),
+}));
+
+/**
  * Edit history for text messages.
  *
  * Each edit records the version it *replaced*: the first edit snapshots the

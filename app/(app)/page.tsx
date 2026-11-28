@@ -52,6 +52,7 @@ const DiscoverChannelsModal = dynamic(
 import { CommandPaletteHost } from "@/components/chat/CommandPalette";
 import { ShortcutsHost } from "@/components/ShortcutsSheet";
 import { GlobalSearchHost } from "@/components/GlobalSearchSheet";
+import { ActivityPanel, useActivityUnread } from "@/components/ActivitySheet";
 import { OnboardingCoach } from "@/components/OnboardingCoach";
 import { InstallPrompt } from "@/components/InstallPrompt";
 import { PerfHud } from "@/components/dev/PerfHud";
@@ -141,6 +142,8 @@ export default function ChatApp() {
   const [channelInfoChatId, setChannelInfoChatId] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const activityUnread = useActivityUnread();
   const [activityChat, setActivityChat] = useState<string | null>(null);
   const [pendingCall, setPendingCall] = useState<{ chatId: string; peerId: string; withVideo: boolean } | null>(null);
   const [contactsOpen, setContactsOpen] = useState(false);
@@ -725,6 +728,8 @@ export default function ChatApp() {
         }}
         onOpenStaff={() => setStaffOpen(true)}
         onOpenReminders={() => { setActivityChat(null); setRemindersOpen(true); }}
+        onOpenActivity={() => setActivityOpen(true)}
+        activityUnread={activityUnread}
       />
 
       {pendingCall && <CallPreflight open initialVideo={pendingCall.withVideo} onClose={() => setPendingCall(null)} onConfirm={(withVideo) => {
@@ -741,6 +746,17 @@ export default function ChatApp() {
         setMusicOpen(false); setGamesOpen(false); setActiveChatId(chatId);
         setJumpRequest({ chatId, messageId, token: Date.now() });
       }} />}
+      <ActivityPanel
+        open={activityOpen}
+        onClose={() => setActivityOpen(false)}
+        onOpenMessage={(chatId, messageId) => {
+          setMusicOpen(false); setGamesOpen(false); setActiveChatId(chatId);
+          setJumpRequest({ chatId, messageId, token: Date.now() });
+        }}
+        onOpenChat={(chatId) => {
+          setMusicOpen(false); setGamesOpen(false); setActiveChatId(chatId);
+        }}
+      />
       <StaffPanel open={staffOpen} onClose={() => setStaffOpen(false)} />
 
       <NewGroupModal

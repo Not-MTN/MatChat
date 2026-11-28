@@ -21519,6 +21519,33 @@ async function main() {
     );
   }
 
+  // ══ 66x. The Activity panel (notification centre, DESIGN_BACKLOG 5.3) ══════
+  section("66x. Activity centre deep-links, marks read, badges the menu row");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const sheet = read("components/ActivitySheet.tsx");
+    check(sheet.includes('data-testid="activity-item"'), "activity rows carry a testid");
+    check(
+      sheet.includes("onOpenMessage(item.chatId, item.messageId)"),
+      "opening a mention/reply/reaction deep-links to the message that produced it"
+    );
+    check(
+      sheet.includes("markAll") && sheet.includes("Mark all as read"),
+      "the panel can clear the batch in one gesture"
+    );
+    const menu = read("components/chat/MenuDrawer.tsx");
+    check(
+      menu.includes("activityUnread") && menu.includes("badge"),
+      "the menu row shows the unread count as a badge"
+    );
+    const page = read("app/(app)/page.tsx");
+    check(page.includes("useActivityUnread") && page.includes("<ActivityPanel"), "the centre is mounted and feeds the badge");
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

@@ -28,6 +28,8 @@ export function MenuDrawer({
   onOpenGames,
   onOpenStaff,
   onOpenReminders,
+  onOpenActivity,
+  activityUnread,
 }: {
   open: boolean;
   onClose: () => void;
@@ -44,6 +46,10 @@ export function MenuDrawer({
   /** Staff & permissions. Offered only to accounts that may read the roster. */
   onOpenStaff?: () => void;
   onOpenReminders?: () => void;
+  /** The notification centre (mentions, replies, reactions, joins). */
+  onOpenActivity?: () => void;
+  /** Unread count shown as a badge on the Activity row. */
+  activityUnread?: number;
 }) {
   const t = useT();
   const { data: me } = useMe();
@@ -155,7 +161,8 @@ export function MenuDrawer({
           {onOpenGames && (
             <MenuRow onClick={() => { onOpenGames(); onClose(); }} icon={<GameIcon />} label="Games" hint="Challenges & your record" />
           )}
-          {onOpenReminders && <MenuRow onClick={() => { onOpenReminders(); onClose(); }} icon={<TimerIcon size={20} />} label="Activity" hint="Mentions, calls and reminders" />}
+          {onOpenReminders && <MenuRow onClick={() => { onOpenReminders(); onClose(); }} icon={<TimerIcon size={20} />} label="Reminders" hint="Saved reminders and call history" />}
+          {onOpenActivity && <MenuRow onClick={() => { onOpenActivity(); onClose(); }} icon={<TimerIcon size={20} />} label="Activity" hint="Mentions, replies and reactions" badge={activityUnread} />}
           <MenuRow onClick={() => { onEditProfile(); onClose(); }} icon={<PencilIcon />} label="Edit profile" hint="Name, bio and photo" />
           {onOpenSettings && (
             <MenuRow onClick={() => { onOpenSettings(); onClose(); }} icon={<SettingsIcon />} label="Settings" hint="Privacy, security & notifications" />
@@ -222,12 +229,15 @@ function MenuRow({
   hint,
   onClick,
   danger,
+  badge,
 }: {
   icon: React.ReactNode;
   label: string;
   hint?: string;
   onClick: () => void;
   danger?: boolean;
+  /** Unread count for the row — shown as a pill, 0/undefined shows nothing. */
+  badge?: number;
 }) {
   const t = useT();
   return (
@@ -246,6 +256,11 @@ function MenuRow({
         <span className={`block text-[15px] font-medium ${danger ? "text-danger" : "text-ink"}`}>{t(label)}</span>
         {hint && <span className="block text-xs text-fog">{t(hint)}</span>}
       </span>
+      {badge ? (
+        <span className="min-w-5 rounded-full bg-danger px-1.5 py-0.5 text-center text-[11px] font-bold text-white">
+          {badge > 99 ? "99+" : badge}
+        </span>
+      ) : null}
       <ChevronRight />
     </button>
   );

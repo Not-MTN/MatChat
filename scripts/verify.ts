@@ -23247,6 +23247,46 @@ async function main() {
     );
   }
 
+  // ════════════════════════════════════════════════════════════════════════════
+  // ACTIVITY FEED (notification centre)
+  // ════════════════════════════════════════════════════════════════════════════
+  section("Activity feed: derived events, stable ids, read marks");
+
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
+
+    // The feed derives from source rows; read marks are the only stored state.
+    const feed = read("lib/activity-feed.ts");
+    check(feed.includes("fetchActivityFeed") && feed.includes("markActivityRead"),
+      "lib/activity-feed.ts exports the feed and the read-mark path");
+
+    // Stable item identities: re-deriving the feed must never resurrect a read
+    // item, so the ids are deterministic composites of source facts.
+    for (const [label, pin] of [
+      ["reply", "id: `reply:${r.id}`"],
+      ["reaction", "id: `reaction:${r.messageId}:${r.emoji}:${r.userId}`"],
+      ["mention", "id: `mention:${r.id}:${r.actor.id}`"],
+      ["join", "id: `join:${r.chatId}:${r.userId}:${r.joinedAt.toISOString()}`"],
+    ] as const) {
+      check(feed.includes(pin), `activity feed ${label} items use the stable id form`, pin);
+    }
+    // Mentions match the @username token with word boundaries — @alice must
+    // never fire for @alice2.
+    check(feed.includes("A-Za-z0-9_"), "mention matching is word-boundary aware");
+
+    const route = read("app/api/notifications/route.ts");
+    check(route.includes("requireUnlockedUser"), "/api/notifications gates on an unlocked user");
+    check(route.includes("readBody"), "/api/notifications parses bodies through the shared capped helper");
+    check(route.includes("enforceLimit"), "/api/notifications carries its own rate-limit bucket");
+    check(route.includes("markActivityRead") && route.includes("fetchActivityFeed"),
+      "GET serves the derived feed and POST marks items read");
+
+    const schema = read("db/schema.ts");
+    check(schema.includes("activity_reads"), "schema keeps activity_reads for per-user read marks");
+  }
+
   // ══ SUMMARY ════════════════════════════════════════════════════════════════
   console.log("\n── Row counts ──");
   for (const t of ["users", "accounts", "sessions", "passkey", "chats", "chat_participants", "messages", "music_saved_tracks", "music_play_history", "games", "game_players"]) {

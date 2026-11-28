@@ -53,6 +53,7 @@ import { CommandPaletteHost } from "@/components/chat/CommandPalette";
 import { ShortcutsHost } from "@/components/ShortcutsSheet";
 import { GlobalSearchHost } from "@/components/GlobalSearchSheet";
 import { ActivityPanel, useActivityUnread } from "@/components/ActivitySheet";
+import type { HeroFrom } from "@/components/motion/hero";
 import { OnboardingCoach } from "@/components/OnboardingCoach";
 import { InstallPrompt } from "@/components/InstallPrompt";
 import { PerfHud } from "@/components/dev/PerfHud";
@@ -144,6 +145,10 @@ export default function ChatApp() {
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const activityUnread = useActivityUnread();
+  // Shared-element transitions (7.3): the tapped source's rect, consumed by
+  // the target that mounts next (header avatar, profile hero, media stage).
+  const [chatHeroFrom, setChatHeroFrom] = useState<HeroFrom | null>(null);
+  const [profileHeroFrom, setProfileHeroFrom] = useState<HeroFrom | null>(null);
   const [activityChat, setActivityChat] = useState<string | null>(null);
   const [pendingCall, setPendingCall] = useState<{ chatId: string; peerId: string; withVideo: boolean } | null>(null);
   const [contactsOpen, setContactsOpen] = useState(false);
@@ -470,9 +475,10 @@ export default function ChatApp() {
         <ChatListSidebar
           chats={chats}
           activeId={activeChatId ?? undefined}
-          onSelect={(id) => {
+          onSelect={(id, heroFrom) => {
             setMusicOpen(false);
             setGamesOpen(false);
+            setChatHeroFrom(heroFrom ?? null);
             setActiveChatId(id);
           }}
           onOpen={(c) => c.peer && setProfileUserId(c.peer.id)}
@@ -547,6 +553,7 @@ export default function ChatApp() {
                   <ChatWindow
                     chatId={activeChat.id}
                     chat={activeChat}
+                    heroFrom={chatHeroFrom}
                     focusMode={focusActive}
                     onToggleFocus={() => setFocusMode((value) => !value)}
                     focusComposerToken={focusRequest?.chatId === activeChat.id ? focusRequest.token : 0}
@@ -563,7 +570,8 @@ export default function ChatApp() {
                       setFocusMode(false);
                       setActiveChatId(null);
                     }}
-                    onOpenProfile={() => {
+                    onOpenProfile={(heroFrom) => {
+                      setProfileHeroFrom(heroFrom ?? null);
                       if (activeChat.peer) setProfileUserId(activeChat.peer.id);
                       else if (activeChat.type === "channel") setChannelInfoChatId(activeChat.id);
                       else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
@@ -811,6 +819,7 @@ export default function ChatApp() {
         open={!!profileUserId}
         onClose={() => setProfileUserId(null)}
         userId={profileUserId}
+        heroFrom={profileHeroFrom}
         onSelectUser={(uid) => setProfileUserId(uid)}
         onEditSelfProfile={() => setEditProfile(true)}
         onOpenChannel={(id) => {

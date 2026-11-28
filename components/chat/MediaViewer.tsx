@@ -11,6 +11,7 @@ import {
   warmAttachment,
 } from "./secret-media";
 import { useScreenshotGuard } from "./screenshot-guard";
+import { useHeroFlight, type HeroFrom } from "@/components/motion/hero";
 
 /**
  * Full-screen viewer for photos and videos.
@@ -48,6 +49,7 @@ export function MediaViewer({
   onClose,
   caption,
   protectedView = false,
+  heroFrom = null,
 }: {
   items: MessageAttachment[];
   index: number;
@@ -57,6 +59,8 @@ export function MediaViewer({
   caption?: string | null;
   /** Timed/self-destructing media: block saving, conceal on capture attempts. */
   protectedView?: boolean;
+  /** Where the tapped tile was — the stage grows out of it (7.3). */
+  heroFrom?: HeroFrom | null;
 }) {
   const translateStaticLabel = usePersianText();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -64,6 +68,8 @@ export function MediaViewer({
   const [zoom, setZoom] = useState({ scale: 1, x: 0, y: 0 });
   const zoomRef = useRef(zoom);
   const stageRef = useRef<HTMLDivElement>(null);
+  // The open transition: the stage grows from the tapped tile's rect (7.3).
+  useHeroFlight(stageRef, heroFrom);
   const imageRef = useRef<HTMLImageElement>(null);
   const gesture = useRef<{ distance: number; scale: number; x: number; y: number; startX: number; startY: number; lastX: number; lastY: number; time: number; vx: number; vy: number; moved: boolean } | null>(null);
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null);

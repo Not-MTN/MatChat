@@ -5,6 +5,7 @@ import React, { useCallback, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { toastBad, toastInfo, toastOk } from "@/lib/ui-toast";
 import type { ChatSummary } from "@/lib/chat-format";
+import { captureHeroFrom, type HeroFrom } from "@/components/motion/hero";
 import {
   chatTitle,
   formatWhen,
@@ -79,7 +80,7 @@ export function ChatList({
 }: {
   chats: ChatSummary[];
   activeId?: string;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, heroFrom?: HeroFrom | null) => void;
   onOpen: (chat: ChatSummary) => void;
   /**
    * Render the pinned chats as their own reorderable group above the list
@@ -498,7 +499,7 @@ const ChatRow = React.memo(function ChatRow({
   activity: ActivityPerson[] | undefined;
   three: boolean;
   swipeAction: SwipeAction;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, heroFrom?: HeroFrom | null) => void;
   onOpen: (chat: ChatSummary) => void;
   onAction: (chat: ChatSummary, action: SwipeAction) => void;
   onMenu: (chat: ChatSummary, anchor: RectLike, opener: HTMLElement | null) => void;
@@ -540,7 +541,7 @@ const ChatRow = React.memo(function ChatRow({
     >
       <div className="relative mx-1 flex items-stretch overflow-hidden rounded-xl">
         <button
-          onClick={() => onSelect(c.id)}
+          onClick={(e) => onSelect(c.id, captureHeroFrom(e.currentTarget.querySelector("[data-hero-avatar]")))}
           onDoubleClick={() => onOpen(c)}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -569,7 +570,7 @@ const ChatRow = React.memo(function ChatRow({
           }`}
           aria-pressed={active}
         >
-        <span className="relative shrink-0 ps-1">
+        <span data-hero-avatar className="relative shrink-0 ps-1">
           <Avatar
             label={title}
             src={c.peer?.image}

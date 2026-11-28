@@ -21623,6 +21623,66 @@ async function main() {
     }
   }
 
+  // ══ 68x. Shared-element transitions (DESIGN_BACKLOG 7.3) ═══════════════════
+  section("68x. Hero flights are WAAPI + reduced-motion aware; framer stays pinned");
+  {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.resolve(__dirname, "..");
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+    const hero = read("components/motion/hero.ts");
+    check(hero.includes("el.animate("), "the flight is a Web Animations tween, not a runtime dependency");
+    check(
+      hero.includes("prefers-reduced-motion"),
+      "…and reduced motion renders the target in place — the transition is an enhancement"
+    );
+    check(
+      !/from\s+["']framer-motion["']/.test(hero),
+      "…the hero module itself never imports framer-motion (6.7's isolation)"
+    );
+
+    // The three families of 7.3, each wired end to end.
+    const viewer = read("components/chat/MediaViewer.tsx");
+    check(
+      viewer.includes("useHeroFlight(stageRef, heroFrom)"),
+      "tile → viewer: the media stage grows out of the tapped tile"
+    );
+    const profile = read("components/profile/ContactProfileModal.tsx");
+    check(
+      profile.includes("useHeroFlight(heroAvatarRef, heroFrom"),
+      "avatar → profile: the hero avatar grows out of the tapped avatar"
+    );
+    const header = read("components/chat/ChatHeader.tsx");
+    check(
+      header.includes("useHeroFlight(headerAvatarRef, heroFrom)"),
+      "row → conversation: the header avatar grows out of the tapped row"
+    );
+
+    // 6.7's isolation, now tree-wide: framer-motion is the drag runtime of
+    // PinnedReorderGroup and nothing else. A shared-element transition is a
+    // transform tween, not a reason to put a motion library in a chat chunk.
+    const offenders = ["components", "app", "lib"].flatMap((base) => {
+      const out: string[] = [];
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (
+            /\.(ts|tsx)$/.test(entry.name) &&
+            full !== path.join(root, "components/chat/PinnedReorderGroup.tsx") &&
+            /from\s+["']framer-motion["']/.test(fs.readFileSync(full, "utf8"))
+          )
+            out.push(path.relative(root, full));
+        }
+      };
+      if (fs.existsSync(path.join(root, base))) walk(path.join(root, base));
+      return out;
+    });
+    check(offenders.length === 0, "framer-motion is imported by PinnedReorderGroup alone", offenders[0] ?? "");
+  }
+
   // ══ RESULT ═══════════════════════════════════════════════════════════════════
   console.log(
     failures === 0

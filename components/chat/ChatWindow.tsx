@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toastBad, toastInfo } from "@/lib/ui-toast";
 import type { ChatSummary, MessageRow } from "@/lib/chat-format";
 import { chatTitle, isTempId } from "@/lib/chat-format";
+import type { HeroFrom } from "@/components/motion/hero";
 import { countUsage } from "@/lib/usage-stats";
 import { useTypingIndicator, useActivitySignal, activityLabel } from "@/lib/use-typing";
 import {
@@ -135,12 +136,13 @@ export function ChatWindow({
   subHeader,
   focusMode,
   onToggleFocus,
+  heroFrom = null,
 }: {
   chatId: string;
   chat: ChatSummary | null;
   currentUserId?: string;
   onBack?: () => void;
-  onOpenProfile?: () => void;
+  onOpenProfile?: (heroFrom?: HeroFrom | null) => void;
   /** Open the profile of a specific person (tapping an @mention in a group). */
   onOpenMemberProfile?: (userId: string) => void;
   /** Put a term into the app's search box (tapping a #hashtag). */
@@ -163,6 +165,8 @@ export function ChatWindow({
   subHeader?: React.ReactNode;
   focusMode?: boolean;
   onToggleFocus?: () => void;
+  /** The tapped row's avatar rect — the header avatar grows out of it (7.3). */
+  heroFrom?: HeroFrom | null;
 }) {
   const {
     data: messages = [],
@@ -1213,6 +1217,7 @@ export function ChatWindow({
         searching={searchOpen}
         focusMode={focusMode}
         onToggleFocus={onToggleFocus}
+        heroFrom={heroFrom}
       />
       {subHeader}
       {!isSecret && !searchOpen && !selectable && messages.length > 0 && <DiscoveryHint userId={currentUserId} id="message-actions" text="Hold a message for actions, including reminders. Use More actions on a keyboard or mouse." />}

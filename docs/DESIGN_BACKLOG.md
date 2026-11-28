@@ -314,7 +314,7 @@ Ranked by likely impact.
 |---|---|---|
 | 7.1 | **Sound design** — four synthesised tones (no assets, no requests) in `lib/sounds.ts`, one Settings switch, off by default: send / receive / open / error (**done**) | **done** |
 | 7.2 | Haptics — one `lib/haptics` vocabulary (tap/success/warn/error), off by default, wired to the Vibration preference (**done**) | **done** |
-| 7.3 | **Shared-element transitions**: avatar → profile, tile → viewer, row → conversation (the one legitimate home for framer-motion) | AI |
+| 7.3 | **Shared-element transitions**: avatar → profile, tile → viewer, row → conversation — one FLIP engine on the Web Animations API (`components/motion/hero.ts`): sources capture the tapped element's rect, targets grow out of it in 280 ms, reduced motion renders in place. Deliberately NOT framer-motion: a transform tween doesn't need a motion runtime, so 6.7's isolation now holds tree-wide (ui §68x pins it) | **done** |
 | 7.4 | Desktop chat list supports a persisted, keyboard-accessible resizable sidebar, contextual menus and density settings | **done** |
 | 7.5 | `prefers-reduced-transparency` (every blurred pane goes solid) and `forced-colors` (gradients → Canvas, real borders, system focus ring) passes (**done**) | **done**
 | 7.6 | Install prompt uses real `beforeinstallprompt` or iOS instructions; Android has a 512px icon and iOS startup images cover common iPhone/iPad sizes in portrait and landscape. Browser theme colour follows chat vs immersive surfaces. Unlisted device sizes and real-device validation remain | **partial** |

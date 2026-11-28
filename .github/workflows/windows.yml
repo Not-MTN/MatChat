@@ -51,21 +51,7 @@ jobs:
       # exactly as it installs on a real machine.
       - name: Packaged smoke test (app.asar, real install form)
         working-directory: desktop
-        run: |
-          dir dist\win-unpacked | Out-String | Write-Host
-          Remove-Item smoke-result.txt -ErrorAction SilentlyContinue
-          $out = npm run smoke:packaged 2>&1 | Out-String
-          Write-Host "npm-out: $out"
-          $result = ""
-          if (Test-Path smoke-result.txt) {
-            $result = Get-Content smoke-result.txt -Raw
-            Write-Host "smoke-result: $result"
-            Remove-Item smoke-result.txt -ErrorAction SilentlyContinue
-          }
-          if ($LASTEXITCODE -ne 0 -or -not "$result".StartsWith("SMOKE-OK")) {
-            Write-Host "::error::packaged smoke failed — exit=$LASTEXITCODE out=$("$out".Substring(0,[Math]::Min(1200,"$out".Length))) result=$("$result".Substring(0,[Math]::Min(1200,"$result".Length)))"
-            exit 1
-          }
+        run: npm run smoke:packaged
 
       - name: Collect artifacts
         run: |

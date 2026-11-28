@@ -79,6 +79,9 @@ android {
     }
     buildFeatures {
         compose = true
+        // AGP 8 keeps BuildConfig off unless asked for; the app reads its
+        // versionCode/versionName from it (never from a hardcoded string).
+        buildConfig = true
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"

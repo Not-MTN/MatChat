@@ -22,6 +22,15 @@ const fs = require("fs");
 
 const APP_URL = "https://mat-chat-tau.vercel.app";
 const SMOKE = process.argv.includes("--smoke-test");
+// A packaged Windows exe has no console — smoke results are also written to
+// a file so CI can read them however the process ends.
+if (SMOKE) {
+  process.on("uncaughtException", (err) => {
+    try { require("fs").writeFileSync("smoke-result.txt", `SMOKE-CRASH: ${err?.stack ?? err}`); } catch {}
+    console.error(err);
+    app.exit(9);
+  });
+}
 
 let mainWindow = null;
 let tray = null;
@@ -244,21 +253,26 @@ if (!gotLock) {
     if (SMOKE) {
       // Headless smoke: the app must create its window, load a real screen,
       // AND ship its update system — a package that lost electron-updater is
-      // a broken release even if the window renders.
+      // a broken release even if the window renders. The verdict is written
+      // to smoke-result.txt (packaged exes have no console).
+      const record = (line) => { try { fs.writeFileSync("smoke-result.txt", line); } catch {} };
       if (!autoUpdater) {
         console.error("SMOKE-FAIL: electron-updater is missing from the app package");
+        record("SMOKE-FAIL: electron-updater is missing from the app package");
         quitting = true;
         app.exit(1);
         return;
       }
       const succeed = () => {
         console.log("SMOKE-OK");
+        record("SMOKE-OK");
         quitting = true;
         app.exit(0);
       };
       mainWindow.webContents.once("did-finish-load", succeed);
       setTimeout(() => {
         console.error("SMOKE-TIMEOUT");
+        record("SMOKE-TIMEOUT");
         quitting = true;
         app.exit(1);
       }, 45_000);

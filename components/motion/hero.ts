@@ -17,15 +17,20 @@
  */
 import { useLayoutEffect, type RefObject } from "react";
 
-export type HeroFrom = { x: number; y: number; width: number; height: number };
+export type HeroFrom = { x: number; y: number; width: number; height: number; at?: number };
 
 /** Capture an element's viewport rect at the moment of the tap. */
 export function captureHeroFrom(el: Element | null | undefined): HeroFrom | null {
   if (!el || typeof (el as HTMLElement).getBoundingClientRect !== "function") return null;
   const r = el.getBoundingClientRect();
   if (r.width <= 0 || r.height <= 0) return null;
-  return { x: r.left, y: r.top, width: r.width, height: r.height };
+  // The capture time IS the contract with useHeroFlight: a flight belongs to
+  // the tap that made it, not to whatever navigation happens to mount next.
+  return { x: r.left, y: r.top, width: r.width, height: r.height, at: Date.now() };
 }
+
+/** A flight older than this is stale navigation, not the tap it belonged to. */
+const HERO_TTL_MS = 2500;
 
 function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -47,6 +52,10 @@ export function useHeroFlight(
 ): void {
   useLayoutEffect(() => {
     if (!from || !enabled || prefersReducedMotion()) return;
+    // Stale-rect guard: the hero belongs to one tap. If this target mounts
+    // long after the capture (the user navigated elsewhere in between), the
+    // flight would come from a stranger's position — render in place instead.
+    if (from.at !== undefined && Date.now() - from.at > HERO_TTL_MS) return;
     let cancelled = false;
     let animation: Animation | null = null;
     let attempts = 0;

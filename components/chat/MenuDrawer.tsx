@@ -7,7 +7,7 @@ import { userLabel } from "@/lib/chat-format";
 import { Avatar } from "@/components/ui/Avatar";
 import { OfficialMark } from "@/components/ui/VerifiedTick";
 import { can, normalizeRole } from "@/lib/platform-roles";
-import { GameIcon, TimerIcon } from "./icons";
+import { BellIcon, GameIcon, TimerIcon } from "./icons";
 
 /**
  * The "main menu" drawer opened from the hamburger button — Telegram-style:
@@ -162,7 +162,7 @@ export function MenuDrawer({
             <MenuRow onClick={() => { onOpenGames(); onClose(); }} icon={<GameIcon />} label="Games" hint="Challenges & your record" />
           )}
           {onOpenReminders && <MenuRow onClick={() => { onOpenReminders(); onClose(); }} icon={<TimerIcon size={20} />} label="Reminders" hint="Saved reminders and call history" />}
-          {onOpenActivity && <MenuRow onClick={() => { onOpenActivity(); onClose(); }} icon={<TimerIcon size={20} />} label="Activity" hint="Mentions, replies and reactions" badge={activityUnread} />}
+          {onOpenActivity && <MenuRow onClick={() => { onOpenActivity(); onClose(); }} icon={<BellIcon size={20} />} label="Activity" hint="Mentions, replies and reactions" badge={activityUnread} />}
           <MenuRow onClick={() => { onEditProfile(); onClose(); }} icon={<PencilIcon />} label="Edit profile" hint="Name, bio and photo" />
           {onOpenSettings && (
             <MenuRow onClick={() => { onOpenSettings(); onClose(); }} icon={<SettingsIcon />} label="Settings" hint="Privacy, security & notifications" />

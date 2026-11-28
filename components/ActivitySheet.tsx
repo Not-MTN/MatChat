@@ -10,11 +10,12 @@
  * clears the batch. The unread badge on the menu row is the same endpoint
  * polled lightly (useActivityUnread) — one source, one shape.
  */
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Modal } from "@/components/ui/Modal";
 import { Avatar } from "@/components/ui/Avatar";
-import { useFormat, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
+import { formatWhen } from "@/lib/chat-format";
 import type { ActivityItem } from "@/lib/activity-feed";
 
 type Feed = { items: ActivityItem[]; unread: number };
@@ -65,7 +66,6 @@ function ActivityRow({
   onOpen: (item: ActivityItem) => void;
 }) {
   const t = useT();
-  const fmt = useFormat();
   return (
     <button
       type="button"
@@ -81,12 +81,12 @@ function ActivityRow({
         <span className="flex items-baseline gap-2">
           <span className="truncate text-sm font-semibold text-ink">{item.actorName ?? item.actorUsername}</span>
           <span className="shrink-0 text-xs text-fog">{kindLabel(item.kind, t)}</span>
+          {item.emoji ? <span className="shrink-0 text-base leading-none">{item.emoji}</span> : null}
           {!item.read ? <span aria-label={t("New")} className="h-2 w-2 shrink-0 rounded-full bg-accent" /> : null}
         </span>
-        {item.emoji ? <span className="me-1 text-base leading-none">{item.emoji}</span> : null}
         {item.preview ? <span className="mt-0.5 block truncate text-xs text-fog">{item.preview}</span> : null}
         <span className="mt-0.5 block text-[11px] text-mist">
-          {item.chatName ?? t("Chat")} · {fmt.time(new Date(item.createdAt))}
+          {item.chatName ?? t("Chat")} · {formatWhen(item.createdAt)}
         </span>
       </span>
     </button>
@@ -108,7 +108,6 @@ export function ActivityPanel({
 }) {
   const t = useT();
   const queryClient = useQueryClient();
-  const [showError, setShowError] = useState(false);
   const { data, isLoading, refetch, isError } = useQuery({
     queryKey: ["activity-feed"],
     queryFn: loadFeed,
@@ -166,14 +165,10 @@ export function ActivityPanel({
           <button
             type="button"
             className="min-h-11 font-semibold underline"
-            onClick={() => {
-              setShowError(true);
-              void refetch();
-            }}
+            onClick={() => void refetch()}
           >
             {t("Try again")}
           </button>
-          {showError ? <p className="mt-2 text-xs text-mist">{t("Retrying…")}</p> : null}
         </div>
       ) : isLoading ? (
         <div className="px-4 py-8 text-center text-[13px] text-mist">{t("Loading…")}</div>

@@ -206,6 +206,7 @@ export default function ChatApp() {
       setGamesOpen(false);
       setInitialGameId(null);
       setInChatGameId(null);
+      setChatHeroFrom(null);
       setActiveChatId(chatId);
     };
     const onOpenGame = (e: Event) => {
@@ -321,6 +322,7 @@ export default function ChatApp() {
   const startSecretChat = (userId: string) => {
     createSecretChat.mutate(userId, {
       onSuccess: ({ id }) => {
+        setChatHeroFrom(null);
         setActiveChatId(id);
         void refetch();
       },
@@ -408,6 +410,7 @@ export default function ChatApp() {
     // would cascade a second render pass.
     if (chats.some((c) => c.id === wanted)) {
       queueMicrotask(() => {
+        setChatHeroFrom(null);
         setActiveChatId(wanted);
         if (wantedMessage) {
           setJumpRequest({ chatId: wanted, messageId: wantedMessage, token: Date.now() });
@@ -465,7 +468,7 @@ export default function ChatApp() {
 
   return (
     <ProfileCardProvider
-      onOpenFullProfile={(uid) => setProfileUserId(uid)}
+      onOpenFullProfile={(uid) => { setProfileHeroFrom(null); setProfileUserId(uid); }}
       onEditSelfProfile={() => setEditProfile(true)}
     >
       <div
@@ -481,18 +484,19 @@ export default function ChatApp() {
             setChatHeroFrom(heroFrom ?? null);
             setActiveChatId(id);
           }}
-          onOpen={(c) => c.peer && setProfileUserId(c.peer.id)}
+          onOpen={(c) => { if (c.peer) { setProfileHeroFrom(null); setProfileUserId(c.peer.id); } }}
           onNewChat={() => setShowNew(true)}
           onMenu={() => setMenuOpen(true)}
           onMyProfile={() => setEditProfile(true)}
           onOpenSettings={() => router.push("/settings")}
-          onViewSelfProfile={(uid) => setProfileUserId(uid)}
+          onViewSelfProfile={(uid) => { setProfileHeroFrom(null); setProfileUserId(uid); }}
           loading={isLoading}
           searchTerm={searchTerm}
           onSearchTermChange={setSearchTerm}
           onOpenHit={(chatId, messageId) => {
             setMusicOpen(false);
             setGamesOpen(false);
+            setChatHeroFrom(null);
             setActiveChatId(chatId);
             // A fresh token every time: tapping the same result twice has to
             // scroll to it twice.
@@ -577,7 +581,7 @@ export default function ChatApp() {
                       else if (activeChat.type === "group") setGroupInfoChatId(activeChat.id);
                       else setEditProfile(true);
                     }}
-                    onOpenMemberProfile={(userId) => setProfileUserId(userId)}
+                    onOpenMemberProfile={(userId) => { setProfileHeroFrom(null); setProfileUserId(userId); }}
                     onSearch={(term) => {
                       setSearchTerm(term);
                       // On a phone the thread covers the sidebar; show the results.
@@ -674,6 +678,7 @@ export default function ChatApp() {
         onAcceptOpenChat={(cid: string) => {
           setMusicOpen(false);
           setGamesOpen(false);
+          setChatHeroFrom(null);
           setActiveChatId(cid);
           setVoiceLoungeExpanded(true);
         }}
@@ -697,6 +702,7 @@ export default function ChatApp() {
         onOpenChat={(chatId, messageId) => {
           setMusicOpen(false);
           setGamesOpen(false);
+          setChatHeroFrom(null);
           setActiveChatId(chatId);
           if (messageId) setJumpRequest({ chatId, messageId, token: Date.now() });
         }}
@@ -708,6 +714,7 @@ export default function ChatApp() {
         open={showNew}
         onClose={() => setShowNew(false)}
         onChatCreated={(id) => {
+          setChatHeroFrom(null);
           setActiveChatId(id);
           setShowNew(false);
         }}
@@ -743,7 +750,7 @@ export default function ChatApp() {
       {pendingCall && <CallPreflight open initialVideo={pendingCall.withVideo} onClose={() => setPendingCall(null)} onConfirm={(withVideo) => {
         const call = pendingCall; setPendingCall(null);
         if (!currentUserId) return;
-        setMusicOpen(false); setGamesOpen(false); setActiveChatId(call.chatId); setVoiceLoungeExpanded(true);
+        setMusicOpen(false); setGamesOpen(false); setChatHeroFrom(null); setActiveChatId(call.chatId); setVoiceLoungeExpanded(true);
         const self = meRef.current;
         void startDirectCall({ chatId: call.chatId, currentUserId, peerUserId: call.peerId,
           callerName: self ? userLabel(self) : "Caller", callerImage: self?.image ?? null, withVideo,
@@ -751,18 +758,18 @@ export default function ChatApp() {
           .catch((err) => toastBad(err instanceof Error ? err.message : "Could not start call"));
       }} />}
       {remindersOpen && <RemindersInbox open userId={currentUserId} chats={chats} initialTab={activityChat ? "calls" : "activity"} chatFilter={activityChat} onClose={() => setRemindersOpen(false)} onOpenMessage={(chatId, messageId) => {
-        setMusicOpen(false); setGamesOpen(false); setActiveChatId(chatId);
+        setMusicOpen(false); setGamesOpen(false); setChatHeroFrom(null); setActiveChatId(chatId);
         setJumpRequest({ chatId, messageId, token: Date.now() });
       }} />}
       <ActivityPanel
         open={activityOpen}
         onClose={() => setActivityOpen(false)}
         onOpenMessage={(chatId, messageId) => {
-          setMusicOpen(false); setGamesOpen(false); setActiveChatId(chatId);
+          setMusicOpen(false); setGamesOpen(false); setChatHeroFrom(null); setActiveChatId(chatId);
           setJumpRequest({ chatId, messageId, token: Date.now() });
         }}
         onOpenChat={(chatId) => {
-          setMusicOpen(false); setGamesOpen(false); setActiveChatId(chatId);
+          setMusicOpen(false); setGamesOpen(false); setChatHeroFrom(null); setActiveChatId(chatId);
         }}
       />
       <StaffPanel open={staffOpen} onClose={() => setStaffOpen(false)} />
@@ -771,6 +778,7 @@ export default function ChatApp() {
         open={showNewGroup}
         onClose={() => setShowNewGroup(false)}
         onCreated={(id) => {
+          setChatHeroFrom(null);
           setActiveChatId(id);
           setShowNewGroup(false);
         }}
@@ -782,6 +790,7 @@ export default function ChatApp() {
         onClose={() => setGroupInfoChatId(null)}
         onOpenProfile={(userId) => {
           setGroupInfoChatId(null);
+          setProfileHeroFrom(null);
           setProfileUserId(userId);
         }}
         onLeft={(id) => {
@@ -796,6 +805,7 @@ export default function ChatApp() {
         onClose={() => setChannelInfoChatId(null)}
         onOpenProfile={(userId) => {
           setChannelInfoChatId(null);
+          setProfileHeroFrom(null);
           setProfileUserId(userId);
         }}
         onLeft={(id) => {
@@ -820,7 +830,7 @@ export default function ChatApp() {
         onClose={() => setProfileUserId(null)}
         userId={profileUserId}
         heroFrom={profileHeroFrom}
-        onSelectUser={(uid) => setProfileUserId(uid)}
+        onSelectUser={(uid) => { setProfileHeroFrom(null); setProfileUserId(uid); }}
         onEditSelfProfile={() => setEditProfile(true)}
         onOpenChannel={(id) => {
           setProfileUserId(null);

@@ -4,8 +4,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.fetchSemanticsNodes
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodes
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNode
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -36,7 +36,7 @@ class SmokeTest {
         }
 
         rule.onNodeWithText("Continue with Email").performClick()
-        rule.onNode(hasSetTextAction()).performTextInput("smoke@example.com")
+        rule.onAllNodes(hasSetTextAction())[0].performTextInput("smoke@example.com")
         rule.onNodeWithText("Sign in", substring = true).assertIsDisplayed().performClick()
 
         // The button must arm: the progress label appears, or the app

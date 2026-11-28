@@ -148,9 +148,9 @@ export function ActivityPanel({
   }, [applyRead, data]);
 
   return (
-    <Modal open={open} onClose={onClose} size="sm" label={t("Activity")}>
+    <Modal open={open} onClose={onClose} size="sm" label={t("Notifications")}>
       <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-2.5">
-        <span className="text-sm font-semibold text-ink">{t("Activity")}</span>
+        <span className="text-sm font-semibold text-ink">{t("Notifications")}</span>
         <button
           type="button"
           onClick={markAll}

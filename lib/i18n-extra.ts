@@ -1388,6 +1388,8 @@ export const EXTRA_FA: Record<string, string> = {
   "Couldn't propose a rematch": "پیشنهاد بازی دوباره ممکن نشد",
   "Yesterday": "دیروز",
   "Saved reminders and call history": "یادآوری‌های ذخیره‌شده و تاریخچه تماس‌ها",
+  "Notifications": "اعلان‌ها",
+  "Mentions, calls and reminders": "اشاره‌ها، تماس‌ها و یادآوری‌ها",
   "Mentions, replies and reactions": "اشاره‌ها، پاسخ‌ها و واکنش‌ها",
   "Mentions, replies, reactions and joins": "اشاره‌ها، پاسخ‌ها، واکنش‌ها و عضویت‌ها",
   "Mark all as read": "همه را خوانده‌شده علامت بزن",

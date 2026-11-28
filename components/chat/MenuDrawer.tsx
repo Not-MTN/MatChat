@@ -161,8 +161,8 @@ export function MenuDrawer({
           {onOpenGames && (
             <MenuRow onClick={() => { onOpenGames(); onClose(); }} icon={<GameIcon />} label="Games" hint="Challenges & your record" />
           )}
-          {onOpenReminders && <MenuRow onClick={() => { onOpenReminders(); onClose(); }} icon={<TimerIcon size={20} />} label="Reminders" hint="Saved reminders and call history" />}
-          {onOpenActivity && <MenuRow onClick={() => { onOpenActivity(); onClose(); }} icon={<BellIcon size={20} />} label="Activity" hint="Mentions, replies and reactions" badge={activityUnread} />}
+          {onOpenReminders && <MenuRow onClick={() => { onOpenReminders(); onClose(); }} icon={<TimerIcon size={20} />} label="Activity" hint="Mentions, calls and reminders" />}
+          {onOpenActivity && <MenuRow onClick={() => { onOpenActivity(); onClose(); }} icon={<BellIcon size={20} />} label="Notifications" hint="Mentions, replies and reactions" badge={activityUnread} />}
           <MenuRow onClick={() => { onEditProfile(); onClose(); }} icon={<PencilIcon />} label="Edit profile" hint="Name, bio and photo" />
           {onOpenSettings && (
             <MenuRow onClick={() => { onOpenSettings(); onClose(); }} icon={<SettingsIcon />} label="Settings" hint="Privacy, security & notifications" />

@@ -114,7 +114,9 @@ jobs:
       - name: Collect the APK
         run: |
           mkdir -p dist
-          find android -name "*.apk" -path "*release*" -exec cp {} dist/ \;
+          # Only the signed APK ships; the unsigned intermediates are build
+          # debris and confuse people about which file to install.
+          find android -name "*-signed.apk" -exec cp {} dist/MatChat.apk \;
           ls -la dist
 
       - name: Upload the APK artifact
@@ -127,4 +129,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.apk
+          files: dist/MatChat.apk

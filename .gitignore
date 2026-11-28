@@ -58,6 +58,8 @@ android/app/build/
 android/.gradle/
 android/local.properties
 
+desktop/node_modules/
+
 # Desktop build outputs.
 desktop/dist/
 dist-out/

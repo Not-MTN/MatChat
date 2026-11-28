@@ -120,7 +120,7 @@ export function FullPlayerSheet({
         const pipWin = await docPip.requestWindow({ width: 320, height: 170 });
         const doc = pipWin.document;
         doc.head.innerHTML = `<style>
-          body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(145deg,#0f1117,#181c28);color:#fff;display:flex;flex-direction:column;justify-content:space-between;height:100vh;padding:14px;box-sizing:border-box}
+          body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(145deg,#0f1117,#181c28);color:#fff;display:flex;flex-direction:column;justify-content:space-between;height:100vh;height:100dvh;padding:14px;box-sizing:border-box}
           .row{display:flex;align-items:center;gap:12px}
           img{width:54px;height:54px;border-radius:14px;object-fit:cover;background:#222;box-shadow:0 8px 20px rgba(0,0,0,.4)}
           .meta{min-width:0;flex:1}

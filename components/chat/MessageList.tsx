@@ -462,7 +462,7 @@ export function TypingIndicator({
       ) : (
         <span className="me-1.5 w-[30px] shrink-0" aria-hidden="true" />
       )}
-      <div className="inline-flex max-w-[82%] items-end gap-2 sm:max-w-[70%]">
+      <div className="inline-flex max-w-[min(82%,560px)] items-end gap-2 sm:max-w-[min(70%,620px)]">
         <div
           className="bubble-in typing-dots relative flex items-center gap-1 px-3 py-2.5 shadow-sm"
           style={{ borderRadius: "var(--radius-bubble, 16px)" }}

@@ -65,7 +65,12 @@ jobs:
 
       # ── the behavioural harnesses (no network, no server) ──
       - name: Unit + data-layer assertions (in-memory Postgres)
-        run: npm run verify
+        run: |
+          set -o pipefail
+          npm run verify 2>&1 | tee "$RUNNER_TEMP/verify.log" || {
+            echo "::error::verify failed — tail: $(tail -c 3000 "$RUNNER_TEMP/verify.log" | tr '\n' '|' | sed 's/|/ · /g')"
+            exit 1
+          }
       - name: Moderation and session enforcement assertions
         run: npm run verify:moderation
       - name: Lyrics parser and provider assertions

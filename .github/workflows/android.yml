@@ -69,7 +69,10 @@ jobs:
           set -o pipefail
           # --skipVersionUpgrade: without it, `update` prompts for a new
           # versionName interactively and dies on CI's closed stdin (exit 130).
-          npx @bubblewrap/cli update --skipVersionUpgrade 2>&1 | tee "$RUNNER_TEMP/bubblewrap-update.log"
+          npx @bubblewrap/cli update --skipVersionUpgrade 2>&1 | tee "$RUNNER_TEMP/bubblewrap-update.log" || {
+            echo "::error::bubblewrap update failed — tail: $(tail -c 3000 "$RUNNER_TEMP/bubblewrap-update.log" | tr '\n' '|' | sed 's/|/ · /g')"
+            exit 1
+          }
 
       - name: Build and sign the APK
         working-directory: android
@@ -85,7 +88,10 @@ jobs:
             export BUBBLEWRAP_KEYSTORE_PASSWORD="$(tr -d '\n' < keystore/keystore.password.txt)"
           fi
           export BUBBLEWRAP_KEY_PASSWORD="$BUBBLEWRAP_KEYSTORE_PASSWORD"
-          npx @bubblewrap/cli build 2>&1 | tee "$RUNNER_TEMP/bubblewrap-build.log"
+          npx @bubblewrap/cli build 2>&1 | tee "$RUNNER_TEMP/bubblewrap-build.log" || {
+            echo "::error::bubblewrap build failed — tail: $(tail -c 3000 "$RUNNER_TEMP/bubblewrap-build.log" | tr '\n' '|' | sed 's/|/ · /g')"
+            exit 1
+          }
 
       - name: Upload the build log on failure
         if: failure()

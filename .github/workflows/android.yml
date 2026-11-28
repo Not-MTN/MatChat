@@ -41,7 +41,11 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew --no-daemon :app:assembleRelease :app:lintDebug :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/gradle.log" || {
-            echo "::error::gradle failed — reason: $(grep -A 4 '^e: \|What went wrong\|Missing class\|R8: \|^Error: \|^app/src\|Lint found errors' "$RUNNER_TEMP/gradle.log" | head -c 3000 | tr '\n' '|' | sed 's/|/ · /g')"
+            REASON="$(grep -A 4 '^e: \|What went wrong\|Missing class\|R8: \|: Error: ' "$RUNNER_TEMP/gradle.log" | head -c 2400 | tr '\n' '|' | sed 's/|/ · /g')"
+            if [ -f app/build/reports/lint-results-debug.txt ]; then
+              REASON="$REASON · LINT: $(grep 'Error:' app/build/reports/lint-results-debug.txt | head -c 800 | tr '\n' '|')"
+            fi
+            echo "::error::gradle failed — reason: $REASON"
             exit 1
           }
 

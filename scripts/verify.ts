@@ -11275,7 +11275,16 @@ async function main() {
       "scripts/e2e-uploads.sh",
       "scripts/e2e-recovery.sh",
     ]) {
-      check(ci.includes(step), `CI runs ${step.trim()}`, "a suite a workflow does not run is a suite nobody runs twice");
+      // Entries carrying a trailing newline pin an exact command (`npm run
+      // verify` must not be satisfied by `npm run verify:ui`); they match as a
+      // regex so a step may still pipe the suite into a log/tee — the contract
+      // is that the workflow RUNS the suite, not that the line is unpiped.
+      const pinned = step.endsWith("\n");
+      const escaped = step.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const ran = pinned
+        ? new RegExp(`${escaped}(?![\\w:-])`).test(ci)
+        : ci.includes(step);
+      check(ran, `CI runs ${step.trim()}`, "a suite a workflow does not run is a suite nobody runs twice");
     }
     const body = (text: string) => text.slice(text.indexOf("name: CI"));
     if (existsSync(join(ROOT, ".github/workflows/ci.yml"))) {
